@@ -875,8 +875,10 @@ const CASES = [
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
   ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
+  ["bodyOneLink", "gh pr create --body-file <body>", NO_LESSONS],
   ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
   ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
+  ["bodyRepoCase", "gh pr create --body-file <body>", NO_LESSONS],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
