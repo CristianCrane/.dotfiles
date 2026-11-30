@@ -1351,6 +1351,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     `mkdir -p ${own}/logs && rm -rf ${own}/old`,
     `git -C ${repo} worktree remove --force ${own}/wt`,
     `cd ${own}/wt && git checkout HEAD~1 -- b.txt && git commit -qam x && git reset -q --hard HEAD~1`,
+    `cd ${own}/wt && git checkout -q --detach HEAD~1 && git switch -d HEAD && git rebase --onto HEAD~2 HEAD~1`,
   ];
   for (const command of through) assert.equal(run({ command }), "", command);
   for (const file_path of [join(claude, "critical-review-feature.md"), join(claude, "critical-review-feature.patch"), join(own, "wt/x.test.mjs")])
@@ -1371,7 +1372,15 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     [`git -C ${own}/wt stash pop`, /`git stash` changes what every worktree of the repo shares/],
     [`cd ${own}/wt && git push origin HEAD:refs/heads/main`, /`git push` changes what every worktree of the repo shares/],
     [`git -C ${own}/wt branch -D feature`, /`git branch` changes what every worktree/],
-    [`cd ${own}/wt && git -c x.y=z checkout -B main`, /`git checkout -B` makes a branch/],
+    [`cd ${own}/wt && git -c x.y=z checkout -B main`, /`git checkout -B` can put your copy on a branch/],
+    // a branch checked out or rebased in the copy, so a commit moves it
+    // (the later pass's F12: red at its parent)
+    [`cd ${own}/wt && git checkout --track origin/x`, /`git checkout --track` can put your copy on a branch/],
+    [`cd ${own}/wt && git checkout -qb x`, /`git checkout -qb` can put your copy on a branch/],
+    [`cd ${own}/wt && git checkout feature`, /`git checkout` can put your copy on a branch.*keep HEAD detached/],
+    [`cd ${own}/wt && git switch feature`, /`git switch` can put your copy on a branch/],
+    [`cd ${own}/wt && git rebase origin/main feature`, /`git rebase origin\/main feature` can put your copy on a branch/],
+    [`cd ${own}/wt && git rebase --update-refs origin/main`, /`git rebase --update-refs origin\/main` can put/],
   ];
   for (const [command, why] of denied) {
     const said = run({ command });

@@ -24,8 +24,10 @@
 // is: the folder a command runs in (its last `cd`, or git's `-C`) and
 // every path its words name are there, or it's a file command (rm, mkdir,
 // cp …) whose paths all are; git there runs only what changes that copy
-// alone (COPY_ONLY), as its branches, stash and config are the author's
-// too. `git worktree add --detach` and `git worktree
+// alone (COPY_ONLY) on a HEAD kept detached (a checkout or switch with
+// `--detach`, or of paths after `--`; a rebase of HEAD alone), as its
+// branches, stash and config are the author's too, and a commit on a
+// branch moves it. `git worktree add --detach` and `git worktree
 // remove` of a path there run from anywhere, as they make and drop the
 // copy. A literal `S=<folder>` is read into `$S`; any other expansion in
 // such a command is turned down. It writes its review, its patch, and
@@ -37,8 +39,7 @@
 // `${X::=}`) and gawk's abbreviated long options aren't read (round 3's
 // F15 lists each). Closing the first would turn down `git diff $mb`. In
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
-// a test), an exported GIT_DIR, a `cd` in a subshell, or a commit after
-// checking out a branch by its name (which moves that branch) isn't read
+// a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
 // either.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -106,15 +107,36 @@ const copyOfOwn = (words, dir, own) => {
 // went through from the copy)
 const COPY_ONLY = new Set(["add", "rm", "mv", "restore", "reset", "commit", "apply", "am", "cherry-pick", "revert", "merge", "rebase", "checkout", "switch", "clean", "bisect"]);
 
+// a checkout's or switch's options that leave HEAD detached; any other
+// (`-b`, `--track`, a bundle like `-qb`) may make or take a branch
+const DETACHED = { checkout: new Set(["--detach", "-q", "--quiet", "-f", "--force"]), switch: new Set(["--detach", "-d", "-q", "--quiet", "-f", "--force"]) };
+
+// a rebase's options that take the next word as their value
+const REBASE_VALUES = new Set(["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
+
 // why git's words, run in the critical-reviewer's copy, reach past it, or
-// null
+// null. Its HEAD stays detached, as a commit or reset on a branch moves
+// that branch, which every worktree shares (round 1's later pass F12:
+// `checkout --track`, `-qb`, `checkout <branch>`, `rebase <base> <branch>`
+// went through)
 const pastCopy = (args) => {
   let at = 0;
   while (args[at]?.startsWith("-")) at += args[at] === "-c" ? 2 : 1;
   const [sub = "", ...rest] = args.slice(at);
   if (!COPY_ONLY.has(sub)) return `\`git ${sub}\` changes what every worktree of the repo shares (branches, tags, stash, config, remotes), not your copy alone`;
-  const branching = (sub === "checkout" || sub === "switch") && rest.find((word) => /^-[bBcC]|^--(?:orphan|create|force-create)\b/.test(word));
-  return branching ? `\`git ${sub} ${branching}\` makes a branch, which every worktree of the repo shares` : null;
+  const attaches = `can put your copy on a branch, which every worktree of the repo shares, and a commit or reset there moves it: keep HEAD detached`;
+  if (DETACHED[sub] && !rest.includes("--")) {
+    const options = rest.filter((word) => word.startsWith("-"));
+    const other = options.find((word) => !DETACHED[sub].has(word));
+    if (other || !options.some((word) => word === "--detach" || word === "-d"))
+      return `\`git ${sub}${other ? ` ${other}` : ""}\` ${attaches} (\`git ${sub} --detach <commit>\`, or \`git checkout <commit> -- <paths>\`)`;
+  }
+  if (sub === "rebase") {
+    const positional = rest.filter((word, i) => !word.startsWith("-") && !REBASE_VALUES.has(rest[i - 1]));
+    if (rest.some((word) => /^--update-refs\b/.test(word)) || positional.length > 1)
+      return `\`git rebase ${rest.join(" ")}\` ${attaches} (rebase HEAD alone: \`git rebase <base>\`)`;
+  }
+  return null;
 };
 
 // the command with each literal `NAME=value`'s value put in for `$NAME`
