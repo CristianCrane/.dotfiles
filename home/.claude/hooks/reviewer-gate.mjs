@@ -23,7 +23,9 @@
 // else runs in its own scratch folder (lib's ownScratch), where its copy
 // is: the folder a command runs in (its last `cd`, or git's `-C`) and
 // every path its words name are there, or it's a file command (rm, mkdir,
-// cp …) whose paths all are. `git worktree add --detach` and `git worktree
+// cp …) whose paths all are; git there runs only what changes that copy
+// alone (COPY_ONLY), as its branches, stash and config are the author's
+// too. `git worktree add --detach` and `git worktree
 // remove` of a path there run from anywhere, as they make and drop the
 // copy. A literal `S=<folder>` is read into `$S`; any other expansion in
 // such a command is turned down. It writes its review, its patch, and
@@ -35,7 +37,9 @@
 // `${X::=}`) and gawk's abbreviated long options aren't read (round 3's
 // F15 lists each). Closing the first would turn down `git diff $mb`. In
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
-// a test), an exported GIT_DIR, or a `cd` in a subshell isn't read either.
+// a test), an exported GIT_DIR, a `cd` in a subshell, or a commit after
+// checking out a branch by its name (which moves that branch) isn't read
+// either.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -95,6 +99,24 @@ const copyOfOwn = (words, dir, own) => {
   return false;
 };
 
+// git's writing subcommands that change one worktree alone (its files,
+// index and detached HEAD); any other changes what all the repo's
+// worktrees share, the author's included: its branches, tags, stash,
+// config and remotes (round 1 F9: `stash pop`, `push` and `branch -D`
+// went through from the copy)
+const COPY_ONLY = new Set(["add", "rm", "mv", "restore", "reset", "commit", "apply", "am", "cherry-pick", "revert", "merge", "rebase", "checkout", "switch", "clean", "bisect"]);
+
+// why git's words, run in the critical-reviewer's copy, reach past it, or
+// null
+const pastCopy = (args) => {
+  let at = 0;
+  while (args[at]?.startsWith("-")) at += args[at] === "-c" ? 2 : 1;
+  const [sub = "", ...rest] = args.slice(at);
+  if (!COPY_ONLY.has(sub)) return `\`git ${sub}\` changes what every worktree of the repo shares (branches, tags, stash, config, remotes), not your copy alone`;
+  const branching = (sub === "checkout" || sub === "switch") && rest.find((word) => /^-[bBcC]|^--(?:orphan|create|force-create)\b/.test(word));
+  return branching ? `\`git ${sub} ${branching}\` makes a branch, which every worktree of the repo shares` : null;
+};
+
 // the command with each literal `NAME=value`'s value put in for `$NAME`
 // and `${NAME}`, so `S=<folder>; cd $S/wt` reads as the folder it names;
 // a name given two values is left as it is, and turned down as unread
@@ -131,6 +153,8 @@ const criticalRuns = (command, input) => {
     if (name === "git" && copyOfOwn(args, one.dir, own)) continue;
     const dir = name === "git" ? gitIn(args, one.dir).dir : one.dir;
     if (!FILE_COMMANDS.has(name) && (unread(dir) || !inside(dir, own))) return `\`${name}\` runs in ${dir}, outside your own copy`;
+    const past = name === "git" && pastCopy(gitIn(args, one.dir).args);
+    if (past) return past;
     for (const word of one.words) {
       if (word === name || /^-[^=]*$/.test(word)) continue;
       if (unread(word)) return `\`${word}\` names a path this can't read`;
@@ -181,12 +205,17 @@ const HELD = {
   },
   "critical-reviewer": {
     owns: criticalOwns,
-    writes: (input) =>
-      `its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir), and files in its own folder, ${ownScratch(input)}`,
+    writes: (input) => {
+      const own = ownScratch(input);
+      return `its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)${own ? `, and files in its own folder, ${own}` : ""}`;
+    },
     runs: criticalRuns,
     ran: (why, input) => {
       const own = ownScratch(input);
-      return `The critical-reviewer runs only commands that read in the author's checkout (${READS}), and anything in its own copy under ${own}: \`git -C <repo root> worktree add --detach ${own}/wt <commit>\`, then \`cd ${own}/wt && …\` (critical-reviewer.md, Your own copy). Here ${why}. The author runs their tests in their checkout while you work, and a run there breaks theirs.`;
+      const copy = own
+        ? `, and anything in its own copy under ${own}: \`git -C <repo root> worktree add --detach ${own}/wt <commit>\`, then \`cd ${own}/wt && …\` (critical-reviewer.md, Your own copy)`
+        : "";
+      return `The critical-reviewer runs only commands that read in the author's checkout (${READS})${copy}. Here ${why}. The author runs their tests in their checkout while you work, and a run there breaks theirs.`;
     },
   },
 };

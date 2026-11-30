@@ -1350,6 +1350,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     `git -C ${own}/wt add -N . && git -C ${own}/wt diff > ${claude}/critical-review-feature.patch`,
     `mkdir -p ${own}/logs && rm -rf ${own}/old`,
     `git -C ${repo} worktree remove --force ${own}/wt`,
+    `cd ${own}/wt && git checkout HEAD~1 -- b.txt && git commit -qam x && git reset -q --hard HEAD~1`,
   ];
   for (const command of through) assert.equal(run({ command }), "", command);
   for (const file_path of [join(claude, "critical-review-feature.md"), join(claude, "critical-review-feature.patch"), join(own, "wt/x.test.mjs")])
@@ -1365,6 +1366,12 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
     [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo
     [`git -C ${repo} worktree add --detach ${repo}/../wt HEAD`, /outside your own copy/],
+    // in its copy, git that changes what the author's worktrees share too
+    // (round 1 F9: red on the old gate)
+    [`git -C ${own}/wt stash pop`, /`git stash` changes what every worktree of the repo shares/],
+    [`cd ${own}/wt && git push origin HEAD:refs/heads/main`, /`git push` changes what every worktree of the repo shares/],
+    [`git -C ${own}/wt branch -D feature`, /`git branch` changes what every worktree/],
+    [`cd ${own}/wt && git -c x.y=z checkout -B main`, /`git checkout -B` makes a branch/],
   ];
   for (const [command, why] of denied) {
     const said = run({ command });
@@ -1374,6 +1381,11 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   }
   for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
     assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+  // with no scratch folder, it says so, and names no folder
+  const bare = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", tool_input: { command: "pnpm test" } });
+  const said = JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.match(said, /Here this agent was given no scratch folder\./);
+  assert.doesNotMatch(said, /under null/);
 });
 
 // capture.mjs writes one raw signal to ~/.claude/process/inbox.jsonl, with
