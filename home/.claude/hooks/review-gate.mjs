@@ -134,7 +134,7 @@ const notesOpen = (cwd, work) => {
 const PARTS = [
   { label: "Problem", required: true, sentence: true },
   { label: "Fix", required: true, sentence: true },
-  { label: "Check these", required: true, links: [3, 5] },
+  { label: "Check these", required: true, links: [1, 5] },
   { label: "Before / after" },
   { label: "Tests" },
 ];

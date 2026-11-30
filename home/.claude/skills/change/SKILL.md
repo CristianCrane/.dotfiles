@@ -137,7 +137,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 ```
 
 - **Problem** and **Fix**: one sentence each, in the repo's own words.
-- **Check these**: 3 to 5 links to the lines that matter most, each a permalink at HEAD's full sha as the body is written, with a few words on why.
+- **Check these**: up to 5 links to the lines that matter most (one or two for a small change), each a permalink at HEAD's full sha as the body is written, with a few words on why.
 - **Before / after**: only for a change a person sees, and then always: screenshots of each screen it changes, before and after side by side, made as the repo's CLAUDE.md says.
 - **Tests**: only for a change to the server or other code a person doesn't see: permalinks to the most relevant tests, at HEAD's full sha too, saying which one was red on the old code.
 - **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item. `Rework:` counts each late catch as the `lessons` skill defines it. The weekly review reads it there, as the review files go with the worktree (the dotfiles' `docs/token-review.md`). When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.

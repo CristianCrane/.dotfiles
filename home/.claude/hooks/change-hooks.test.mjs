@@ -506,7 +506,9 @@ const STATES = {
         problem: "## Summary\n\n**Problem:** a thing.\n\n**Evidence:** it ran\n\n### Merge Danger\n\n**Evidence**\n",
         footer: "**Left open**: x\n",
       }),
-      bodyFewLinks: (head) => ({ check: `**Check these:**\n- https://github.com/o/r/blob/${head}/b.txt#L1\n- https://github.com/o/r/blob/main/b.txt\n` }),
+      bodyFewLinks: () => ({ check: `**Check these:**\n- https://github.com/o/r/blob/main/b.txt\n` }),
+      // a small change's one link (L192: the floor was 3)
+      bodyOneLink: (head) => ({ check: `**Check these:**\n- https://github.com/o/r/blob/${head}/b.txt#L1: why\n` }),
       bodyLinksElsewhere: (head) => ({
         check: `**Check these:**\n${[head, head, "0".repeat(40)].map((sha) => `- https://github.com/o/r/blob/${sha}/b.txt\n`).join("")}`,
         tests: `**Tests:**\n- https://github.com/o/r/blob/${"1".repeat(40)}/b.test.mjs#L3\n`,
@@ -856,7 +858,8 @@ const CASES = [
   ["bodyMore", "gh pr create --body-file <body>", NO_LESSONS],
   ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
-  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 1 permalink\(s\) .*, not 3 to 5/],
+  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
+  ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
