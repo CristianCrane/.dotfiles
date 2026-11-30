@@ -2148,6 +2148,34 @@ describe("prune-merged", () => {
     assert.equal(git(join(dir, "wip-moved"), "branch", "--show-current"), "wip");
   });
 
+  // a branch made and not yet committed to sits at main, like merged work,
+  // but is work not begun: an agent's fresh worktree went (2026-11-24, 25)
+  const unstartedTree = (dirty) => {
+    const { dir, main, bin } = scratch(["live"]);
+    const fresh = join(dir, "new-work");
+    git(main, "worktree", "add", "-q", "-b", "new-work", fresh, "main");
+    if (dirty) writeFileSync(join(fresh, "draft.txt"), "draft\n");
+    age(main);
+    return { main, bin };
+  };
+
+  test("a worktree on a branch with no commit of its own: kept as unstarted", () => {
+    const { main, bin } = unstartedTree(false);
+    const ran = prune(bin, main);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^ {2}\.\.\/new-work \(new-work\): no commits of its own yet \(unstarted\)$/m);
+    assert.deepEqual(worktreeNames(main).sort(), ["live", "main", "new-work"]);
+    assert.deepEqual(branches(main, "refs/heads/"), ["live", "main", "new-work"]);
+  });
+
+  test("--hook: an unstarted worktree with changes isn't called merged", () => {
+    const { main, bin } = unstartedTree(true);
+    const ran = prune(bin, main, "--hook");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.doesNotMatch(ran.stdout, /merged but/);
+    assert.deepEqual(worktreeNames(main).sort(), ["live", "main", "new-work"]);
+  });
+
   // round 1 F6: a run never sweeps a tree another live run moved aside
   test("one run at a time: a live run's lock holds, a dead run's is taken over", () => {
     const { dir, main, bin } = scratch(["done"]);

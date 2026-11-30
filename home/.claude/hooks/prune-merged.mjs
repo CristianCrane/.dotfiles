@@ -14,7 +14,8 @@
 // - a worktree other than the main checkout whose branch's merged PR holds
 //   its HEAD, or whose HEAD (detached, or on a branch with no PR) is in
 //   origin's default branch: a base made to compare with, or a branch
-//   brought into main with no PR. Only when it has no uncommitted or
+//   brought into main with no PR (one that made no commit of its own is
+//   unstarted, and stays). Only when it has no uncommitted or
 //   untracked changes, isn't locked, no process works in it, and it wasn't
 //   used for RECENT. Agents work in a worktree by `cd <it> && …` on each
 //   call (agent-gate.mjs), so between calls no process is there: only its
@@ -41,6 +42,21 @@ const holds = (cwd, commit, tip) => {
     return true;
   } catch {
     return false;
+  }
+};
+
+// whether a branch has made no commit of its own: its reflog has no commit,
+// cherry-pick, revert, am or merge commit. Its tip is then where it started,
+// in the default branch like merged work, but it's work not yet begun
+// (2026-11-24, 25: an agent's fresh worktree went). No reflog, or none to
+// read, counts as unstarted, so nothing is taken for done unseen.
+const unstarted = (cwd, branch) => {
+  try {
+    return !lines(git(cwd, "reflog", "show", "--format=%gs", `refs/heads/${branch}`)).some((entry) =>
+      /^(commit|cherry-pick|revert|am)\b|^merge .*: Merge made/.test(entry),
+    );
+  } catch {
+    return true;
   }
 };
 
@@ -295,6 +311,12 @@ const judge = (main, base, viewer, prs, dry, removeTree) => {
       }
       if (said.keep && !said.inBase) {
         keep(said.keep);
+        continue;
+      }
+      // no merged PR, and in the default branch: merged with no PR, or not
+      // started (a PR can't merge with no commits)
+      if (said.keep && unstarted(main, wt.branch)) {
+        keep("no commits of its own yet (unstarted)");
         continue;
       }
       pr = said.merged;
