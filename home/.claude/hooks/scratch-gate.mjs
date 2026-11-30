@@ -13,19 +13,17 @@
 // read there, or copied into the agent's folder for a command to use.
 // The main session's calls carry no agent_id and go through.
 import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { context, deny, hook } from "./lib.mjs";
+import { resolve } from "node:path";
+import { context, deny, hook, inside, ownScratch } from "./lib.mjs";
 
 // the scratchpad's path in a command, up to a character that ends a word
 const mentions = (command, root) =>
   command.match(new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^\\s'"\`;&|()<>]*`, "g")) ?? [];
 
-const inside = (path, dir) => path === dir || path.startsWith(dir + "/");
-
 hook((input) => {
-  const { agent_id: agent, scratchpad_dir: root } = input;
-  if (!agent || !root) return;
-  const own = join(root, "agents", agent);
+  const own = ownScratch(input);
+  if (!own) return;
+  const root = input.scratchpad_dir;
   mkdirSync(own, { recursive: true });
   const route = `Read a file elsewhere in the scratchpad (one your caller left) with the Read tool; when a command needs it, Write a copy into your folder and run the command on the copy.`;
 

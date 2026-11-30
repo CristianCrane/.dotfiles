@@ -309,7 +309,7 @@ export const INTERPRETERS = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php
 // `ref:path` (git show's) by its path, `~` as home; null for an empty
 // one, or one a variable or a substitution builds (`$`, or the walk's
 // `_` mask, `unseen`), whose path can't be read
-const pathIn = (word, dir, unseen) => {
+export const pathIn = (word, dir, unseen) => {
   const value = word
     .replace(/^(?:\w+|--?[\w-]+)=/, "")
     .replace(/^.*:(?!\/\/)/, "")

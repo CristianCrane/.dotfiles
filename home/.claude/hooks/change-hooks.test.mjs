@@ -3,7 +3,7 @@
 // doc-gate, reviewer-gate), each fed to the hook as Claude Code runs it (`node
 // <hook>.mjs`, the tool call's JSON on stdin, with the input fields
 // MORE_INPUT adds, in a scratch repo), and below them plain tests of
-// scratch-gate at a subagent's start, reviewer-gate's other callers, the curator and the ux-reviewer, capture (the process layer's inbox), user-words (the inbox's words for a ux-reviewer), the
+// scratch-gate at a subagent's start, reviewer-gate's other callers, the curator, the ux-reviewer and the critical-reviewer, capture (the process layer's inbox), user-words (the inbox's words for a ux-reviewer), the
 // survey gate on main (branch first where origin is on GitHub),
 // review-gate's merge rule, a dictated settings change, a prototype branch, lib's cwdFor and
 // substitutions, the
@@ -1289,6 +1289,53 @@ test("reviewer-gate: the ux-reviewer writes only a ux-review file in a git dir's
   assert.equal(run(join(gitDir, "claude/ux-review-feature.md")), "");
   for (const path of [join(repo, "claude/ux-review-x.md"), join(gitDir, "claude/review-x.md"), join(repo, "b.txt")])
     assert.match(run(path), /^The ux-reviewer writes only its review: the output path you were given, a ux-review-<branch>\.md in the git dir's claude\/ folder\. /, path);
+});
+
+// reviewer-gate holds the critical-reviewer to reading in the author's
+// checkout, and lets it run anything in its own scratch folder, where its
+// worktree is (L190; the old gate let every call through: red on it)
+test("reviewer-gate: the critical-reviewer runs things only in its own copy", () => {
+  const { repo } = scratchRepo();
+  const survey = write(repo, "survey", "Change: x\n");
+  const claude = dirname(survey);
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  const run = (tool_input) => {
+    const ran = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", scratchpad_dir: root, tool_input });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const through = [
+    "git log --oneline -5",
+    `git -C ${repo} worktree add --detach ${own}/wt HEAD`,
+    `S=${own}; cd $S/wt && pnpm install && timeout 600 pnpm test`,
+    `cd ${own}/wt && node --test x.test.mjs > ${own}/test.log 2>&1`,
+    `git -C ${own}/wt add -N . && git -C ${own}/wt diff > ${claude}/critical-review-feature.patch`,
+    `mkdir -p ${own}/logs && rm -rf ${own}/old`,
+    `git -C ${repo} worktree remove --force ${own}/wt`,
+  ];
+  for (const command of through) assert.equal(run({ command }), "", command);
+  for (const file_path of [join(claude, "critical-review-feature.md"), join(claude, "critical-review-feature.patch"), join(own, "wt/x.test.mjs")])
+    assert.equal(run({ file_path, content: "x" }), "", file_path);
+
+  const denied = [
+    ["pnpm test", /`pnpm` runs in .*, outside your own copy/],
+    [`git -C ${repo} checkout main`, /`git` runs in .*, outside your own copy/],
+    [`cd ${own}/wt && git -C ${repo} stash`, /`git` runs in .*, outside your own copy/],
+    [`cd ${own}/wt && rm ${repo}/b.txt`, /names .*b\.txt, outside your own folder/],
+    [`rm b.txt`, /names .*b\.txt, outside your own folder/],
+    [`cd $X/wt && pnpm test`, /outside your own copy|can't read/],
+    [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
+    [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo
+    [`git -C ${repo} worktree add --detach ${repo}/../wt HEAD`, /outside your own copy/],
+  ];
+  for (const [command, why] of denied) {
+    const said = run({ command });
+    assert.match(said, /^The critical-reviewer runs only commands that read in the author's checkout \(/, command);
+    assert.ok(said.includes(`worktree add --detach ${own}/wt <commit>`), command);
+    assert.match(said, why, command);
+  }
+  for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
+    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
 });
 
 // capture.mjs writes one raw signal to ~/.claude/process/inbox.jsonl, with
