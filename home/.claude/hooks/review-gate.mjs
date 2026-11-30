@@ -143,12 +143,13 @@ const PARTS = [
 // </summary> lets GitHub draw its heading
 const COLLAPSED = /^<details>\s*<summary>Change<\/summary>[ \t]*\n[ \t]*\n(## Change[ \t]*\n[\s\S]*?)^<\/details>/m;
 
-// a permalink: a file's lines at a commit's full sha
-const PERMALINK = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/blob\/([0-9a-f]{40})\//g;
+// a permalink: a file's lines at a commit's full sha, with its owner and repo
+const PERMALINK = /https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/blob\/([0-9a-f]{40})\//g;
 
 // what keeps the body from the skill's shape, outside fenced code: a part
 // missing or short of what it holds, a label (any line led by bold) or
-// heading it doesn't have, a permalink at no commit on the branch, or
+// heading it doesn't have, a permalink at no commit on the branch or to
+// another repo than origin's, or
 // Change not collapsed. The Change section, when it's there, comes back to
 // be checked against the review
 const shapeOf = (text, cwd) => {
@@ -182,9 +183,16 @@ const shapeOf = (text, cwd) => {
     ...lines(prose).filter((line) => /^#{1,6}\s/.test(line) && !/^## Change\s*$/.test(line)),
   ];
   if (stray.length) problems.push(`parts it doesn't have: ${stray.map((part) => `\`${part}\``).join(", ")}`);
-  const elsewhere = [...new Set([...prose.matchAll(PERMALINK)].map((link) => link[1]))].filter((sha) => !onBranch(cwd, sha));
+  const permalinks = [...prose.matchAll(PERMALINK)];
+  const elsewhere = [...new Set(permalinks.map((link) => link[3]))].filter((sha) => !onBranch(cwd, sha));
   if (elsewhere.length)
     problems.push(`permalinks at ${elsewhere.map((sha) => sha.slice(0, 7)).join(", ")}, no commit on this branch: link at HEAD's full sha`);
+  // a link to the checkout's folder name, not its repo's (CristianCrane/dotfiles
+  // for CristianCrane/.dotfiles: 4 PRs, 2026-11-23 to 25; L193)
+  const origin = githubOrigin(cwd);
+  const own = origin && `${origin.owner}/${origin.name}`;
+  const others = own && [...new Set(permalinks.map((link) => `${link[1]}/${link[2]}`))].filter((repo) => repo.toLowerCase() !== own.toLowerCase());
+  if (others?.length) problems.push(`permalinks to ${others.join(", ")}, not this PR's repo: link to github.com/${own}`);
   const collapsed = COLLAPSED.exec(prose);
   if (!collapsed)
     problems.push(

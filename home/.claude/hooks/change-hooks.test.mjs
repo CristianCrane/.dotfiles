@@ -519,6 +519,21 @@ const STATES = {
       bodyShown: () => ({ change: "<details open><summary>Change</summary>\n\n## Change\n- New: nothing\n</details>\n" }),
     }).map(([name, parts]) => [name, ["review-gate", () => scratchRepo({ review: true, ux: CLEAN_UX, body: (head) => prBody(head, undefined, parts(head)) })]]),
   ),
+  // permalinks to another repo than origin's, o/r (L193: the folder's name
+  // for the repo's), and to its own in other case
+  ...Object.fromEntries(
+    Object.entries({ bodyOtherRepo: "o/other", bodyRepoCase: "O/R" }).map(([name, repo]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, ux: CLEAN_UX, body: (head) => prBody(head, undefined, { check: `**Check these:**\n- https://github.com/${repo}/blob/${head}/b.txt#L1: why\n` }) });
+          git(state.repo, "remote", "add", "origin", "https://github.com/o/r");
+          return state;
+        },
+      ],
+    ]),
+  ),
   // a prototype branch's checkout (lib's prototypeBranch), and a detached
   // one: neither has work to gate, but neither opens a PR unchecked
   prototype: [
@@ -860,6 +875,8 @@ const CASES = [
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
   ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
+  ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
+  ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
