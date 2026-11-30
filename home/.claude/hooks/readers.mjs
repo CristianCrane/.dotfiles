@@ -303,8 +303,14 @@ export const notReading = (command) => {
   return null;
 };
 
-// commands that run the program in their words or the heredoc they read
-export const INTERPRETERS = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php|sh|bash|zsh|dash|ksh|fish|eval|awk|gawk|mawk|nawk|sed|gsed|ex|vi|vim|nvim|ed)$/;
+// commands that run the program in their words or the heredoc they read,
+// by kind (programWrites reads each kind its own way)
+const CODE = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php)$/;
+const SHELLS = /^(?:sh|bash|zsh|dash|ksh|fish)$/;
+const SEDS = /^g?sed$/;
+const AWKS = /^[gmn]?awk$/;
+const EDITORS = /^(?:ex|vi|n?vim|ed)$/;
+const interprets = (name) => name === "eval" || [CODE, SHELLS, SEDS, AWKS, EDITORS].some((kind) => kind.test(name));
 
 // a word as the path it names: a NAME= or --flag= word by its value, a
 // `ref:path` (git show's) by its path, `~` as home; null for an empty
@@ -344,19 +350,19 @@ export const programWrites = (words, heredocs) => {
   const at = words.findIndex((word) => !/^\w+=/.test(word));
   const [name, ...args] = at < 0 ? [] : words.slice(at);
   const program = [...args, ...heredocs].join("\n");
-  if (/^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php)$/.test(name)) return codeWrites(name, program);
-  if (/^(?:sh|bash|zsh|dash|ksh|fish)$/.test(name)) {
+  if (CODE.test(name)) return codeWrites(name, program);
+  if (SHELLS.test(name)) {
     const c = args.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
     return { writes: [], runs: c >= 0 ? args.slice(c + 1, c + 2) : heredocs };
   }
   if (name === "eval") return { writes: [], runs: [args.join(" ")] };
-  if (/^g?sed$/.test(name)) {
+  if (SEDS.test(name)) {
     const scripts = args.flatMap((word, at) => (args[at - 1] === "-e" ? [word] : word.startsWith("--expression=") ? [word.slice(13)] : []));
     if (!scripts.length) scripts.push(positional(args)[0] ?? "");
     return { writes: scripts.filter((script) => !printOnly(script)).flatMap(tokens), runs: [] };
   }
-  if (/^[gmn]?awk$/.test(name)) return { writes: AWK_WRITES.test(program) ? tokens(program) : [], runs: [] };
-  if (/^(?:ex|vi|n?vim|ed)$/.test(name)) return { writes: tokens(program), runs: [] };
+  if (AWKS.test(name)) return { writes: AWK_WRITES.test(program) ? tokens(program) : [], runs: [] };
+  if (EDITORS.test(name)) return { writes: tokens(program), runs: [] };
   return null;
 };
 
@@ -512,7 +518,7 @@ export const pathsOf = (command, cwd) => {
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
         redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
-        program: INTERPRETERS.test(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
+        program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };
     }),
   ];
