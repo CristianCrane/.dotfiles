@@ -19,12 +19,12 @@
 //   issue comment that names a doc goes through. Its turn-down says a
 //   script that only reads runs under node's --permission, which goes
 //   through as a reader.
-// What it can't hold, which CI's trailer check catches (docs.mjs check,
-// .github/workflows/doc-check.yml): a command that names no doc (`rg -l x
-// | xargs sed -i …`, `git checkout main -- .`, a script file that writes
-// docs, a path in a variable or built by an expansion, a formatter run on
-// the repo), and any command it can't read, which goes through (lib's
-// hook()).
+// What it can't hold, which the PR's change review catches (a doc commit
+// without the curator's trailer: the change-reviewer's hunt 12): a command
+// that names no doc (`rg -l x | xargs sed -i …`, `git checkout main -- .`,
+// a script file that writes docs, a path in a variable or built by an
+// expansion, a formatter run on the repo), and any command it can't read,
+// which goes through (lib's hook()).
 //
 // Cost: one node start per Bash, Monitor and edit call. With no docs map
 // in the call's checkout and no path outside it in the command, it ends

@@ -11,14 +11,13 @@
 // CLI is CI's check (.github/workflows/doc-check.yml, which other repos
 // call) and the curator's lint:
 //
-//   node docs.mjs check [--base <ref>]   commits since base that touch a doc
-//                                        without the curator's trailer, and the
-//                                        lint of the docs they change
+//   node docs.mjs check [--base <ref>]   the lint of the docs changed since base
 //   node docs.mjs lint                   the budgets, in words, of every doc
 //
-// The trailer is a plain commit-message line, `Doc-curator: per-PR` or
-// `Doc-curator: sweep` (`git commit --trailer`), so CI holds the user's
-// own edits too (#61 Q12).
+// CI doesn't check who changed a doc: a trailer check's false alarms on
+// clean merges "do not match the severity of the issue and are only noise"
+// (the user, 2026-11-28, .dotfiles#68). doc-gate holds a stray edit, and
+// the PR's change review reads each doc commit's trailer.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 // lib imports this module too; neither uses the other while it loads
@@ -26,8 +25,6 @@ import { git, topOf } from "./lib.mjs";
 
 export const MAP = "docs/map.md";
 export const KINDS = ["rule", "decision", "screen", "term", "how-to"];
-export const TRAILER = "Doc-curator";
-const MODES = ["per-PR", "sweep"];
 
 // a glob as a regex on a path from the checkout's top: `*` within a
 // folder, `**/` any folders, `?` one character
@@ -98,37 +95,6 @@ export const docsIn = (top) => {
 // whether every file the branch changes is a doc, and the pending path too
 export const onlyDocs = (top, files, pending) =>
   Boolean(mapAt(top)) && [...files, ...(pending ? [relative(top, resolve(pending))] : [])].every((rel) => entryOf(mapAt(top), rel));
-
-// a map's entries at a commit (none when it has no map there)
-const mapAtRef = (top, ref) => {
-  try {
-    return entriesOf(git(top, "show", `${ref}:${MAP}`));
-  } catch {
-    return [];
-  }
-};
-
-// the commits from base to HEAD that touch a doc without the curator's
-// trailer, as { sha, subject, docs }. The docs are the map's at either end,
-// so a branch that deletes the map is still read. A merge counts only for
-// its own edits (`diff-tree --cc`: a conflict's resolution), so merging
-// the default branch in brings none of its commits' docs
-export const untrailered = (top, base) => {
-  const entries = [...mapAtRef(top, base), ...mapAtRef(top, "HEAD")];
-  if (!entries.length) return null;
-  const isDoc = (rel) => entryOf(entries, rel);
-  const found = [];
-  for (const line of git(top, "rev-list", "--parents", `${base}..HEAD`).split("\n").filter(Boolean)) {
-    const [sha, ...parents] = line.split(" ");
-    const files = git(top, "diff-tree", "--no-commit-id", "--name-only", "-r", ...(parents.length > 1 ? ["--cc"] : []), "--root", sha).split("\n").filter(Boolean);
-    const docs = files.filter(isDoc);
-    if (!docs.length) continue;
-    const mode = git(top, "log", "-1", `--format=%(trailers:key=${TRAILER},valueonly,separator=%x2C)`, sha);
-    if (MODES.includes(mode)) continue;
-    found.push({ sha, subject: git(top, "log", "-1", "--format=%s", sha), docs });
-  }
-  return found;
-};
 
 // --- the lint (#61 Q5, Q6): budgets in words, switched on by a kind ---
 
@@ -218,7 +184,7 @@ export const lint = (top, only) => {
 const main = (args) => {
   const top = topAt(process.cwd());
   if (!top) return console.error("docs: not in a git checkout") || 1;
-  if (!mapAt(top) && !(args[0] === "check" && args.includes("--base"))) {
+  if (!mapAt(top)) {
     console.log(`docs: ${top} has no docs map (${MAP}), so it hasn't opted in: nothing to check.`);
     return 0;
   }
@@ -241,22 +207,12 @@ const main = (args) => {
       console.error(`docs: the base ${base} isn't a commit here (fetch the history: actions/checkout's fetch-depth: 0).`);
       return 1;
     }
-    const missing = untrailered(top, base);
-    if (missing === null) {
-      console.log(`docs: no docs map at ${base} or HEAD, so this repo hasn't opted in: nothing to check.`);
-      return 0;
-    }
-    for (const one of missing)
-      console.log(`${one.sha.slice(0, 8)} ${one.subject}\n  changes ${one.docs.join(", ")} with no \`${TRAILER}:\` trailer`);
-    if (missing.length)
-      console.log(`docs: ${missing.length} commit(s) change a doc without the doc curator. Only the doc-curator agent writes docs: leave a note (the change skill's Build) and run it, which commits with \`--trailer "${TRAILER}: per-PR"\`.`);
     // the docs this branch changed: a finding elsewhere waits for the sweep,
     // which lints them all
-    const found = mapAt(top) ? lint(top, git(top, "diff", "--name-only", `${base}...HEAD`).split("\n").filter(Boolean)) : [];
-    report(found);
-    if (found.length) console.log(`docs: ${found.length} past a budget.`);
-    if (!missing.length && !found.length) console.log("docs: every doc change is the curator's, and the lint is clean.");
-    return missing.length || found.length ? 1 : 0;
+    const found = lint(top, git(top, "diff", "--name-only", `${base}...HEAD`).split("\n").filter(Boolean));
+    if (!report(found)) return console.log("docs: the docs this branch changed are within their budgets."), 0;
+    console.log(`docs: ${found.length} past a budget.`);
+    return 1;
   }
   console.error("Usage: node docs.mjs check [--base <ref>] | lint");
   return 1;
