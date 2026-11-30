@@ -15,7 +15,7 @@
 // profile from its transcript), main-session (the
 // main session's SessionStart message), pr-conflict (the note that a PR
 // conflicting with its base runs no CI), settings-format, docs (CI's
-// doc-trailer check and the curator's lint), and the repo's .githooks (pre-commit, which runs settings-format, and post-commit). Run
+// docs check and the curator's lint), and the repo's .githooks (pre-commit, which runs settings-format, and post-commit). Run
 // from the repo root:
 //
 //   node --test 'home/.claude/hooks/*.test.mjs'
@@ -987,7 +987,7 @@ const CASES = [
   ["docs", "git commit -m 'Change: docs/ux.md gets its rule'", THROUGH],
   ["docs", "git commit -F - <<'EOF'\nChange: docs/ux.md gets its rule\nEOF", THROUGH],
   ["docs", "gh pr create --draft --body 'see docs/ux.md'", THROUGH],
-  // what it can't read, which CI's trailer check catches (docs.mjs check)
+  // what it can't read, which the PR's change review catches
   ["docs", "rg -l rule docs | xargs sed -i s/a/b/", THROUGH],
   ["docsElsewhere", "sed -i s/a/b/ <repo>/docs/ux.md", docHeld("docs/ux.md", "`sed` doesn't only read")],
   ["docsElsewhere", "<repo>/README.md", docHeld("README.md", "an edit of it")],
@@ -1733,7 +1733,7 @@ test("substitutions: each the shell runs, outermost first", () => {
 });
 
 // the doc curator's locks (.dotfiles#61): doc-gate for who it is, and
-// docs.mjs, CI's trailer check and the curator's lint (`node docs.mjs check
+// docs.mjs, CI's docs check and the curator's lint (`node docs.mjs check
 // --base <ref>`, `lint`), run as agents run it: through a symlink to the
 // hooks folder, as ~/.claude/hooks is, where a guard on argv[1] once ran
 // nothing (.dotfiles#65). CI's run by the real path is hooks.yml's docs job.
@@ -1743,9 +1743,8 @@ describe("docs", () => {
   const docs = (repo, ...args) => spawnSync(process.execPath, [join(linked, "docs.mjs"), ...args], { cwd: repo, encoding: "utf8" });
   const gate = (repo, who, tool_input) => runHook("doc-gate", { tool_input, cwd: repo, session_id: "s", ...who }).stdout;
   const HELD = /only the doc-curator agent writes docs/;
-  // a commit of `files` ({ path: text }), with a `Doc-curator:` trailer of
-  // `trailer` when given; its sha
-  const change = (repo, files, { message = "Change: a", trailer } = {}) => {
+  // a commit of `files` ({ path: text }); its sha
+  const change = (repo, files, message = "Change: a") => {
     for (const [file, text] of Object.entries(files)) {
       if (text === null) rmSync(join(repo, file));
       else {
@@ -1754,7 +1753,7 @@ describe("docs", () => {
       }
     }
     git(repo, "add", "-A");
-    git(repo, "commit", "-qm", message, ...(trailer ? ["--trailer", `Doc-curator: ${trailer}`] : []));
+    git(repo, "commit", "-qm", message);
     return git(repo, "rev-parse", "HEAD");
   };
   const words = (n) => Array(n).fill("w").join(" ");
@@ -1782,70 +1781,33 @@ describe("docs", () => {
     for (const call of calls) assert.match(gate(repo, { agent_id: AGENT, agent_type: "builder" }, call), HELD, JSON.stringify(call));
   });
 
-  test("check: a commit that changes a doc without the curator's trailer is red; with it, green", () => {
-    const repo = docsRepo();
-    change(repo, { "pkg/a.ts": "b\n" });
-    const clean = docs(repo, "check", "--base", "main");
-    assert.equal(clean.status, 0, clean.stdout);
-    assert.match(clean.stdout, /every doc change is the curator's, and the lint is clean/);
-    // each way a doc's change goes without the trailer: none, a value that's
-    // no mode, the map itself
-    for (const [files, trailer] of [
-      [{ "docs/ux.md": "- b rule\n" }],
-      [{ "pkg/README.md": "# q\n" }, "yes"],
-      [{ "docs/map.md": `${DOC_MAP}- \`docs/screens.md\`\n` }],
-    ]) {
-      git(repo, "reset", "-q", "--hard", "main");
-      const sha = change(repo, files, { trailer });
-      const red = docs(repo, "check", "--base", "main");
-      assert.equal(red.status, 1, red.stdout);
-      assert.match(red.stdout, new RegExp(`^${sha.slice(0, 8)} Change: a\\n  changes ${Object.keys(files)[0]} with no \`Doc-curator:\` trailer$`, "m"));
-    }
-    for (const mode of ["per-PR", "sweep"]) {
-      git(repo, "reset", "-q", "--hard", "main");
-      change(repo, { "docs/ux.md": "- b rule\n", "docs/adr/0002-b.md": "# B\n" }, { trailer: mode });
-      const green = docs(repo, "check", "--base", "main");
-      assert.equal(green.status, 0, `${mode}: ${green.stdout}`);
-    }
-  });
-
-  test("check: merging main in brings none of main's doc commits; a merge's own edit of a doc counts", () => {
+  test("check: merging main in lints none of main's docs", () => {
     const repo = docsRepo();
     change(repo, { "pkg/a.ts": "b\n" });
     git(repo, "switch", "-q", "main");
-    change(repo, { "docs/ux.md": "- main's rule\n" }); // no trailer: main's own, before this branch
+    change(repo, { "docs/ux.md": `- ${words(101)}\n` }); // past its budget, on main: the sweep's
     git(repo, "switch", "-q", BRANCH);
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main");
     // the base is main's tip, as a PR's is
     const merged = docs(repo, "check", "--base", "main");
     assert.equal(merged.status, 0, merged.stdout);
-    git(repo, "reset", "-q", "--hard", "HEAD^");
-    git(repo, "merge", "-q", "--no-ff", "--no-commit", "main");
-    writeFileSync(join(repo, "docs/ux.md"), "- the merge's rule\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "Merge main");
-    const edited = docs(repo, "check", "--base", "main");
-    assert.equal(edited.status, 1, edited.stdout);
-    assert.match(edited.stdout, /Merge main\n {2}changes docs\/ux\.md with no/);
+    assert.match(merged.stdout, /the docs this branch changed are within their budgets/);
+    assert.equal(docs(repo, "lint").status, 1); // the sweep's lint still finds it
   });
 
-  test("check: a repo with no docs map hasn't opted in; a branch that deletes its map is still read", () => {
+  test("check and lint: a repo with no docs map hasn't opted in", () => {
     const none = docsRepo(BRANCH, { "docs/map.md": null });
-    change(none, { "docs/ux.md": "- b rule\n" });
-    const ran = docs(none, "check", "--base", "main");
-    assert.equal(ran.status, 0, ran.stdout);
-    assert.match(ran.stdout, /no docs map at main or HEAD, so this repo hasn't opted in: nothing to check/);
-    assert.match(docs(none, "lint").stdout, /has no docs map \(docs\/map\.md\), so it hasn't opted in/);
-    const deleted = docsRepo();
-    change(deleted, { "docs/map.md": null, "docs/ux.md": "- b rule\n" });
-    const red = docs(deleted, "check", "--base", "main");
-    assert.equal(red.status, 1, red.stdout);
-    assert.match(red.stdout, /changes docs\/map\.md, docs\/ux\.md with no/);
+    change(none, { "docs/ux.md": `- ${words(101)}\n` });
+    for (const args of [["check", "--base", "main"], ["lint"]]) {
+      const ran = docs(none, ...args);
+      assert.equal(ran.status, 0, ran.stdout);
+      assert.match(ran.stdout, /has no docs map \(docs\/map\.md\), so it hasn't opted in: nothing to check/);
+    }
   });
 
   test("check: a push that made its branch (a base of zeros) reads HEAD alone; a base that's no commit here says to fetch", () => {
     const repo = docsRepo();
-    change(repo, { "docs/ux.md": "- b rule\n" });
+    change(repo, { "docs/ux.md": `- ${words(101)}\n` });
     change(repo, { "pkg/a.ts": "b\n" });
     assert.equal(docs(repo, "check", "--base", "main").status, 1);
     const zeros = docs(repo, "check", "--base", "0".repeat(40));
@@ -1861,7 +1823,7 @@ describe("docs", () => {
     const elsewhere = docs(repo, "check", "--base", "main");
     assert.equal(elsewhere.status, 0, elsewhere.stdout);
     assert.equal(docs(repo, "lint").status, 1); // the sweep's lint still finds it
-    change(repo, { "docs/adr/0001-a.md": `# A\n${words(601)}\n` }, { trailer: "per-PR" });
+    change(repo, { "docs/adr/0001-a.md": `# A\n${words(601)}\n` });
     const changed = docs(repo, "check", "--base", "main");
     assert.equal(changed.status, 1, changed.stdout);
     assert.match(changed.stdout, /^docs\/adr\/0001-a\.md:1: a decision of 602 words, past its 600$/m);

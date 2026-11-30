@@ -1,6 +1,6 @@
-# The docs check (.dotfiles#61 Q12): red on any commit that changes a doc
-# without the doc curator's trailer (`Doc-curator: per-PR` or `: sweep`),
-# the user's own included, and on a doc it changes past its lint budget.
+# The docs check (.dotfiles#61): red on a doc the change makes past its
+# word budget (docs.mjs's lint). Who made the change it doesn't check
+# (.dotfiles#68).
 # A repo opts in with a docs map (docs/map.md) and this job in its CI:
 #
 #   jobs:
