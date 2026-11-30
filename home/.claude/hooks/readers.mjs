@@ -5,7 +5,8 @@
 // substitution and each heredoc; `notReader` judges one simple command's
 // words; `notReading` is the two together, for a whole command; `pathsOf`
 // reads the paths each simple command names (the doc gate's, and the steps
-// audit's Markdown).
+// audit's Markdown); `programWrites`, what an interpreter's program writes
+// (the doc gate's).
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { BOUNDARY, dirOf, has, HEREDOC, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
@@ -302,14 +303,20 @@ export const notReading = (command) => {
   return null;
 };
 
-// commands that run the program in their words or the heredoc they read
-export const INTERPRETERS = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php|sh|bash|zsh|dash|ksh|fish|eval|awk|gawk|mawk|nawk|sed|gsed|ex|vi|vim|nvim|ed)$/;
+// commands that run the program in their words or the heredoc they read,
+// by kind (programWrites reads each kind its own way)
+const CODE = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php)$/;
+const SHELLS = /^(?:sh|bash|zsh|dash|ksh|fish)$/;
+const SEDS = /^g?sed$/;
+const AWKS = /^[gmn]?awk$/;
+const EDITORS = /^(?:ex|vi|n?vim|ed)$/;
+const interprets = (name) => name === "eval" || [CODE, SHELLS, SEDS, AWKS, EDITORS].some((kind) => kind.test(name));
 
 // a word as the path it names: a NAME= or --flag= word by its value, a
 // `ref:path` (git show's) by its path, `~` as home; null for an empty
 // one, or one a variable or a substitution builds (`$`, or the walk's
 // `_` mask, `unseen`), whose path can't be read
-const pathIn = (word, dir, unseen) => {
+export const pathIn = (word, dir, unseen) => {
   const value = word
     .replace(/^(?:\w+|--?[\w-]+)=/, "")
     .replace(/^.*:(?!\/\/)/, "")
@@ -321,11 +328,166 @@ const pathIn = (word, dir, unseen) => {
 // path-like tokens in an interpreter's program (its words and heredoc
 // bodies): a run of path characters holding a `/` or a `.`, as paths
 // from `dir`
-const programPaths = (program, dir) =>
-  [...new Set(program.match(/[\w.~/@+-]*[/.][\w.~/@+-]*/g) ?? [])]
-    .filter((token) => /\w/.test(token))
-    .slice(0, 200)
-    .map((token) => ({ path: resolve(dir, token.replace(/^~(?=\/|$)/, homedir())), glob: false }));
+const programPaths = (program, dir) => tokens(program).map((token) => ({ path: resolve(dir, token.replace(/^~(?=\/|$)/, homedir())), glob: false }));
+const tokens = (program) =>
+  [...new Set(program.match(/[\w.~/@+-]*[/.][\w.~/@+-]*/g) ?? [])].filter((token) => /\w/.test(token)).slice(0, 200);
+
+// The files an interpreter's program writes (`writes`, each a string to
+// read as a path) and the shell commands it runs (`runs`), for the doc
+// gate, which judges a program by what it writes, not by a path its text
+// names (a script that writes a survey quoting a doc's name):
+// - node, deno, bun, python, perl, ruby, php: the string literals aimed at
+//   by its write calls (WRITE_CALLS: by the argument each writes; `open`
+//   with a write mode; a variable by the literals it's assigned), and the
+//   literals of its run calls (RUN_CALLS, and perl's, ruby's and php's
+//   backticks), joined as a command
+// - a shell: its -c word, or the heredoc it reads; eval: its words
+// - sed, awk: every path-like token of a program that writes (not
+//   printOnly; AWK_WRITES); ex, vi, vim, nvim and ed: of any
+// null for any other command. What it can't read: a path a program builds
+// (a template, a join of variables), and a script file's own program.
+export const programWrites = (words, heredocs) => {
+  const at = words.findIndex((word) => !/^\w+=/.test(word));
+  const [name, ...args] = at < 0 ? [] : words.slice(at);
+  const program = [...args, ...heredocs].join("\n");
+  if (CODE.test(name)) return codeWrites(name, program);
+  if (SHELLS.test(name)) {
+    const c = args.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
+    return { writes: [], runs: c >= 0 ? args.slice(c + 1, c + 2) : heredocs };
+  }
+  if (name === "eval") return { writes: [], runs: [args.join(" ")] };
+  if (SEDS.test(name)) {
+    const scripts = args.flatMap((word, at) => (args[at - 1] === "-e" ? [word] : word.startsWith("--expression=") ? [word.slice(13)] : []));
+    if (!scripts.length) scripts.push(positional(args)[0] ?? "");
+    return { writes: scripts.filter((script) => !printOnly(script)).flatMap(tokens), runs: [] };
+  }
+  if (AWKS.test(name)) return { writes: AWK_WRITES.test(program) ? tokens(program) : [], runs: [] };
+  if (EDITORS.test(name)) return { writes: tokens(program), runs: [] };
+  return null;
+};
+
+// a code program's write and run calls, each with the arguments that
+// name what it writes: `first`, `last`, `any`, or `open`'s (a write mode
+// among them: the others); `receiver` adds what it's called on
+// (Path("a").write_text), as does any call whose arguments name nothing
+const WRITE_CALLS = {
+  first:
+    "writeFile writeFileSync appendFile appendFileSync createWriteStream writeTextFile writeTextFileSync truncate truncateSync rm rmSync rmdir rmdirSync unlink unlinkSync remove removeSync rmtree file_put_contents Bun.write File.write IO.write File.delete",
+  any: "rename renameSync move os.replace mv",
+  last: "copyFile copyFileSync cp cpSync copy copy2 copyfile copytree symlink symlinkSync link linkSync",
+  open: "open openSync fopen",
+  receiver: "write_text write_bytes touch",
+};
+const RUN_CALLS = "execSync exec execFile execFileSync spawn spawnSync system popen Popen check_call check_output call run shell_exec passthru proc_open Command";
+const RULE = Object.fromEntries(Object.entries(WRITE_CALLS).flatMap(([rule, names]) => names.split(" ").map((name) => [name, rule])));
+for (const name of RUN_CALLS.split(" ")) RULE[name] = "run";
+const CALL = new RegExp(
+  String.raw`(?<![\w$])(${Object.keys(RULE)
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(".", String.raw`\s*\.\s*`))
+    .join("|")})(?![\w$])`,
+  "g",
+);
+// a string literal, its text in group 2
+const LITERAL = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+// a mode `open` writes with: python's, node's, php's, ruby's (w, a, x
+// or +), or perl's (>, >>, +<, alone or before the path)
+const WRITE_MODE = /^(?:[rbtU]*[wax+][rwaxbtU+]*|\s*(?:\+?>>?|\+<)\s*(.*))$/s;
+
+const codeWrites = (name, program) => {
+  const literals = (text) => [...text.matchAll(LITERAL)].map((found) => found[2]);
+  // an argument's literals, or a variable's: those it's assigned
+  const named = (arg) => {
+    const own = literals(arg);
+    if (own.length || !/^[$@]?[\w.]+$/.test(arg.trim())) return own.length > 1 ? [...own, own.join("/")] : own;
+    const variable = arg.trim().replace(/[$.]/g, "\\$&");
+    return [...program.matchAll(new RegExp(String.raw`(?<![\w$.])${variable}\s*=(?!=)([^;\n]*)`, "g"))].flatMap((found) => literals(found[1]));
+  };
+  const writes = [];
+  const runs = [];
+  for (const found of program.matchAll(CALL)) {
+    const rule = RULE[found[1].replace(/\s/g, "")];
+    const args = argsAt(program, found.index + found[0].length);
+    if (!args) continue;
+    if (rule === "run") {
+      runs.push(args.flatMap(named).join(" "));
+      continue;
+    }
+    let aimed = [];
+    if (rule === "first") aimed = named(args[0] ?? "");
+    else if (rule === "last") aimed = named(args.at(-1) ?? "");
+    else if (rule === "any") aimed = args.flatMap(named);
+    else if (rule === "open") {
+      const modes = args.map((arg) => literals(arg).map((text) => text.match(WRITE_MODE)));
+      if (!modes.flat().some(Boolean)) continue;
+      aimed = args.flatMap((arg, at) => (modes[at].some(Boolean) ? modes[at].map((mode) => mode?.[1]).filter(Boolean) : named(arg)));
+    }
+    if (rule === "receiver" || !aimed.length) aimed.push(...named(receiverOf(program, found.index)));
+    writes.push(...aimed);
+  }
+  if (/^(?:perl|ruby|php)$/.test(name))
+    for (const found of program.matchAll(/`([^`]*)`|\bqx\s*([{(/])([^})/]*)[})/]|%x\(([^)]*)\)/g)) runs.push(found[1] ?? found[3] ?? found[4]);
+  if (/^(?:bun|node|deno)$/.test(name)) for (const found of program.matchAll(/\$`([^`]*)`/g)) runs.push(found[1]); // Bun's $`…`, zx's
+  return { writes, runs };
+};
+
+// a call's arguments, each its text, from just after its name: in
+// parentheses, or (perl's, php's) to the statement's end; null when no
+// argument follows
+const argsAt = (text, start) => {
+  let at = start;
+  while (/[ \t]/.test(text[at] ?? "")) at++;
+  const paren = text[at] === "(";
+  if (!paren && (at === start || !/['"$@m]/.test(text[at] ?? ""))) return null;
+  if (paren) at++;
+  const args = [];
+  let depth = 0;
+  let arg = "";
+  for (; at < text.length; at++) {
+    const char = text[at];
+    if (/['"`]/.test(char)) {
+      const end = new RegExp(String.raw`\${char}((?:\\.|[^\\${char}])*)\${char}`, "y");
+      end.lastIndex = at;
+      const quoted = end.exec(text);
+      if (quoted) {
+        arg += quoted[0];
+        at += quoted[0].length - 1;
+        continue;
+      }
+    }
+    if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char) && depth) depth--;
+    else if (!depth && (paren ? char === ")" : /[;\n]/.test(char))) break;
+    else if (!depth && char === ",") {
+      args.push(arg);
+      arg = "";
+      continue;
+    }
+    arg += char;
+  }
+  if (arg.trim() || args.length) args.push(arg);
+  return args;
+};
+
+// what a method call is called on, the text back from its `.`: a name, a
+// call or a parenthesized expression, as `Path(root / "a")` in
+// `Path(root / "a").write_text(x)`
+const receiverOf = (text, at) => {
+  if (text[at - 1] !== "." && !/\.\s*$/.test(text.slice(0, at))) return "";
+  let start = text.slice(0, at).replace(/\s*\.\s*$/, "").length;
+  const end = start;
+  let depth = 0;
+  while (start > 0) {
+    const char = text[start - 1];
+    if (")]".includes(char)) depth++;
+    else if ("([".includes(char)) {
+      if (!depth) break;
+      depth--;
+    } else if (!depth && !/[\w$.'"]/.test(char)) break;
+    start--;
+  }
+  return text.slice(start, end);
+};
 
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
@@ -356,7 +518,7 @@ export const pathsOf = (command, cwd) => {
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
         redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
-        program: INTERPRETERS.test(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
+        program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };
     }),
   ];

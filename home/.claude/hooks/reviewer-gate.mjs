@@ -1,6 +1,6 @@
 // The change-reviewer reads, and writes its review: nothing else (and the
-// curator and the ux-reviewer, each of which writes only its own output:
-// HELD). In
+// curator and the ux-reviewer, each of which writes only its own output;
+// the critical-reviewer, below: HELD). In
 // empire-cleaning#374 it ran vitest in the author's checkout while the
 // author's quick tests ran there, and 36 of theirs failed; its file's "use
 // Bash for reading only" didn't hold it (CristianCrane/.dotfiles#17). Its
@@ -16,31 +16,175 @@
 // Write (or Edit) goes only to a plan-review or review file beside a
 // survey in a git dir.
 //
+// The critical-reviewer runs things too, in a worktree of its own
+// (critical-reviewer.md, Your own copy), and twice ran them in the
+// author's checkout instead (signals 87992f97, a8b1a199; L190). So in the
+// author's checkout it runs only what the change-reviewer may; anything
+// else runs in its own scratch folder (lib's ownScratch), where its copy
+// is: the folder a command runs in (its last `cd`, or git's `-C`) and
+// every path its words name are there, or it's a file command (rm, mkdir,
+// cp …) whose paths all are; git there runs only what changes that copy
+// alone (COPY_ONLY) on a HEAD kept detached (a checkout or switch with
+// `--detach`, or of paths after `--`; a rebase of HEAD alone), as its
+// branches, stash and config are the author's too, and a commit on a
+// branch moves it. `git worktree add --detach` and `git worktree
+// remove` of a path there run from anywhere, as they make and drop the
+// copy. A literal `S=<folder>` is read into `$S`; any other expansion in
+// such a command is turned down. It writes its review, its patch, and
+// anything in its folder.
+//
 // It holds a reviewer's own calls and their plain workarounds; it is no
 // sandbox. It reads words as written, so an expansion's value (`git diff
 // $x` with x=--output=f), zsh's rarer ways to set a name (`set -A`,
 // `${X::=}`) and gawk's abbreviated long options aren't read (round 3's
-// F15 lists each). Closing the first would turn down `git diff $mb`.
+// F15 lists each). Closing the first would turn down `git diff $mb`. In
+// the critical-reviewer's copy, what a program writes itself (`node -e`,
+// a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
+// either.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { deny, hook, inGitDir } from "./lib.mjs";
-import { notReading } from "./readers.mjs";
+import { deny, hook, inGitDir, inside, ownScratch } from "./lib.mjs";
+import { notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
 // live; git runs from the folder's parent, the git dir itself, so the
 // folder needn't exist yet
 const inClaudeFolder = (file) => basename(dirname(file)) === "claude" && inGitDir(dirname(dirname(file)), file);
 
-// a plan-review or review file beside a survey, in a git dir
-const ownReview = (path) => {
+// a file beside a survey in a git dir, its name matching `pattern`, whose
+// first group is the survey's key
+const besideSurvey = (path, pattern) => {
   try {
     const file = resolve(path);
-    const key = basename(file).match(/^(?:plan-review|review)-(.+\.md)$/)?.[1];
-    return Boolean(key && existsSync(join(dirname(file), `survey-${key}`)) && inClaudeFolder(file));
+    const key = basename(file).match(pattern)?.[1];
+    return Boolean(key && existsSync(join(dirname(file), `survey-${key}.md`)) && inClaudeFolder(file));
   } catch {
     return false;
   }
+};
+
+// a plan-review or review file beside a survey, in a git dir
+const ownReview = (path) => besideSurvey(path, /^(?:plan-review|review)-(.+)\.md$/);
+
+// the critical-reviewer's review or its tests' patch, beside a survey, or
+// a file in its own scratch folder
+const criticalOwns = (path, input) => {
+  const own = ownScratch(input);
+  return besideSurvey(path, /^critical-review-(.+)\.(?:md|patch)$/) || Boolean(own && inside(resolve(path), own));
+};
+
+// commands that act only on the paths in their words, wherever they run
+const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
+
+// `git worktree add`'s flags that keep a detached copy
+const ADD_FLAGS = new Set(["--detach", "-d", "-f", "--force", "-q", "--quiet", "--no-checkout", "--checkout"]);
+
+// the folder a git command runs in, past its `-C`s, and its words after them
+const gitIn = (args, dir) => {
+  while (args[0] === "-C") [dir, args] = [resolve(dir, args[1] ?? ""), args.slice(2)];
+  return { dir, args };
+};
+
+// whether git's words make or drop a detached worktree in `own`:
+// `worktree add --detach <own>/… [commit]`, `worktree remove [--force] <own>/…`
+const copyOfOwn = (words, dir, own) => {
+  const { dir: at, args } = gitIn(words, dir);
+  const [worktree, verb, ...rest] = args;
+  if (worktree !== "worktree") return false;
+  const flags = rest.filter((word) => word.startsWith("-"));
+  const [path, ...more] = rest.filter((word) => !word.startsWith("-"));
+  if (!path || path.includes("$") || !inside(resolve(at, path.replace(/^~(?=\/|$)/, homedir())), own)) return false;
+  if (verb === "add") return more.length <= 1 && (flags.includes("--detach") || flags.includes("-d")) && flags.every((flag) => ADD_FLAGS.has(flag));
+  if (verb === "remove") return more.length === 0 && flags.every((flag) => flag === "--force" || flag === "-f");
+  return false;
+};
+
+// git's writing subcommands that change one worktree alone (its files,
+// index and detached HEAD); any other changes what all the repo's
+// worktrees share, the author's included: its branches, tags, stash,
+// config and remotes (round 1 F9: `stash pop`, `push` and `branch -D`
+// went through from the copy)
+const COPY_ONLY = new Set(["add", "rm", "mv", "restore", "reset", "commit", "apply", "am", "cherry-pick", "revert", "merge", "rebase", "checkout", "switch", "clean", "bisect"]);
+
+// a checkout's or switch's options that leave HEAD detached; any other
+// (`-b`, `--track`, a bundle like `-qb`) may make or take a branch
+const DETACHED = { checkout: new Set(["--detach", "-q", "--quiet", "-f", "--force"]), switch: new Set(["--detach", "-d", "-q", "--quiet", "-f", "--force"]) };
+
+// a rebase's options that take the next word as their value
+const REBASE_VALUES = new Set(["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
+
+// why git's words, run in the critical-reviewer's copy, reach past it, or
+// null. Its HEAD stays detached, as a commit or reset on a branch moves
+// that branch, which every worktree shares (round 1's later pass F12:
+// `checkout --track`, `-qb`, `checkout <branch>`, `rebase <base> <branch>`
+// went through)
+const pastCopy = (args) => {
+  let at = 0;
+  while (args[at]?.startsWith("-")) at += args[at] === "-c" ? 2 : 1;
+  const [sub = "", ...rest] = args.slice(at);
+  if (!COPY_ONLY.has(sub)) return `\`git ${sub}\` changes what every worktree of the repo shares (branches, tags, stash, config, remotes), not your copy alone`;
+  const attaches = `can put your copy on a branch, which every worktree of the repo shares, and a commit or reset there moves it: keep HEAD detached`;
+  if (DETACHED[sub] && !rest.includes("--")) {
+    const options = rest.filter((word) => word.startsWith("-"));
+    const other = options.find((word) => !DETACHED[sub].has(word));
+    if (other || !options.some((word) => word === "--detach" || word === "-d"))
+      return `\`git ${sub}${other ? ` ${other}` : ""}\` ${attaches} (\`git ${sub} --detach <commit>\`, or \`git checkout <commit> -- <paths>\`)`;
+  }
+  if (sub === "rebase") {
+    const positional = rest.filter((word, i) => !word.startsWith("-") && !REBASE_VALUES.has(rest[i - 1]));
+    if (rest.some((word) => /^--update-refs\b/.test(word)) || positional.length > 1)
+      return `\`git rebase ${rest.join(" ")}\` ${attaches} (rebase HEAD alone: \`git rebase <base>\`)`;
+  }
+  return null;
+};
+
+// the command with each literal `NAME=value`'s value put in for `$NAME`
+// and `${NAME}`, so `S=<folder>; cd $S/wt` reads as the folder it names;
+// a name given two values is left as it is, and turned down as unread
+const expanded = (command) => {
+  const values = new Map();
+  for (const [, name, raw] of command.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\]+)(?=[\s;&|)]|$)/g)) {
+    const value = raw.replace(/^(['"])(.*)\1$/s, "$2");
+    values.set(name, values.has(name) && values.get(name) !== value ? null : value);
+  }
+  let text = command;
+  for (const [name, value] of values)
+    if (value !== null) text = text.replace(new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g"), () => value);
+  return text;
+};
+
+// why a critical-reviewer's command runs outside its own copy, or null
+// when it reads, or runs in its own folder
+const criticalRuns = (command, input) => {
+  if (!notReading(command)) return null;
+  const own = ownScratch(input);
+  if (!own) return "this agent was given no scratch folder";
+  const text = expanded(command);
+  const { subs, backtick } = walk(text);
+  if (backtick) return "a backtick this can't read";
+  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+  const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
+  const mine = (path) => inside(path, own) || criticalOwns(path, input);
+  for (const one of pathsOf(text, input.cwd)) {
+    const written = one.redirects.find((redirect) => writes(redirect) && !(redirect.path && !unread(redirect.target) && mine(redirect.path)));
+    if (written) return `\`${written.raw}\` writes outside your own folder`;
+    if (!notReader(one.words)) continue;
+    const at = one.words.findIndex((word) => !/^\w+=/.test(word));
+    const [name, ...args] = one.words.slice(at);
+    if (name === "git" && copyOfOwn(args, one.dir, own)) continue;
+    const dir = name === "git" ? gitIn(args, one.dir).dir : one.dir;
+    if (!FILE_COMMANDS.has(name) && (unread(dir) || !inside(dir, own))) return `\`${name}\` runs in ${dir}, outside your own copy`;
+    const past = name === "git" && pastCopy(gitIn(args, one.dir).args);
+    if (past) return past;
+    for (const word of one.words) {
+      if (word === name || /^-[^=]*$/.test(word)) continue;
+      if (unread(word)) return `\`${word}\` names a path this can't read`;
+      const path = pathIn(word, dir, unseen)?.path;
+      if (path && !mine(path)) return `\`${word}\` names ${path}, outside your own folder`;
+    }
+  }
+  return null;
 };
 
 // where the curator writes its proposals and log entries (the dotfiles'
@@ -53,14 +197,20 @@ const ownOutput = (path) => {
   return Boolean(from) && !from.startsWith("..") && !from.startsWith("/");
 };
 
-// the agent types held to reading, each with the files it may write
-// (owns) and what its turn-down says those are
+// what a reader's turn-down says it may run
+const READS =
+  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission`, with output to /dev/null at most";
+
+// the agent types held, each with the files it may write (owns), what its
+// turn-down says those are (writes), why a command of its is turned down
+// (runs; readers.mjs's notReading by default), and what that turn-down
+// says (ran)
 const HELD = {
   "change-reviewer": {
     owns: ownReview,
-    writes: "its review: the output path you were given, a plan-review or review file beside the survey in the git dir",
+    writes: () => "its review: the output path you were given, a plan-review or review file beside the survey in the git dir",
   },
-  curator: { owns: ownOutput, writes: `its output: the path you were given, under ${CURATOR}` },
+  curator: { owns: ownOutput, writes: () => `its output: the path you were given, under ${CURATOR}` },
   // a UX review (agents/ux-reviewer.md): of a change's design or
   // after-shots, or of a prototype, which has no survey, so none is asked
   // for beside it
@@ -73,11 +223,26 @@ const HELD = {
         return false;
       }
     },
-    writes: "its review: the output path you were given, a ux-review-<branch>.md in the git dir's claude/ folder",
+    writes: () => "its review: the output path you were given, a ux-review-<branch>.md in the git dir's claude/ folder",
+  },
+  "critical-reviewer": {
+    owns: criticalOwns,
+    writes: (input) => {
+      const own = ownScratch(input);
+      return `its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)${own ? `, and files in its own folder, ${own}` : ""}`;
+    },
+    runs: criticalRuns,
+    ran: (why, input) => {
+      const own = ownScratch(input);
+      const copy = own
+        ? `, and anything in its own copy under ${own}: \`git -C <repo root> worktree add --detach ${own}/wt <commit>\`, then \`cd ${own}/wt && …\` (critical-reviewer.md, Your own copy)`
+        : "";
+      return `The critical-reviewer runs only commands that read in the author's checkout (${READS})${copy}. Here ${why}. The author runs their tests in their checkout while you work, and a run there breaks theirs.`;
+    },
   },
 };
 
-// what the turn-downs say to do instead
+// what a reader's turn-down says to do instead
 const INSTEAD =
   "The author runs the tests, builds and checks beside you in this same checkout, and a second run there breaks theirs. Instead, take the author's numbers, or call the claim unshown and say in the finding how to show it.";
 
@@ -88,18 +253,15 @@ hook((input) => {
   const { command, file_path, notebook_path } = input.tool_input ?? {};
   const path = file_path ?? notebook_path;
   if (path !== undefined) {
-    if (held.owns(path)) return;
-    return deny(`${name} writes only ${held.writes}. ${path} isn't one. Put anything else you'd note in that file itself.`);
+    if (held.owns(path, input)) return;
+    return deny(`${name} writes only ${held.writes(input)}. ${path} isn't one. Put anything else you'd note in that file itself.`);
   }
   if (command === undefined) return;
   let why;
   try {
-    why = notReading(command);
+    why = (held.runs ?? notReading)(command, input);
   } catch {
     why = "this hook couldn't read the command";
   }
-  if (why)
-    return deny(
-      `${name} runs only commands that read: git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, \`node --permission\`, with output to /dev/null at most. Here ${why}. ${INSTEAD}`,
-    );
+  if (why) return deny(held.ran ? held.ran(why, input) : `${name} runs only commands that read: ${READS}. Here ${why}. ${INSTEAD}`);
 });

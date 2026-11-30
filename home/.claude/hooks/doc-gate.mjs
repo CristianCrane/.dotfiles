@@ -13,18 +13,22 @@
 //   matches a doc, a folder whose tracked files are all docs
 // - a redirect that writes a doc (`>`, `>>`, `>|`, `<>`), a heredoc's
 //   included
-// - an interpreter's own program that names a doc (node, python, perl,
-//   ruby, a shell's -c or stdin, eval, awk, sed; their words and the
-//   heredoc they read): only there, so a commit message, a PR body or an
-//   issue comment that names a doc goes through. Its turn-down says a
-//   script that only reads runs under node's --permission, which goes
-//   through as a reader.
+// - an interpreter's own program (its words and the heredoc it reads) that
+//   writes a doc, judged by what it writes, not by a doc's name in its text
+//   (readers.mjs's programWrites): a write call aimed at a doc in node,
+//   python, perl, ruby or php, a command it runs (exec, system, backticks)
+//   or a shell's -c, stdin or eval, read again as a shell command; a sed or
+//   awk program that writes, an editor's, naming one. So a script that
+//   writes a survey quoting a doc's name, a commit message, a PR body or an
+//   issue comment goes through (2026-11-30, L194: seven false alarms). Its
+//   turn-down says a script this misreads runs under node's --permission,
+//   which goes through as a reader.
 // What it can't hold, which the PR's change review catches (a doc commit
 // without the curator's trailer: the change-reviewer's hunt 12): a command
 // that names no doc (`rg -l x | xargs sed -i …`, `git checkout main -- .`,
 // a script file that writes docs, a path in a variable or built by an
-// expansion, a formatter run on the repo), and any command it can't read,
-// which goes through (lib's hook()).
+// expansion or by a program's code, a formatter run on the repo), and any
+// command it can't read, which goes through (lib's hook()).
 //
 // Cost: one node start per Bash, Monitor and edit call. With no docs map
 // in the call's checkout and no path outside it in the command, it ends
@@ -38,7 +42,7 @@ import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, topAt } from "./docs.mjs";
 import { cwdFor, deny, git, hook, stateFile, workOf } from "./lib.mjs";
-import { notReader, pathsOf, writes } from "./readers.mjs";
+import { notReader, pathIn, pathsOf, programWrites, writes } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
 
@@ -109,9 +113,15 @@ const docWritten = (command, cwd) => {
       const doc = docNamed(path);
       if (doc) return { ...doc, how: `\`${name || one.words[0]}\` doesn't only read` };
     }
-    for (const path of one.program) {
-      const doc = docNamed(path);
-      if (doc) return { ...doc, how: `\`${name}\`'s program names it`, program: true };
+    const program = programWrites(one.words, one.heredocs);
+    for (const token of program?.writes ?? []) {
+      const path = pathIn(token, one.dir);
+      const doc = path && docNamed(path);
+      if (doc) return { ...doc, how: `\`${name}\`'s program writes it`, program: true };
+    }
+    for (const run of program?.runs ?? []) {
+      const found = docWritten(run, one.dir);
+      if (found) return { ...found, how: `\`${name}\` runs a command that writes it: ${found.how}`, program: true };
     }
   }
   return null;
@@ -122,7 +132,7 @@ const turnDown = (rel, how, top, input, program) => {
   const work = workOf(top, input);
   const notes = work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
   return deny(
-    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script that only reads the doc runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, in ${notes}, as the \`change\` skill's Build says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft.`,
+    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, in ${notes}, as the \`change\` skill's Build says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft.`,
   );
 };
 

@@ -3,7 +3,7 @@
 // doc-gate, reviewer-gate), each fed to the hook as Claude Code runs it (`node
 // <hook>.mjs`, the tool call's JSON on stdin, with the input fields
 // MORE_INPUT adds, in a scratch repo), and below them plain tests of
-// scratch-gate at a subagent's start, reviewer-gate's other callers, the curator and the ux-reviewer, capture (the process layer's inbox), user-words (the inbox's words for a ux-reviewer), the
+// scratch-gate at a subagent's start, reviewer-gate's other callers, the curator, the ux-reviewer and the critical-reviewer, capture (the process layer's inbox), user-words (the inbox's words for a ux-reviewer), the
 // survey gate on main (branch first where origin is on GitHub),
 // review-gate's merge rule, a dictated settings change, a prototype branch, lib's cwdFor and
 // substitutions, the
@@ -506,7 +506,9 @@ const STATES = {
         problem: "## Summary\n\n**Problem:** a thing.\n\n**Evidence:** it ran\n\n### Merge Danger\n\n**Evidence**\n",
         footer: "**Left open**: x\n",
       }),
-      bodyFewLinks: (head) => ({ check: `**Check these:**\n- https://github.com/o/r/blob/${head}/b.txt#L1\n- https://github.com/o/r/blob/main/b.txt\n` }),
+      bodyFewLinks: () => ({ check: `**Check these:**\n- https://github.com/o/r/blob/main/b.txt\n` }),
+      // a small change's one link (L192: the floor was 3)
+      bodyOneLink: (head) => ({ check: `**Check these:**\n- https://github.com/o/r/blob/${head}/b.txt#L1: why\n` }),
       bodyLinksElsewhere: (head) => ({
         check: `**Check these:**\n${[head, head, "0".repeat(40)].map((sha) => `- https://github.com/o/r/blob/${sha}/b.txt\n`).join("")}`,
         tests: `**Tests:**\n- https://github.com/o/r/blob/${"1".repeat(40)}/b.test.mjs#L3\n`,
@@ -516,6 +518,21 @@ const STATES = {
       bodyUnclosed: () => ({ change: "<details><summary>Change</summary>\n\n## Change\n- New: nothing\n" }),
       bodyShown: () => ({ change: "<details open><summary>Change</summary>\n\n## Change\n- New: nothing\n</details>\n" }),
     }).map(([name, parts]) => [name, ["review-gate", () => scratchRepo({ review: true, ux: CLEAN_UX, body: (head) => prBody(head, undefined, parts(head)) })]]),
+  ),
+  // permalinks to another repo than origin's, o/r (L193: the folder's name
+  // for the repo's), and to its own in other case
+  ...Object.fromEntries(
+    Object.entries({ bodyOtherRepo: "o/other", bodyRepoCase: "O/R" }).map(([name, repo]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, ux: CLEAN_UX, body: (head) => prBody(head, undefined, { check: `**Check these:**\n- https://github.com/${repo}/blob/${head}/b.txt#L1: why\n` }) });
+          git(state.repo, "remote", "add", "origin", "https://github.com/o/r");
+          return state;
+        },
+      ],
+    ]),
   ),
   // a prototype branch's checkout (lib's prototypeBranch), and a detached
   // one: neither has work to gate, but neither opens a PR unchecked
@@ -856,7 +873,12 @@ const CASES = [
   ["bodyMore", "gh pr create --body-file <body>", NO_LESSONS],
   ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
-  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 1 permalink\(s\) .*, not 3 to 5/],
+  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
+  ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
+  ["bodyOneLink", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
+  ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
+  ["bodyRepoCase", "gh pr create --body-file <body>", NO_LESSONS],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
@@ -967,10 +989,26 @@ const CASES = [
   ["docs", "cd pkg && sed -i s/a/b/ README.md", docHeld("pkg/README.md", "`sed` doesn't only read")],
   ["docs", "echo $(sed -i s/a/b/ docs/ux.md)", docHeld("docs/ux.md", "`sed` doesn't only read")],
   ["docs", "bash -c 'sed -i s/a/b/ docs/ux.md'", docHeld("docs/ux.md", "`bash`.*")],
-  ["docs", `node -e "require('fs').writeFileSync('docs/ux.md', 'x')"`, docHeld("docs/ux.md", "`node`'s program names it")],
-  ["docs", "python3 - <<'EOF'\nopen('docs/ux.md', 'w').write('x')\nEOF", docHeld("docs/ux.md", "`python3`'s program names it")],
-  // review F15: a program's turn-down says how a script that only reads goes through
-  ["docs", "node - <<'EOF'\nconsole.log(require('fs').readFileSync('docs/ux.md', 'utf8'))\nEOF", /A script that only reads the doc runs as `node --permission --allow-fs-read='\*'`, which goes through; one that writes it: Leave a note/],
+  // a program by what it writes (L194): its write calls, the commands it
+  // runs, a sed or awk program that writes; a doc only named in its text,
+  // or only read, goes through
+  ["docs", `node -e "require('fs').writeFileSync('docs/ux.md', 'x')"`, docHeld("docs/ux.md", "`node`'s program writes it")],
+  ["docs", "python3 - <<'EOF'\nopen('docs/ux.md', 'w').write('x')\nEOF", docHeld("docs/ux.md", "`python3`'s program writes it")],
+  ["docs", "node - <<'EOF'\nconst f = 'docs/ux.md';\nrequire('fs').writeFileSync(f, 'x');\nEOF", docHeld("docs/ux.md", "`node`'s program writes it")],
+  ["docs", `node -e "require('fs').renameSync('pkg/a.ts', 'docs/ux.md')"`, docHeld("docs/ux.md", "`node`'s program writes it")],
+  ["docs", "python3 - <<'EOF'\nfrom pathlib import Path\nPath('docs/ux.md').write_text('x')\nEOF", docHeld("docs/ux.md", "`python3`'s program writes it")],
+  ["docs", `perl -e 'open(my $f, ">", "docs/ux.md")'`, docHeld("docs/ux.md", "`perl`'s program writes it")],
+  ["docs", `node -e "require('child_process').execSync('sed -i s/a/b/ docs/ux.md')"`, docHeld("docs/ux.md", "`node` runs a command that writes it: `sed` doesn't only read")],
+  ["docs", "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['sed', '-i', 's/a/b/', 'docs/ux.md'])\nEOF", docHeld("docs/ux.md", "`python3` runs a command that writes it: `sed` doesn't only read")],
+  ["docs", "bash -c 'echo x > docs/ux.md'", docHeld("docs/ux.md", "`bash` runs a command that writes it: `>.*` writes it")],
+  ["docs", "sed -i 's/a/b/w docs/ux.md' pkg/a.ts", docHeld("docs/ux.md", "`sed`'s program writes it")],
+  ["docs", "node - <<'EOF'\nrequire('fs').writeFileSync('pkg/a.ts', 'the rule in docs/ux.md')\nEOF", THROUGH],
+  ["docs", `sed -i "s|a|docs/ux.md|" pkg/a.ts`, THROUGH],
+  ["docs", "node - <<'EOF'\nconsole.log(require('fs').readFileSync('docs/ux.md', 'utf8'))\nEOF", THROUGH],
+  ["docs", `node -e "require('child_process').execSync('cat docs/ux.md')"`, THROUGH],
+  ["docs", `python3 -c 'import shutil; shutil.copy("docs/ux.md", "/tmp/ux.md")'`, THROUGH],
+  // review F15: a program's turn-down says how a script misread goes through
+  ["docs", "node - <<'EOF'\nrequire('fs').appendFileSync('docs/ux.md', 'x')\nEOF", /A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='\*'`, which goes through; one that writes it: Leave a note/],
   ["docs", "node --permission --allow-fs-read='*' - <<'EOF'\nconsole.log(require('fs').readFileSync('docs/ux.md', 'utf8'))\nEOF", THROUGH],
   ["docs", "<repo>/docs/ux.md", docHeld("docs/ux.md", "an edit of it")],
   ["docs", "<repo>/docs/adr/0002-new.md", docHeld("docs/adr/0002-new.md", "an edit of it")],
@@ -1289,6 +1327,74 @@ test("reviewer-gate: the ux-reviewer writes only a ux-review file in a git dir's
   assert.equal(run(join(gitDir, "claude/ux-review-feature.md")), "");
   for (const path of [join(repo, "claude/ux-review-x.md"), join(gitDir, "claude/review-x.md"), join(repo, "b.txt")])
     assert.match(run(path), /^The ux-reviewer writes only its review: the output path you were given, a ux-review-<branch>\.md in the git dir's claude\/ folder\. /, path);
+});
+
+// reviewer-gate holds the critical-reviewer to reading in the author's
+// checkout, and lets it run anything in its own scratch folder, where its
+// worktree is (L190; the old gate let every call through: red on it)
+test("reviewer-gate: the critical-reviewer runs things only in its own copy", () => {
+  const { repo } = scratchRepo();
+  const survey = write(repo, "survey", "Change: x\n");
+  const claude = dirname(survey);
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  const run = (tool_input) => {
+    const ran = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", scratchpad_dir: root, tool_input });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const through = [
+    "git log --oneline -5",
+    `git -C ${repo} worktree add --detach ${own}/wt HEAD`,
+    `S=${own}; cd $S/wt && pnpm install && timeout 600 pnpm test`,
+    `cd ${own}/wt && node --test x.test.mjs > ${own}/test.log 2>&1`,
+    `git -C ${own}/wt add -N . && git -C ${own}/wt diff > ${claude}/critical-review-feature.patch`,
+    `mkdir -p ${own}/logs && rm -rf ${own}/old`,
+    `git -C ${repo} worktree remove --force ${own}/wt`,
+    `cd ${own}/wt && git checkout HEAD~1 -- b.txt && git commit -qam x && git reset -q --hard HEAD~1`,
+    `cd ${own}/wt && git checkout -q --detach HEAD~1 && git switch -d HEAD && git rebase --onto HEAD~2 HEAD~1`,
+  ];
+  for (const command of through) assert.equal(run({ command }), "", command);
+  for (const file_path of [join(claude, "critical-review-feature.md"), join(claude, "critical-review-feature.patch"), join(own, "wt/x.test.mjs")])
+    assert.equal(run({ file_path, content: "x" }), "", file_path);
+
+  const denied = [
+    ["pnpm test", /`pnpm` runs in .*, outside your own copy/],
+    [`git -C ${repo} checkout main`, /`git` runs in .*, outside your own copy/],
+    [`cd ${own}/wt && git -C ${repo} stash`, /`git` runs in .*, outside your own copy/],
+    [`cd ${own}/wt && rm ${repo}/b.txt`, /names .*b\.txt, outside your own folder/],
+    [`rm b.txt`, /names .*b\.txt, outside your own folder/],
+    [`cd $X/wt && pnpm test`, /outside your own copy|can't read/],
+    [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
+    [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo
+    [`git -C ${repo} worktree add --detach ${repo}/../wt HEAD`, /outside your own copy/],
+    // in its copy, git that changes what the author's worktrees share too
+    // (round 1 F9: red on the old gate)
+    [`git -C ${own}/wt stash pop`, /`git stash` changes what every worktree of the repo shares/],
+    [`cd ${own}/wt && git push origin HEAD:refs/heads/main`, /`git push` changes what every worktree of the repo shares/],
+    [`git -C ${own}/wt branch -D feature`, /`git branch` changes what every worktree/],
+    [`cd ${own}/wt && git -c x.y=z checkout -B main`, /`git checkout -B` can put your copy on a branch/],
+    // a branch checked out or rebased in the copy, so a commit moves it
+    // (the later pass's F12: red at its parent)
+    [`cd ${own}/wt && git checkout --track origin/x`, /`git checkout --track` can put your copy on a branch/],
+    [`cd ${own}/wt && git checkout -qb x`, /`git checkout -qb` can put your copy on a branch/],
+    [`cd ${own}/wt && git checkout feature`, /`git checkout` can put your copy on a branch.*keep HEAD detached/],
+    [`cd ${own}/wt && git switch feature`, /`git switch` can put your copy on a branch/],
+    [`cd ${own}/wt && git rebase origin/main feature`, /`git rebase origin\/main feature` can put your copy on a branch/],
+    [`cd ${own}/wt && git rebase --update-refs origin/main`, /`git rebase --update-refs origin\/main` can put/],
+  ];
+  for (const [command, why] of denied) {
+    const said = run({ command });
+    assert.match(said, /^The critical-reviewer runs only commands that read in the author's checkout \(/, command);
+    assert.ok(said.includes(`worktree add --detach ${own}/wt <commit>`), command);
+    assert.match(said, why, command);
+  }
+  for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
+    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+  // with no scratch folder, it says so, and names no folder
+  const bare = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", tool_input: { command: "pnpm test" } });
+  const said = JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.match(said, /Here this agent was given no scratch folder\./);
+  assert.doesNotMatch(said, /under null/);
 });
 
 // capture.mjs writes one raw signal to ~/.claude/process/inbox.jsonl, with
@@ -2022,6 +2128,8 @@ describe("prune-merged", () => {
     // in one used just now it's an agent at work, unsaid
     assert.match(systemMessage, /Kept \.\.\/busy, merged but: a process works in it/);
     assert.doesNotMatch(systemMessage, /live|proto|fresh|theirs/);
+    // how to keep one, said where it acts, not in every session's CLAUDE.md
+    assert.match(systemMessage, /`git worktree lock <path>` keeps a worktree; `node ~\/\.claude\/hooks\/prune-merged\.mjs --dry-run` lists what it keeps and why\.$/);
   });
 
   test("--hook: silent with nothing to do, outside the main checkout, and offline", () => {
@@ -2063,6 +2171,34 @@ describe("prune-merged", () => {
     assert.ok(existsSync(join(main, ".git/worktrees/wip")));
     git(main, "worktree", "repair", join(dir, "wip-moved"));
     assert.equal(git(join(dir, "wip-moved"), "branch", "--show-current"), "wip");
+  });
+
+  // a branch made and not yet committed to sits at main, like merged work,
+  // but is work not begun: an agent's fresh worktree went (2026-11-24, 25)
+  const unstartedTree = (dirty) => {
+    const { dir, main, bin } = scratch(["live"]);
+    const fresh = join(dir, "new-work");
+    git(main, "worktree", "add", "-q", "-b", "new-work", fresh, "main");
+    if (dirty) writeFileSync(join(fresh, "draft.txt"), "draft\n");
+    age(main);
+    return { main, bin };
+  };
+
+  test("a worktree on a branch with no commit of its own: kept as unstarted", () => {
+    const { main, bin } = unstartedTree(false);
+    const ran = prune(bin, main);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^ {2}\.\.\/new-work \(new-work\): no commits of its own yet \(unstarted\)$/m);
+    assert.deepEqual(worktreeNames(main).sort(), ["live", "main", "new-work"]);
+    assert.deepEqual(branches(main, "refs/heads/"), ["live", "main", "new-work"]);
+  });
+
+  test("--hook: an unstarted worktree with changes isn't called merged", () => {
+    const { main, bin } = unstartedTree(true);
+    const ran = prune(bin, main, "--hook");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.doesNotMatch(ran.stdout, /merged but/);
+    assert.deepEqual(worktreeNames(main).sort(), ["live", "main", "new-work"]);
   });
 
   // round 1 F6: a run never sweeps a tree another live run moved aside

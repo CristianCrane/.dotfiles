@@ -14,7 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { context, hook, projectOf } from "./lib.mjs";
+import { context, hook, ownScratch, projectOf } from "./lib.mjs";
 
 const DAYS = 14;
 const KINDS = new Set(["correction", "decision", "important"]);
@@ -39,7 +39,7 @@ hook((input) => {
       }
     });
   if (!words.length) return;
-  const own = join(root, "agents", agent);
+  const own = ownScratch(input);
   mkdirSync(own, { recursive: true });
   const file = join(own, "user-words.txt");
   writeFileSync(file, words.join("\n") + "\n");

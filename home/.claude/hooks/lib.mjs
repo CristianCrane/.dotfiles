@@ -848,3 +848,11 @@ export const inGitDir = (cwd, path) =>
     git(cwd, "rev-parse", "--path-format=absolute", "--git-dir"),
     git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
   ].some((dir) => path.startsWith(dir + "/"));
+
+// a subagent's own scratch folder, in the session's scratchpad (Claude
+// Code's `scratchpad_dir`): null for the main session, or with no
+// scratchpad
+export const ownScratch = ({ agent_id: agent, scratchpad_dir: root }) => (agent && root ? join(root, "agents", agent) : null);
+
+// whether `path` is `dir` or inside it
+export const inside = (path, dir) => path === dir || path.startsWith(dir + "/");
