@@ -440,7 +440,7 @@ const summary = (done) => {
     gone.length && `Pruned merged work: ${gone.join(", ")}.`,
     ...stuck.map(({ where, why }) => `Kept ${where}, merged but: ${why}.`),
     done.failed.length && `${plural(done.failed.length, "branch deletion")} failed.`,
-    "`node ~/.claude/hooks/prune-merged.mjs --dry-run` lists what it keeps and why.",
+    "`git worktree lock <path>` keeps a worktree; `node ~/.claude/hooks/prune-merged.mjs --dry-run` lists what it keeps and why.",
   ]
     .filter(Boolean)
     .join(" ");

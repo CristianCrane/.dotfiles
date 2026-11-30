@@ -2105,6 +2105,8 @@ describe("prune-merged", () => {
     // in one used just now it's an agent at work, unsaid
     assert.match(systemMessage, /Kept \.\.\/busy, merged but: a process works in it/);
     assert.doesNotMatch(systemMessage, /live|proto|fresh|theirs/);
+    // how to keep one, said where it acts, not in every session's CLAUDE.md
+    assert.match(systemMessage, /`git worktree lock <path>` keeps a worktree; `node ~\/\.claude\/hooks\/prune-merged\.mjs --dry-run` lists what it keeps and why\.$/);
   });
 
   test("--hook: silent with nothing to do, outside the main checkout, and offline", () => {
