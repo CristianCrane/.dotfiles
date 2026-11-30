@@ -23,8 +23,6 @@ Open: the 2026-11-23 token batch (process-log L149–L154) and its trial of a 18
 
 Open: the single-read nudge (`home/.claude/hooks/reads.mjs`, registered in settings.json on the day its PR merged). Four weeks from that day, the entry sets builders' single reads in `--week`'s steps by agent type beside the 47% baseline (2026-11-22 usage audit; 59% and 57% in two builders on 2026-11-25): under 47%, it stays; otherwise its registration and reads.mjs go. This line goes with that entry.
 
-Open: searching the decision and test logs instead of reading them whole (ux-reviewer.md's Read first, and empire-cleaning's CLAUDE.md, from the day both PRs merged). Once 20 ux-reviewer runs have finished since then, the entry sets `node ~/.claude/process/audit/2026-11-25-doc-reads/measure.mjs --change <that day>` beside the baseline in that folder's `metrics.md` (ux-reviewers: 94KB of docs in a run, 38KB of it the ux-log, 22% of their cost; builders: 168KB, 36KB and 14KB of the two logs, 2%). Where ux-reviewers' ux-log KB hasn't fallen by half, the entry says why, from their transcripts: a Read with no Grep before it, or rows found by search that were long. This line goes with that entry.
-
 ### 2026-11-18: the 300k autoCompactWindow trial
 
 Measured by the trial review's own scripts from the transcripts, before `--week` existed, over two spans of unequal length: before (10-22 to 11-10 08:03 UTC) and the trial (11-10 08:03 to 11-18), with `autoCompactWindow: 300000` (b7b147f) and the global CLAUDE.md's "Few turns in the main session" bullet. Weights as `--week`'s: input 1, cache read 0.1, 5-minute cache write 1.25, 1-hour write 2, output 5.
