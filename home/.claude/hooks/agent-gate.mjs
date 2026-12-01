@@ -16,11 +16,11 @@
 // critical-reviewer any review of the change, as a fix at stakes is its to
 // read whoever found it (OWED_BY; round 1 F32), and HEAD has moved past
 // what this reviewer last read, so there are fixes to read. The
-// change-reviewer also reads a commit since its last pass that names no
-// finding it fixes, or the branch rebased past it (lib's unreadSince): new
-// work, a first look's (round 1 F29). The UX review likewise sees a
-// commit since its shots that changes what a person sees and names no
-// `U<n>` (lib's unseenScreens): a new screen state, a first look's
+// change-reviewer also reads a commit since its last pass whose subject
+// names no finding it fixes, or the branch rebased past it (lib's
+// unreadSince): new work, a first look's (round 1 F29). The UX review
+// likewise sees a commit since its shots that changes what a person sees
+// and whose subject names no `U<n>` (lib's unseenScreens): a new screen state, a first look's
 // (signal 656c8229: empire-cleaning #561, #508). A process batch's change review
 // rechecks any commit after it, as its merge needs a review of HEAD
 // (review-gate's batchUnapproved). A design's UX review passes again while
@@ -82,7 +82,7 @@ const pastCap = (type, prompt) => {
     if (out.kind === "ux-review" && pass.sha && unseenScreens(checkout, pass.sha).length) return;
   } catch {}
   if (!owed && !batch)
-    return `No fix the ${type} reads is owed a recheck (${owers.join(", ")}: each header reads 0 to recheck, or there's no file)${out.kind === "ux-review" ? ", and no commit since its shots changes what a person sees (a screen's file or its words, naming no `U<n>`)" : ""}, and ${RULE}. Fix what's left with no pass: each commit names the finding it fixes, and the PR body closes it; a case against one goes to the user, whose ruling closes it.`;
+    return `No fix the ${type} reads is owed a recheck (${owers.join(", ")}: each header reads 0 to recheck, or there's no file)${out.kind === "ux-review" ? ", and no commit since its shots changes what a person sees (a screen's file or its words, its subject naming no `U<n>`)" : ""}, and ${RULE}. Fix what's left with no pass: each commit's subject names the finding it fixes, and the PR body closes it; a case against one goes to the user, whose ruling closes it.`;
   if (pass.sha && stillHead(checkout, pass.sha))
     return `${out.path} already reads HEAD (${pass.sha}, or only comment lines since), and ${RULE}: commit the fixes first. A case against a finding with no fix to read goes to the user, whose ruling closes it (\`ruled by the user:\`).`;
 };

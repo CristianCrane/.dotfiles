@@ -11,7 +11,7 @@
 // `gh pr create` without `--draft`) once, besides that (notReady), no
 // review owes a fix its recheck (a header's `<r> to recheck` above 0, less
 // what the user ruled on), the change review has read every commit since
-// its last pass that names no finding it fixes nor CI (lib's unreadSince),
+// its last pass whose subject names no finding it fixes nor `(CI)` (lib's unreadSince),
 // the doc curator has marked every note in the branch's doc notes (in a
 // repo with a docs map: .dotfiles#61, docs.mjs), and the branch's lessons
 // file (the `lessons` skill) says where every cost went.
@@ -372,19 +372,20 @@ const owedOf = (one, section, transcript) => {
 // why the PR can't leave draft (`gh pr ready`, or a create without
 // `--draft`), beside its body's closings (unclosedAll), if it can't: a
 // review owes a fix its recheck, a commit since the change review's last
-// pass names no finding it fixes (nor CI, which rests on trust), a doc
-// note is still open (notesOpen), or the lessons are missing. A commit that fixes nothing is new work, which the
+// pass names in its subject no finding it fixes (nor `(CI)`, which rests on
+// trust), a doc note is still open (notesOpen), or the lessons are
+// missing. A commit that fixes nothing is new work, which the
 // change-reviewer reads (agent-gate lets it through)
 const notReady = (cwd, work, found, section, seen, transcript) => {
   const { why, reviews } = reviewsOf(cwd, work, found, seen);
   if (why) return why;
   const owing = reviews.filter((one) => owedOf(one, section, transcript) > 0);
   if (owing.length)
-    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, naming the finding, and run that reviewer's next pass (the \`change\` skill's Review); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
+    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (the \`change\` skill's Review); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
   if (found.sha) {
     const unnamed = unreadSince(cwd, found.sha);
     if (unnamed.length)
-      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes (\`F<n>\`, \`C<n>\`, \`U<n>\`) nor \`CI\`: name the finding a fix fixes in its message (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (the \`change\` skill's Review).`;
+      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (the \`change\` skill's Review).`;
   }
   return notesOpen(cwd, work) ?? lessonsMissing(cwd, work);
 };

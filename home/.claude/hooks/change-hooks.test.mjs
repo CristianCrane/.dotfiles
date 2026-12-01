@@ -216,6 +216,10 @@ const prBody = (head, change = "- New: nothing\n", parts = {}) =>
     .filter((part) => part !== null)
     .join("\n");
 const BODY = (head) => prBody(head);
+// a commit of new work shaped like empire-cleaning #593's 120976a1: its
+// subject names no finding, its body cites three in passing
+const CITED_IN_BODY =
+  "Change: one Long Island page in place of Nassau's and Suffolk's, linked from Why Empire and the footer\n\nIts search data serves the two counties (F10); its links keep to one line (F9). No redirects (F7).";
 // main moves on by a commit (its `message` naming no finding unless
 // given), and BRANCH merges it in, the merge itself writing `edit` into
 // b.txt when given (a conflict's resolution, its own edit); the state
@@ -291,8 +295,8 @@ const STATES = {
   lessonsNoneEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "None:\n" })],
   // a lesson with no → before None: (None: once let the whole file through)
   lessonUnroutedNone: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\nNone: the rest\n" })],
-  // a commit after the review's last pass: one that names no finding it
-  // fixes (its message is its file's name), and one that names F1
+  // a commit after the review's last pass that names no finding it fixes
+  // (its message is its file's name)
   staleReview: [
     "review-gate",
     () => {
@@ -301,16 +305,25 @@ const STATES = {
       return state;
     },
   ],
-  fixNamed: [
-    "review-gate",
-    () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
-      writeFileSync(join(state.repo, "c.txt"), "c\n");
-      git(state.repo, "add", ".");
-      git(state.repo, "commit", "-qm", "Change: the stale line, F1");
-      return state;
-    },
-  ],
+  // a commit after the review's last pass, by its message: one naming F1
+  // in its subject is a fix; new work whose body cites findings in
+  // passing, as empire-cleaning #593's 120976a1 did, is still new work
+  // (red at 15e73d1, which read the body)
+  ...Object.fromEntries(
+    Object.entries({ fixNamed: "Change: the stale line, F1", citedInBody: CITED_IN_BODY }).map(([name, message]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, lessons: ROUTED });
+          writeFileSync(join(state.repo, "c.txt"), "c\n");
+          git(state.repo, "add", ".");
+          git(state.repo, "commit", "-qm", message);
+          return state;
+        },
+      ],
+    ]),
+  ),
   // main merged in after the review's last pass: its commits aren't the
   // branch's, so none waits on a read (red at a411298, which listed main's
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
@@ -578,7 +591,18 @@ const STATES = {
         "ux-review": "# UX review: feature @ abc1234, first pass, 0 to recheck\n",
         commit: "Cleanup: a stale line",
       },
-      passFixNamed: { review: (head) => `# Change review: feature @ ${head}, round 1, 0 to recheck\n`, commit: "Change: the stale line, F1" },
+      // a fix names its ids in its subject; ids cited in the body, as
+      // empire-cleaning #593's 120976a1 did, leave new work new (red at
+      // 15e73d1, which read the body), and so does a bare CI, a subject's
+      // topic (red at 15e73d1); CI in parentheses names a check's fix
+      ...Object.fromEntries(
+        Object.entries({
+          passFixNamed: "Change: the stale line, F1",
+          passCitedInBody: CITED_IN_BODY,
+          passCiTopic: "Change: CI's Docs check lints the docs a branch changed (#68)",
+          passCiFix: "Fix: callOffice stays local to the Job page (knip, CI)",
+        }).map(([name, commit]) => [name, { review: (head) => `# Change review: feature @ ${head}, round 1, 0 to recheck\n`, commit }]),
+      ),
       passRebased: {
         review: "# Change review: feature @ abc1234, round 1, 0 to recheck\n",
         "ux-review": "# UX review: feature @ abc1234, first pass, 0 to recheck\n",
@@ -614,6 +638,8 @@ const STATES = {
           uxDeepScreen: ["Change: the card's words", "screens/portal/whats-next.ts", "export const a = 'b';\n"],
           uxLogic: ["Change: the price rule", "price.ts", "export const a = 1;\n"],
           uxFixNamed: ["Change: Home's alert, U1", "Home.tsx", "export const a = 2;\n"],
+          // a U<n> cited in the body only: still a new screen state (red at 15e73d1)
+          uxCitedInBody: ["Change: Home's alert\n\nIts words as U1 had them", "Home.tsx", "export const a = 2;\n"],
           uxComment: ["Cleanup: why the alert waits", "Home.tsx", "// why\nexport const a = 1;\n"],
           uxTest: ["Change: a test of Home", "Home.test.tsx", "test();\n"],
         }).map(([name, commit]) => [name, { pre: ["Home.tsx", "export const a = 1;\n"], "ux-review": (head) => `# UX review: feature @ ${head}, first pass, 0 to recheck\n`, commit }]),
@@ -774,7 +800,8 @@ const CASES = [
   ["lessonsNone", "gh pr ready 12", NAMED],
   ["noLessons", "gh pr ready --undo", THROUGH],
   // after the review's last pass, each commit names the finding it fixes
-  ["staleReview", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes \(`F<n>`, `C<n>`, `U<n>`\) nor `CI`: .* run the change-reviewer on HEAD/],
+  ["staleReview", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject \(`F<n>`, `C<n>`, `U<n>`, or `\(CI\)`; .* run the change-reviewer on HEAD/],
+  ["citedInBody", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject/],
   ["fixNamed", "gh pr ready", THROUGH],
   ["fixNamed", "gh pr ready 12", NAMED],
   ["readyElsewhere", "cd <repo> && gh pr ready", THROUGH],
@@ -935,6 +962,9 @@ const CASES = [
   ["passUnread", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passUnread", "ux-reviewer: shots, output <out>/ux-review-feature.md", /^No fix the ux-reviewer reads is owed a recheck/],
   ["passFixNamed", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
+  ["passCitedInBody", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
+  ["passCiTopic", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
+  ["passCiFix", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
   ["passChangeOwes", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passChangeOwes", "ux-reviewer: shots, output <out>/ux-review-feature.md", /^No fix the ux-reviewer reads is owed a recheck/],
   ["passUxOwes", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
@@ -949,6 +979,7 @@ const CASES = [
   ["uxDeepScreen", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
   ["uxOldHeader", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
   ["uxRebased", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
+  ["uxCitedInBody", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
   ...["uxLogic", "uxFixNamed", "uxComment", "uxTest"].map((state) => [state, "ux-reviewer: shots, output <out>/ux-review-feature.md", /^No fix the ux-reviewer reads is owed a recheck .*, and no commit since its shots changes what a person sees/]),
   ["passUx", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
@@ -960,7 +991,8 @@ const CASES = [
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passCriticalOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passDesign", "critical-reviewer: diff of feature", /prompt names no output path/],
-  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
+  ...["passCitedInBody", "passCiTopic"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
+  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
   // survey-gate: the build's size cap, and a reviewer's file kept to it
   ["capped", "<repo>/b.txt", THROUGH],
   ["capped", "<repo>/d.txt", /feature is past 1\.5x the 1 files its plan review counted \(3 with this edit, against 2;/],
