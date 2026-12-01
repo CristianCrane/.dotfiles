@@ -733,16 +733,20 @@ export const stillHead = (cwd, sha) => {
 };
 
 // the commits a review of `sha` hasn't read: each of the branch's own
-// since it (ownSince) whose message names none of `fixes`, by default any
-// finding (`F<n>`, `C<n>`, `U<n>`) or `CI`, or every one of them once a
-// rebase moves `sha` off it. Review-gate holds the PR in draft on them,
-// and agent-gate lets the change-reviewer read them: new work, a first
-// look's, not a recheck (round 1 F29)
-export const unreadSince = (cwd, sha, fixes = /\b(?:[FCU]\d+|CI)\b/) => {
+// since it (ownSince) whose subject names none of `fixes`, by default any
+// finding (`F<n>`, `C<n>`, `U<n>`) or `CI` in parentheses (`(knip, CI)`),
+// or every one of them once a rebase moves `sha` off it. Review-gate holds
+// the PR in draft on them, and agent-gate lets the change-reviewer read
+// them: new work, a first look's, not a recheck (round 1 F29). The subject
+// alone, as a fix names its ids there ("Fix: … (U4)") and new work can
+// cite findings in passing in its body: empire-cleaning #593's 120976a1,
+// 17 files of new work after round 1, cited F7, F9 and F10 there and got
+// no review. A bare CI is a subject's topic ("Change: CI's Docs check …")
+export const unreadSince = (cwd, sha, fixes = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/) => {
   const { on, own } = ownSince(cwd, sha);
   return own
     .map((one) => one.sha)
-    .filter((one) => !on || !fixes.test(git(cwd, "log", "-1", "--format=%B", one)));
+    .filter((one) => !on || !fixes.test(git(cwd, "log", "-1", "--format=%s", one)));
 };
 
 // whether a file changes what a person sees: one a page is drawn from
@@ -759,7 +763,7 @@ const UNSEEN = /(^|\/)(e2e|tests?|__tests__)\/|\.(test|spec|stories|shots)\.[^/]
 export const seen = (file) => !UNSEEN.test(file) && (DRAWN.test(file) || (/\.[cm]?[jt]s$/.test(file) && WORDS.test(file)));
 
 // the commits a UX review of the shots at `sha` hasn't seen: those of
-// unreadSince's that name no `U<n>` (a UX fix is a recheck, read only
+// unreadSince's whose subject names no `U<n>` (a UX fix is a recheck, read only
 // while one is owed) and change more than comments in a file a person
 // sees. Each is a new screen state, a first look's (signal 656c8229:
 // empire-cleaning #561 and #508 changed screens after a pass owing none)
@@ -773,7 +777,7 @@ export const unseenScreens = (cwd, sha) =>
 // the reviewer's read of the diff: a valid header ("… @ <sha>, round 1 |
 // recheck <n>, <r> to recheck"), of a commit on the branch. What else a PR
 // needs before it leaves draft (no fix owed a recheck, every commit since
-// naming what it fixes) is review-gate's notReady, which reads the other
+// naming in its subject what it fixes) is review-gate's notReady, which reads the other
 // reviews too. A dictated change that holds (dictatedHolds) has no review,
 // and passes with no findings.
 export const review = (cwd, work, input = {}) => {
