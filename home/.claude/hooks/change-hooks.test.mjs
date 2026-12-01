@@ -295,8 +295,8 @@ const STATES = {
   lessonsNoneEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "None:\n" })],
   // a lesson with no → before None: (None: once let the whole file through)
   lessonUnroutedNone: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\nNone: the rest\n" })],
-  // a commit after the review's last pass: one that names no finding it
-  // fixes (its message is its file's name), and one that names F1
+  // a commit after the review's last pass that names no finding it fixes
+  // (its message is its file's name)
   staleReview: [
     "review-gate",
     () => {
@@ -305,28 +305,25 @@ const STATES = {
       return state;
     },
   ],
-  // new work whose body cites findings in passing, as empire-cleaning
-  // #593's 120976a1 did: still new work (red at 15e73d1, which read the body)
-  citedInBody: [
-    "review-gate",
-    () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
-      writeFileSync(join(state.repo, "c.txt"), "c\n");
-      git(state.repo, "add", ".");
-      git(state.repo, "commit", "-qm", CITED_IN_BODY);
-      return state;
-    },
-  ],
-  fixNamed: [
-    "review-gate",
-    () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
-      writeFileSync(join(state.repo, "c.txt"), "c\n");
-      git(state.repo, "add", ".");
-      git(state.repo, "commit", "-qm", "Change: the stale line, F1");
-      return state;
-    },
-  ],
+  // a commit after the review's last pass, by its message: one naming F1
+  // in its subject is a fix; new work whose body cites findings in
+  // passing, as empire-cleaning #593's 120976a1 did, is still new work
+  // (red at 15e73d1, which read the body)
+  ...Object.fromEntries(
+    Object.entries({ fixNamed: "Change: the stale line, F1", citedInBody: CITED_IN_BODY }).map(([name, message]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, lessons: ROUTED });
+          writeFileSync(join(state.repo, "c.txt"), "c\n");
+          git(state.repo, "add", ".");
+          git(state.repo, "commit", "-qm", message);
+          return state;
+        },
+      ],
+    ]),
+  ),
   // main merged in after the review's last pass: its commits aren't the
   // branch's, so none waits on a read (red at a411298, which listed main's
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
@@ -594,13 +591,13 @@ const STATES = {
         "ux-review": "# UX review: feature @ abc1234, first pass, 0 to recheck\n",
         commit: "Cleanup: a stale line",
       },
-      passFixNamed: { review: (head) => `# Change review: feature @ ${head}, round 1, 0 to recheck\n`, commit: "Change: the stale line, F1" },
       // a fix names its ids in its subject; ids cited in the body, as
       // empire-cleaning #593's 120976a1 did, leave new work new (red at
       // 15e73d1, which read the body), and so does a bare CI, a subject's
       // topic (red at 15e73d1); CI in parentheses names a check's fix
       ...Object.fromEntries(
         Object.entries({
+          passFixNamed: "Change: the stale line, F1",
           passCitedInBody: CITED_IN_BODY,
           passCiTopic: "Change: CI's Docs check lints the docs a branch changed (#68)",
           passCiFix: "Fix: callOffice stays local to the Job page (knip, CI)",
