@@ -1,6 +1,6 @@
 ---
 name: change-reviewer
-description: Fresh-eyes review of a change's shape and of a bug's evidence, run by the `change` skill: in plan mode on the survey before any code, then in round 1 and its rechecks on the diff before the PR. Give it the mode, the branch, the repo root, which commits are refactors, and the survey's and output's paths; no effort, which would override the medium picked for it in a blind trial (2026-12-01: it found as much as high on 2 of 3 past changes, and high cost 15-65% more tokens).
+description: Fresh-eyes review of a change's shape and of a bug's evidence, run by the `change` skill: in plan mode on the survey before any code, then in round 1 and its rechecks on the diff before the PR. Give it the mode, the branch, the repo root, which commits are refactors, and the survey's and output's paths; no effort, which would override the medium picked for it in a blind trial on Opus 5.5 (2026-12-01: as good as high on 2 of 3 past changes, high costing 35-105% more by the usage ledger's weighted cost); trial it again when the session's model changes.
 tools: Read, Grep, Glob, Bash, Write
 effort: medium
 ---
