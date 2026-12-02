@@ -36,13 +36,13 @@ Each line of guidance holds four things, and a line missing one is a finding (D2
 
 ### Form
 
-Least machinery first (D11):
+The environment first (principle 4, D41):
 
-1. **A line**, by default: a principle with its reason (principle 3). The log's kind of call `rule line` names it.
-2. **A hook**, when the same rule is broken twice despite its line.
+1. **The environment**, by default: what makes the right thing automatic. In the repo, a lint rule, a type that makes the wrong state unwritable, a failing test; around the agents, a gate that works the answer out, a script at the step where the job happens, a default, a hook. Each says what it costs (the dotfiles' CLAUDE.md, on a new hook).
+2. **A line**, only for the judgement nothing can automate: a principle with its reason (principle 3). The log's kind of call `rule line` names it. A line broken again is a sign its rule wants the environment.
 3. **A skill**, when 3 or more related rules or steps cluster on one kind of task.
 4. **An agent type**, only for a fresh view, limited tools, its own model or effort, or a role's stance that every brief would otherwise restate: the `builder`, after builders briefed with a change list answered real findings away (empire-cleaning #527, #536, #538, 2026-11-23).
-5. **Removal**, when a line is stale or was never needed.
+5. **Removal**, when a line or any machinery is stale, was never needed, or costs more than it catches.
 
 A **snag** (a refused command, a gate that misreads, a missing tool) is no rule at all: it's fixed at its source (the config, the hook, the package), never written down as a workaround. A workaround line that must stay meanwhile names the issue that holds the fix ("until <issue>") and goes when it lands; one whose source isn't ours says so. Before calling a snag in how Claude Code behaves not ours, check what hooks can see and do (code.claude.com/docs/en/hooks.md: `agent_id`, `agent_type`, `updatedInput`, SubagentStart's context): a gate on them fixes it at the source. A miss the review should have caught is a line for the change reviewer (`home/.claude/agents/change-reviewer.md`).
 
@@ -70,6 +70,7 @@ Each is a reason the user gave when they overrode a call, written here once they
 1. **Scope comes from what a rule is about, not from where it has come up so far.** A rule first met in one repo is global when it is about something every repo meets. On 2026-11-19 the context audit moved the vendor-guide check (a third-party setup plan is checked against the vendor's own guide) and the mergeable check into empire-cleaning's CLAUDE.md (f4e8764b), because they had come up there; the user moved them back the same day (2f6d152a): the vendor-guide check is about any third-party service, so global, and the mergeable check is about a dotfiles hook (`pr-conflict.mjs`).
 2. **Background upkeep scales with activity, not with how many things exist.** A recurring sweep (of tests, or of guidance lines) picks its work by what changed since it last looked, under one budget that doesn't grow with the count, so a repo nobody touches costs nothing. On 2026-11-20 a weekly test sweep was proposed that rotated through a repo's whole suite; the user asked how it would hold a year on, ten projects later, and chose about 2 slices a week in all, picked by recent change across repos (the `test-sweep` skill).
 3. **A line is a guiding principle with its reason, written so the reader thinks it through, not a rule to obey.** A rule stifles the judgement this layer exists to grow, and a case can come up where it bends or breaks: its reason is what lets an agent tell that case apart, while an absolute with no reason breaks silently, or is obeyed where it shouldn't be. A hard rule is the last resort, kept for what has no grey area (the inbox is never committed, browsers run headless), with its harm beside it. The user's caution on the 2026-11-21 UX batch, when the screen audit the same day bent three of the ui skill's firm lines, and their words on 2026-11-23: "I honestly hate rules. They stifle critical thinking. I want to encourage guiding principles" (L165). Older lines get the same treatment when each is next touched, with no sweep through them all (principle 2).
+4. **A fix is environment engineering** (the global CLAUDE.md, Change): it makes the right thing automatic rather than one more thing for an agent to remember, and it's the spirit of every fix this layer or any agent proposes; Form gives the order. The user on 2026-12-02, naming what process honing is for: "we're designing an environment for our agents where its completely effortless to do the right thing … a true fix is not something additional our agents need to remember", "so, things like: lint rules, type guards, etc" (signals 22e00e45, 50120445, d90f5603, ad47e539).
 
 ## Design
 

@@ -33,6 +33,8 @@ Done when every churn point in the record is explained or named unexplained.
 
 Few causes, each heavy: three well-shown causes beat ten thin ones. Don't restate the work's own findings as causes, and don't propose a rule for a one-off (the curator's four tests, `~/.dotfiles/docs/process.md`, The curator: it recurs, it's unrecorded or recorded and broken, it changes behaviour, it's foundational).
 
+A fix makes the right thing automatic, not one more thing an agent must remember (the global CLAUDE.md, Environment engineering; the policy's Form): a lint rule, a type, a test, a gate that works the answer out, a script at the step where the job happens, a default. A line is the fix only where judgement is all there is, and a cause back after a line landed says the line wasn't enough.
+
 ## What you write
 
 The report, to the path the due line gives (under `~/.claude/process/reviews/`; reviewer-gate holds you there, and to commands that read). Its first lines and each cause's bold line and `Fix:` line are read by `capture.mjs --report`, which makes one inbox signal per cause for the curator, so keep their form:
