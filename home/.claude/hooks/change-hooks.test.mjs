@@ -2081,12 +2081,24 @@ describe("prune-merged", () => {
     }
   };
 
+  // HOME is a folder beside the checkout, where a worktree's change files
+  // are kept (kept())
   const prune = (bin, cwd, ...args) =>
     runHook("prune-merged", args.includes("--hook") ? { hook_event_name: "SessionStart", cwd, session_id: "s" } : undefined, {
       args,
       cwd,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, HOME: join(cwd, "../home"), PATH: `${bin}:${process.env.PATH}` },
     });
+  // a change file in a worktree's git dir entry, last written 7 hours ago
+  // (a newer one keeps the worktree as live), and where a prune keeps it
+  const changeFile = (main, tree, text) => {
+    const file = join(main, `.git/worktrees/${tree}/claude/survey-${tree}.md`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    const then = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    utimesSync(file, then, then);
+  };
+  const kept = (main, tree) => join(main, `../home/.claude/process/work/o-r/survey-${tree}.md`);
   const worktreeNames = (main) =>
     lines(git(main, "worktree", "list", "--porcelain"))
       .filter((line) => line.startsWith("worktree "))
@@ -2096,6 +2108,8 @@ describe("prune-merged", () => {
 
   test("by hand: removes merged work, and lists what it keeps and why", () => {
     const { main, bin } = scratch();
+    changeFile(main, "done", "Change: done\n");
+    changeFile(main, "live", "Change: live\n");
     const ran = prune(bin, main);
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /^Removed 2 worktrees:\n {2}\.\.\/done \(done, PR #1 merged\)\n {2}\.\.\/in-main \(detached, in origin\/main\)$/m);
@@ -2114,6 +2128,9 @@ describe("prune-merged", () => {
     assert.deepEqual(branches(main, "refs/heads/"), ["busy", "closed", "dirty", "fresh", "later", "live", "main", "mine", "proto"]);
     assert.deepEqual(remote(main), ["busy", "closed", "dirty", "fresh", "live", "main", "proto", "theirs"]);
     assert.ok(!existsSync(join(main, ".git/claude/pruned")) || !readdirSync(join(main, ".git/claude/pruned")).length);
+    // a removed worktree's change files are kept for its process review; a kept worktree's stay where they are
+    assert.equal(readFileSync(kept(main, "done"), "utf8"), "Change: done\n");
+    assert.ok(!existsSync(kept(main, "live")));
   });
 
   test("--dry-run: says what would go, and removes nothing", () => {
@@ -2264,6 +2281,22 @@ describe("prune-merged", () => {
     assert.deepEqual(readdirSync(trash), []);
     assert.ok(existsSync(join(main, ".git/claude/pruned-kept/done-2/notes.txt")));
     assert.ok(existsSync(join(main, ".git/worktrees/done")));
+  });
+
+  // a killed run's leftover whose entry stands, with no changes: its
+  // change files are kept as it goes
+  test("a killed run's leftover, checked now: its change files are kept", () => {
+    const { dir, main, bin } = scratch(["done"]);
+    age(main);
+    changeFile(main, "done", "Change: done\n");
+    const trash = join(main, ".git/claude/pruned");
+    mkdirSync(trash, { recursive: true });
+    renameSync(join(dir, "done"), join(trash, "done-2"));
+    const ran = prune(bin, main);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(readdirSync(trash), []);
+    assert.ok(!existsSync(join(main, ".git/worktrees/done")));
+    assert.equal(readFileSync(kept(main, "done"), "utf8"), "Change: done\n");
   });
 
   // round 2 F10: a leftover whose entry went, its name since given to a new
