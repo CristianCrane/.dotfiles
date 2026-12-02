@@ -3582,6 +3582,9 @@ describe("steps", () => {
         failed("m18-0", 20, layout),
         ...step("m19", 21, 100, [["Bash", { command: "rm /r/x" }]]),
         failed("m19-0", 21, hook("A new gate keeps /r/x.md. Ask first.")),
+        // and a long first sentence cut at a word, never inside one
+        ...step("m19b", 21, 100, [["Bash", { command: "rm /r/y" }]]),
+        failed("m19b-0", 21, hook("Another gate holds this one back while its review (it read 6701f421, no commit on the branch since) waits. Ask.")),
         ...step("m20", 22, 100, [["Bash", { command: "gh pr create --draft --body-file b" }]]),
       ],
       cost,
@@ -3596,7 +3599,7 @@ describe("steps", () => {
         agents: { "doc-curator": 1, "change-reviewer": 2, "ux-reviewer": 1, "critical-reviewer": 1 },
         commits: 1,
         rounds: 2,
-        turnedDown: { "the PR body's layout": once(17, 2, 20), "A new gate keeps ….": once(21) },
+        turnedDown: { "the PR body's layout": once(17, 2, 20), "A new gate keeps ….": once(21), "Another gate holds this one back while its review (it read 6701f421, no commit …": once(21) },
       },
       PR: { agents: {}, commits: 0, rounds: 0, turnedDown: {} },
     });
