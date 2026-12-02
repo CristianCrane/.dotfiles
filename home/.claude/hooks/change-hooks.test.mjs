@@ -50,7 +50,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -3356,6 +3356,62 @@ describe("steps", () => {
     );
     assert.deepEqual(Object.keys(fixes.starts), ["plan review", "review"]);
     assert.equal(fixes.stages.review.steps, 3);
+  });
+
+  // a043b1935273a4453 (2026-12-01): its first `gh pr create` was refused by
+  // the review gate, and every recheck and fix after it read as PR; a scan
+  // of every agent's transcript found each boundary below starting the same way
+  test("profileOf: a stage starts only on a call that ran and means it", () => {
+    const refused = (id, minute) => ({
+      type: "user",
+      timestamp: at(minute),
+      message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "PreToolUse:Bash hook error: not ready" }] },
+    });
+    const home = homedir();
+    const plan = "/r/.git/claude/plan-review-x.md";
+    const starts = (rows) => Object.fromEntries(Object.entries(steps.profileOf(rows, cost).starts).map(([stage, from]) => [stage, new Date(from).getUTCMinutes()]));
+    assert.deepEqual(
+      starts([
+        // a reviewer agent-gate refused, then the one that ran
+        ...step("m1", 1, 100, [["Agent", { subagent_type: "change-reviewer", prompt: "plan" }]]),
+        refused("m1-0", 1),
+        ...step("m2", 2, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan, output ${plan}` }]]),
+        result("m2-0", 2),
+        // a design pass before the build, and the path map's
+        ...step("m3", 3, 100, [["Agent", { subagent_type: "ux-reviewer", prompt: "paths, output /r/.git/claude/ux-review-paths-x.md" }]]),
+        // notes outside the git dir, and an edit Claude Code refused: no build
+        ...step("m4", 4, 100, [["Write", { file_path: `${home}/.claude/process/doc-inbox/r.md` }]]),
+        ...step("m5", 5, 100, [["Edit", { file_path: `${home}/.claude/projects/-r/memory/MEMORY.md` }]]),
+        ...step("m6", 6, 100, [["Edit", { file_path: "/r/x.ts" }]]),
+        refused("m6-0", 6),
+        ...step("m7", 7, 100, [["Edit", { file_path: "/r/x.ts" }]]),
+        // a redone survey's plan pass, and a design pass once building: still build
+        ...step("m8", 8, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan again, output ${plan}` }]]),
+        ...step("m9", 9, 100, [["Agent", { subagent_type: "ux-reviewer", prompt: "design, output /r/.git/claude/ux-review-design-x.md" }]]),
+        // the per-PR doc-curator opens the first look
+        ...step("m10", 10, 100, [["Agent", { subagent_type: "doc-curator", prompt: "Mode: per-PR" }]]),
+        // round 1 names the plan review too
+        ...step("m11", 11, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `round 1, plan review ${plan}, output /r/.git/claude/review-x.md` }]]),
+        // a command that only mentions gh pr create, one the gate refused, and the one that ran
+        ...step("m12", 12, 100, [["Bash", { command: "node - <<'EOF'\nconst s = 'gh pr create --draft';\nEOF" }]]),
+        ...step("m13", 13, 100, [["Bash", { command: 'git commit -m "the gate takes gh pr create"' }]]),
+        ...step("m14", 14, 100, [["Bash", { command: "cd /r && gh pr create --draft --body-file b" }]]),
+        refused("m14-0", 14),
+        ...step("m15", 15, 100, [["Bash", { command: "cd /r && gh pr create --draft --body-file b" }]]),
+        result("m15-0", 15),
+      ]),
+      { "plan review": 2, "design review": 3, build: 7, review: 10, PR: 15 },
+    );
+    // a docs-only change: notes in the git dir, no build, and its curator starts review
+    assert.deepEqual(
+      starts([
+        ...step("m1", 1, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan, output ${plan}` }]]),
+        ...step("m2", 2, 100, [["Write", { file_path: "/r/.git/claude/doc-notes-x.md" }]]),
+        ...step("m3", 3, 100, [["Agent", { subagent_type: "doc-curator", prompt: "Mode: per-PR" }]]),
+        ...step("m4", 4, 100, [["Edit", { file_path: "/r/docs/x.md" }]]),
+      ]),
+      { "plan review": 1, review: 3 },
+    );
   });
 });
 

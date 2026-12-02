@@ -24,9 +24,16 @@
 //   ends in a message no tool sent (a task notification).
 // - Stage: the `change` skill's, by the order of the agent's own calls, not
 //   their wording: survey, then plan review (a change- or critical-reviewer
-//   started before build), build (the first edit outside a git dir and
-//   /tmp once plan review has started), review (a reviewer started after
-//   build) and PR (`gh pr create`).
+//   started before build, or one named a plan review's output), design
+//   review (a ux-reviewer named a design's or a path map's output, before
+//   build), build (the first edit outside a git dir, /tmp, the process
+//   inbox and memory once plan review has started), review (a reviewer
+//   started after build, or the per-PR doc-curator that opens its first
+//   look) and PR (`gh pr create` run as a command). A call starts its stage
+//   only if it ran: one a hook refused or that failed (its result an error)
+//   starts nothing, so a `gh pr create` the review gate turns down leaves
+//   the agent in review (a043b1935273a4453, 2026-12-01: 2 hours of
+//   rechecks read as PR).
 // - A single read is a step whose one call reads (`reads`): the change
 //   skill asks for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
@@ -38,7 +45,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { dirOf, has, jsonLines, masked, positional } from "./lib.mjs";
+import { dirOf, has, jsonLines, masked, positional, prStep } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
 import { reviewFiles } from "./lib.mjs";
 
@@ -209,7 +216,7 @@ const nameOf = (path, cwd) => {
 // what a tool result brought in, in characters: its text (an image's tokens aren't a doc's)
 const textOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "");
 
-export const STAGES = ["survey", "plan review", "build", "review", "PR"];
+export const STAGES = ["survey", "plan review", "design review", "build", "review", "PR"];
 
 // the stage at `at`: the one started last by then, by its start's time
 // (`starts` as profileOf gives it, a stage to its start); before any, the survey
@@ -222,19 +229,35 @@ export const stageOf = (starts, at) =>
 // an agent's transcript, beside its session's: <session>/subagents/agent-<id>.jsonl
 export const agentTranscript = (sessionTranscript, agent) => join(sessionTranscript.replace(/\.jsonl$/, ""), "subagents", `agent-${agent}.jsonl`);
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
+const PR_CREATE = prStep("create");
+// an agent's notes outside a git dir, which no build is: the process
+// layer's inboxes (a doc note found outside a branch) and its memory
+const NOTES = [".claude/process/", ".claude/projects/"].map((folder) => join(homedir(), folder));
+const note = (path) => NOTES.some((folder) => String(path).startsWith(folder));
 
-// the stage a call starts, given the stages already started
+// the stage a call starts, given the stages already started (a call that
+// failed starts none: profileOf leaves it out)
 const stageAt = ({ name, input }, started) => {
+  const type = name === "Agent" ? input?.subagent_type : undefined;
+  const outputs = type ? reviewFiles(input?.prompt) : [];
   // a phase run as a fresh agent (the change skill's Phases): the build's
   // reading the plan review, a reviewer named a diff review's output, and
   // after the review its fixes and the critical diff pass stay review
   const read = name === "Read" ? reviewFiles(input?.file_path) : [];
   if (read.some((one) => one.kind === "plan-review") && !started.has("build") && !started.has("review")) return "plan review";
-  if (name === "Agent" && REVIEWERS.includes(input?.subagent_type) && reviewFiles(input?.prompt).some((one) => one.kind === "review")) return "review";
-  if (started.has("review") && (TOOLS.edits.includes(name) || REVIEWERS.includes(input?.subagent_type))) return;
-  if (name === "Agent" && REVIEWERS.includes(input?.subagent_type)) return started.has("build") ? "review" : "plan review";
-  if (TOOLS.edits.includes(name) && started.has("plan review") && !own(input?.file_path)) return "build";
-  if (name === "Bash" && /\bgh\s+pr\s+create\b/.test(String(input?.command))) return "PR";
+  if (REVIEWERS.includes(type) && outputs.some((one) => one.kind === "review")) return "review";
+  // the change skill runs the per-PR doc-curator only in Review, first; a
+  // sweep has no plan review (a docs-only change may have no build)
+  if (type === "doc-curator" && (started.has("plan review") || started.has("build"))) return "review";
+  if (started.has("review") && (TOOLS.edits.includes(name) || REVIEWERS.includes(type))) return;
+  // a redone survey's plan pass names its plan-review output (a round's
+  // brief names a review- one too, caught above)
+  if (REVIEWERS.includes(type)) return started.has("build") && !outputs.some((one) => one.kind === "plan-review") ? "review" : "plan review";
+  // a design pass that runs once the build has begun stays build: stages start once, in order
+  const design = outputs.some((one) => one.kind === "ux-review-design" || /\/ux-review-paths-[^/]*$/.test(one.path));
+  if (type === "ux-reviewer" && design && !started.has("build") && !started.has("review")) return "design review";
+  if (TOOLS.edits.includes(name) && started.has("plan review") && !own(input?.file_path) && !note(input?.file_path)) return "build";
+  if (name === "Bash" && masked(String(input?.command ?? "")).search(PR_CREATE) >= 0) return "PR";
 };
 
 const group = () => ({ steps: 0, calls: 0, modelMs: 0, toolMs: 0, cost: 0, held: 0 });
@@ -273,6 +296,8 @@ export const profileOf = (rows, cost) => {
         const call = calls.get(part.tool_use_id);
         if (call && call.ms === undefined) call.ms = at - call.at;
         if (!call) continue;
+        // refused by a hook or failed: it starts no stage
+        call.failed = part.is_error === true;
         const text = textOf(part.content);
         call.chars = text.length;
         // a search is counted by its result's lines (`docsFound`), summed by name
@@ -329,7 +354,7 @@ export const profileOf = (rows, cost) => {
     step.kind = step.calls[0]?.kind ?? "replies";
     if (single(step)) singleReads++;
     for (const call of step.calls) {
-      const stage = stageAt(call, started);
+      const stage = !call.failed && stageAt(call, started);
       if (stage && !started.has(stage)) started.set(stage, call.at);
       if (call.name === "Agent") {
         const type = call.input?.subagent_type ?? "general-purpose";
