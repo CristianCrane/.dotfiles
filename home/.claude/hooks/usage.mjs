@@ -1045,6 +1045,8 @@ const reviewDue = (input) => {
 // and says once that their costs go to the user beside the cap.
 const REVIEWS = join(homedir(), ".claude/process/reviews");
 const DUE = join(REVIEWS, "due.json");
+// the due PRs the prompt hook has named, one `owner/name#number` a line
+const SHOWN = join(REVIEWS, "shown");
 const PROCESS = join(CLAUDE, "../../docs/process.json");
 const REFRESH = 10 * 60 * 1000;
 
@@ -1136,6 +1138,8 @@ const slotsOf = (settings, week) => {
   return { done, slots: Math.max(0, Math.floor(settings.budget / settings.each + 1e-9) - done) };
 };
 
+const shownPRs = () => new Set(existsSync(SHOWN) ? lines(readFileSync(SHOWN, "utf8")) : []);
+
 // how much a PR's work churned, for the ranking: the tokens it spent after
 // its first review, then its late catches and turn-downs together
 const churned = ({ churn }) => [(churn.after ?? 0) * churn.cost || 0, churn.lateCatches + churn.turnedDown];
@@ -1186,9 +1190,16 @@ const refreshDue = () => {
         const here = places.get(pr.repo) ?? [];
         candidates.push({ ...pr, agents, branch, project: here[0]?.project ?? pr.repo.split("/")[1], files: branch && filesOf(pr.repo, branch, here), report, churn });
       }
-      candidates.sort(byChurn);
-      due = candidates.slice(0, budget.slots);
+      // a PR already named holds its slot until its report is written, so a
+      // more churned one merged later waits for a slot rather than adding one
+      const shown = shownPRs();
+      const named = candidates.filter((pr) => shown.has(`${pr.repo}#${pr.number}`));
+      const open = candidates.filter((pr) => !shown.has(`${pr.repo}#${pr.number}`)).sort(byChurn);
+      due = [...named, ...open.slice(0, Math.max(0, budget.slots - named.length))];
       unlisted = candidates.length - due.length;
+      // only this week's PRs are asked about again
+      const inWeek = new Set(merged.list.map((pr) => `${pr.repo}#${pr.number}`));
+      for (const key of known.keys()) if (!inWeek.has(key)) known.delete(key);
     }
     const fresh = { at: new Date().toISOString(), due, unlisted, budget: { ...budget, slots: Number.isFinite(budget.slots) ? budget.slots : null }, trial, prs: Object.fromEntries(known) };
     mkdirSync(REVIEWS, { recursive: true });
@@ -1231,13 +1242,12 @@ const reviewsDue = (input) => {
   if (input.agent_id || String(input.prompt ?? "").includes("<task-notification>")) return;
   if (!processSettings().enabled || !existsSync(DUE)) return;
   const { due = [], trial = null } = JSON.parse(readFileSync(DUE, "utf8"));
-  const shownFile = join(REVIEWS, "shown");
-  const shown = new Set(existsSync(shownFile) ? lines(readFileSync(shownFile, "utf8")) : []);
+  const shown = shownPRs();
   const fresh = due.filter((pr) => !shown.has(`${pr.repo}#${pr.number}`));
   const ended = trial && trial.done >= trial.of && !existsSync(join(REVIEWS, "trial-told"));
   if (!fresh.length && !ended) return;
   mkdirSync(REVIEWS, { recursive: true });
-  appendFileSync(shownFile, fresh.map((pr) => `${pr.repo}#${pr.number}\n`).join(""));
+  appendFileSync(SHOWN, fresh.map((pr) => `${pr.repo}#${pr.number}\n`).join(""));
   const parts = [];
   if (fresh.length)
     parts.push(

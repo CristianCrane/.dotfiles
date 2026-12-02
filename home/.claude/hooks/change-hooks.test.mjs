@@ -3547,6 +3547,21 @@ describe("usage", () => {
     // each PR's branch and commits came from gh once
     assert.equal(asked, 4);
     assert.equal(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length, 4);
+    // round 3 F18: a PR already named holds its slot, so #7, more churned, waits rather than making two reviews of one slot
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    writeFileSync(join(reviews, "shown"), "o/r#8\n");
+    // round 3 F20: a PR outside the week leaves the cache
+    writeFileSync(dueFile, JSON.stringify({ ...second, at: new Date(0).toISOString(), prs: { ...second.prs, "o/r#1": { branch: "old", shas: [] } } }));
+    const third = due();
+    assert.deepEqual(third.due.map((one) => one.number), [8]);
+    assert.equal(third.unlisted, 2);
+    assert.deepEqual(Object.keys(third.prs).sort(), ["o/r#10", "o/r#7", "o/r#8", "o/r#9"]);
+    const heard = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--hook"], {
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", prompt: "hi" }),
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(heard.stdout, "");
   });
 
   // the per-review cap: the process-reviewer's own hook tells it once, past reviews.cap, to write its report
