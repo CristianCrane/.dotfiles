@@ -24,7 +24,8 @@
 // - a "steps" row per agent stop, after its agent row: where the agent's
 //   time and tokens went so far, from its whole transcript (steps.mjs's
 //   profile, ~0.6 s for a 9-hour builder's). The latest one stands for the
-//   agent
+//   agent. A review agent's (steps.mjs ROUND) has its `findings` too, read
+//   from its review file at its stop (steps.mjs findingsOf)
 // - a "fork" row per stop of Claude Code's own progress summary: while a
 //   background agent works, every ~30 s it forks the agent for one turn to
 //   summarize it (forkLabel "agent_summary", skipTranscript, in 2.1.308's
@@ -78,6 +79,7 @@
 // By hand:
 //
 //   node ~/.claude/hooks/usage.mjs --agent <id>             one workstream's What happened (`summary`), its Tokens line (its share of each window), then where it went (`breakdown`)
+//   node ~/.claude/hooks/usage.mjs --record <id>            what one workstream did, item by item, as JSON for a process review (`recordOf`)
 //   node ~/.claude/hooks/usage.mjs [--since <YYYY-MM-DD>]   each workstream and main session since then, in token counts and weighted (default: today)
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
 //   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
@@ -126,7 +128,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, hook, jsonLines, lines, unread } from "./lib.mjs";
-import { agentTranscript, contextOf, counted, profileOfFile, stageOf, STAGES, tokensOf } from "./steps.mjs";
+import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, stageOf, STAGES, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
@@ -199,6 +201,8 @@ const record = (input) => {
     if (agent)
       try {
         steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })) }];
+        // a review's findings, from the file the next pass replaces: read now or never
+        if (ROUND.includes(type)) steps[0].findings = findingsOf(transcript);
       } catch (error) {
         steps = [{ kind: "error", at, session, agent, event: input.hook_event_name, type, error: `steps: ${error.message}` }];
       }
@@ -313,7 +317,7 @@ const within =
 
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n, word, words = `${word}s`) => `${n} ${n === 1 ? word : words}`;
 
 // One workstream, the agent and every agent below it, as its share of each
 // of the plan's windows (the header says how far to trust it). A window
@@ -470,49 +474,154 @@ const DOING = {
 };
 const doing = (key, n) => `${n} ${(DOING[key] ?? [`${key} agent`, `${key} agents`])[n === 1 ? 0 : 1]}`;
 const times = (n) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+// how many of `items` came after the PR opened (stage "PR")
+const afterPR = (items) => {
+  const n = items.filter((item) => item.stage === "PR").length;
+  return n ? `${n} after the PR opened` : "";
+};
+const sumOf = (list, key) => list.reduce((sum, item) => sum + (item[key] ?? 0), 0);
+const listed = (...parts) => parts.filter(Boolean).join(", ");
 // turn-downs by what they were about, the most first, each with the time
-// from its first to its last
-const turned = (abouts) =>
-  Object.entries(abouts)
-    .sort((a, b) => b[1].n - a[1].n || a[1].from - b[1].from)
-    .map(([about, { n, from, to }]) => `${about} ${times(n)}${n > 1 ? ` over ${duration(to - from)}` : ""}`)
-    .join(", ");
+// it lost: to the call's retry, less the waits (on the user, CI, an agent)
+// that began in between, shown from a minute; or how many never were retried
+const turned = (items, waits = []) =>
+  [...Map.groupBy(items, (item) => item.about.replace(/\.$/, ""))]
+    .map(([about, all]) => ({
+      about,
+      n: all.length,
+      lost: all
+        .filter((item) => item.retried)
+        .map((item) => item.retried - item.at - sumOf(waits.filter((wait) => wait.at >= item.at && wait.at < item.retried), "ms"))
+        .filter((ms) => ms >= 60_000),
+      never: all.filter((item) => !item.retried).length,
+    }))
+    .sort((a, b) => b.n - a.n || Math.max(0, ...b.lost) - Math.max(0, ...a.lost))
+    .map(({ about, n, lost, never }) => `${about} ${times(n)}${lost.length ? ` (retried after ${lost.map(duration).join(", ")})` : ""}${never ? `, ${never === n ? "" : `${never} `}never retried` : ""}`)
+    .join("; ");
+// a review pass as its file's header names it, else by what it looked at:
+// a reviewer's own diff looks, round 1 then its rechecks (`nth`, from 1)
+const passName = (item, findings, nth) =>
+  findings?.label ?? (item.look === "diff" ? (nth === 1 ? "round 1" : `recheck ${nth - 1}`) : { plan: "plan", design: "design", paths: "path map", docs: "docs" }[item.look] ?? item.look);
+const found = (findings) => (findings ? (findings.ids.length ? plural(findings.ids.length, "finding") : "none") : "");
 
-// What a workstream did, stage by stage, from its own steps row's
-// `happened` (steps.mjs): the agents it ran in the user's words, its review
-// rounds and commits, each gate turn-down by what it was about, and the
-// agents below's turn-downs together; null for a row recorded before it
-// was kept (`--restep` adds it while the transcript is on disk).
+// The record of what a workstream did, from each agent's latest steps row
+// (steps.mjs's `happened`): the agent `id` and each agent below it, each
+// item a review or agent joined to that agent's own cost (`childCost`)
+// and findings. For a process review to read (`--record`); times as ISO
+// strings. Null when `id` has no steps row.
+const recordOf = (id, { agents, steps }) => {
+  if (!steps.has(id)) return null;
+  const iso = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, ["at", "from", "to", "retried"].includes(key) && typeof value === "number" ? new Date(value).toISOString() : value]));
+  const one = (agent) => {
+    const row = steps.get(agent);
+    const { type = null, description = null, parent = null } = agents.get(agent) ?? {};
+    const happened = Array.isArray(row.happened)
+      ? row.happened.map((item) => {
+          const child = item.agent && steps.get(item.agent);
+          return iso(child ? { ...item, childCost: child.cost, ...(child.findings && { findings: child.findings }) } : item);
+        })
+      : null;
+    return { agent, type, description, parent, ...iso({ from: row.from, to: row.to }), cost: row.cost, ...(row.findings && { findings: row.findings }), happened };
+  };
+  const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
+  return { ...one(id), below: below.map(one) };
+};
+
+// What a workstream did, for the user: one bold-led bullet per kind of
+// activity in its own steps row's `happened` (steps.mjs), the costliest
+// first, each with its counts and how many came after the PR opened; then
+// the agents below's turn-downs together. Cost is a share of the
+// workstream's, as the breakdown's; a review's or agent's is that agent's
+// own. Null for a row recorded before `happened` was a list (`--restep`
+// redoes it while the transcript is on disk).
 const summary = (id, { agents, steps }) => {
-  const happened = steps.get(id)?.happened;
-  if (!happened) return null;
+  const root = steps.get(id);
+  if (!Array.isArray(root?.happened)) return null;
+  const items = root.happened;
+  const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
+  const all = root.cost + below.reduce((sum, agent) => sum + steps.get(agent).cost, 0);
+  const share = (n) => `${all ? Math.round((100 * n) / all) : 0}%`;
+  const of = (what) => items.filter((item) => item.what === what);
+  const childCost = (list) => list.reduce((sum, item) => sum + (steps.get(item.agent)?.cost ?? 0), 0);
+  // the agents' share, where one of them has a steps row to say it
+  const theirShare = (list) => list.some((item) => steps.has(item.agent)) && `${share(childCost(list))} of the cost`;
+  // [cost, bullet]: a bullet with no cost of its own goes after those with one, in this order
   const bullets = [];
-  for (const stage of STAGES.filter((stage) => happened[stage])) {
-    const { agents: ran, commits, rounds, turnedDown } = happened[stage];
-    const review = stage === "review" && rounds;
-    const lead = review ? `Round 1${rounds > 1 ? ` and ${plural(rounds - 1, "round")} of rechecks` : ""}` : stage[0].toUpperCase() + stage.slice(1);
-    const parts = Object.entries(ran)
-      .sort((a, b) => b[1] - a[1])
-      .map(([key, n]) => doing(key, n));
-    if (commits) parts.push(review ? `${plural(commits, "fix commit")} between them` : plural(commits, "commit"));
-    if (parts.length) bullets.push(`- **${lead}:** ${parts.join(", ")}.`);
-    const refused = Object.values(turnedDown).reduce((sum, about) => sum + about.n, 0);
-    const kinds = Object.keys(turnedDown).length;
-    if (kinds) bullets.push(`- **Turned down${kinds > 1 ? ` ${times(refused)}` : ""} in ${stage === "PR" ? "the PR" : stage}:** ${turned(turnedDown)}.`);
-  }
-  const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.get(agent)?.happened);
-  const theirs = {};
-  for (const agent of below)
-    for (const { turnedDown } of Object.values(steps.get(agent).happened))
-      for (const [about, { n, from, to }] of Object.entries(turnedDown)) {
-        const sum = (theirs[about] ??= { n: 0, from, to });
-        sum.n += n;
-        sum.from = Math.min(sum.from, from);
-        sum.to = Math.max(sum.to, to);
-      }
-  const refused = Object.values(theirs).reduce((sum, about) => sum + about.n, 0);
-  if (refused) bullets.push(`- **Its agents were turned down${Object.keys(theirs).length > 1 ? ` ${times(refused)}` : ""}:** ${turned(theirs)}.`);
-  return ["What happened (its own calls by stage; an agent or commit counted once it ran, a turn-down apart):", ...(bullets.length ? bullets : ["- Nothing it ran: no agent, commit or turn-down."])].join("\n");
+  const add = (cost, lead, text) => text && bullets.push([cost, `- **${lead}:** ${text}.`]);
+
+  const commits = of("commit");
+  const answering = commits.filter((item) => item.answers.some((answer) => answer !== "CI"));
+  const fixingCI = commits.filter((item) => item.ciRed || item.answers.includes("CI"));
+  const ids = [...new Set(commits.flatMap((item) => item.answers.filter((answer) => answer !== "CI")))];
+  add(
+    sumOf(commits, "cost"),
+    plural(commits.length, "commit"),
+    commits.length &&
+      listed(
+        `${share(sumOf(commits, "cost"))} of the cost and ${duration(sumOf(commits, "ms"))} in the work they hold`,
+        answering.length && `${answering.length} answering review findings (${ids.slice(0, 8).join(" ")}${ids.length > 8 ? " …" : ""})`,
+        fixingCI.length && `${fixingCI.length} while CI was red or naming it`,
+        afterPR(commits),
+      ),
+  );
+  const work = of("work");
+  const byStage = [...Map.groupBy(work, (item) => item.stage)].map(([stage, list]) => [stage, sumOf(list, "cost")]).sort((a, b) => b[1] - a[1]);
+  add(
+    sumOf(work, "cost"),
+    commits.length ? "Work no commit holds" : "Its work",
+    work.length &&
+      `${share(sumOf(work, "cost"))} of the cost, ${duration(sumOf(work, "ms"))}, ${byStage.length > 1 ? "most" : "all"} of it in ${byStage.slice(0, 2).map(([stage, cost]) => (byStage.length > 1 ? `${stage} (${share(cost)})` : stage)).join(" and ")}`,
+  );
+  const reviews = of("review");
+  const passes = [...Map.groupBy(reviews, (item) => item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : ""))]
+    .map(([key, list]) => {
+      const diffs = list.filter((item) => item.look === "diff");
+      const named = list.map((item) => {
+        const findings = steps.get(item.agent)?.findings;
+        return listed(passName(item, findings, diffs.indexOf(item) + 1), found(findings)).replace(", ", ": ");
+      });
+      return `${doing(key, list.length)} (${named.join("; ")})`;
+    })
+    .join(", ");
+  add(childCost(reviews), `${plural(reviews.length, "review pass", "review passes")}`, reviews.length && [listed(theirShare(reviews), afterPR(reviews)), passes].filter(Boolean).join(": "));
+  const others = of("agent");
+  const kinds = [...Map.groupBy(others, (item) => item.type)].map(([type, list]) => doing(type, list.length)).join(", ");
+  add(childCost(others), "Other agents", others.length && listed(kinds, theirShare(others)));
+
+  const refused = of("turned down");
+  add(null, `Turned down ${times(refused.length)}${afterPR(refused) && ` (${afterPR(refused)})`}`, refused.length && turned(refused, of("wait")));
+  const ci = of("ci");
+  const results = [...Map.groupBy(ci, (item) => item.result)].map(([result, list]) => `${list.length} ${result}`).join(", ");
+  add(null, `CI checked ${times(ci.length)}`, ci.length && listed(results, fixingCI.length && `${plural(fixingCI.length, "commit")} while it was red`, `${duration(sumOf(ci, "ms"))} watching`));
+  const tests = of("tests");
+  const failed = tests.filter((item) => item.passed === false).length;
+  add(null, plural(tests.length, "test run"), tests.length && listed(`${failed} failed`, `${duration(sumOf(tests, "ms"))}`, afterPR(tests)));
+  const waits = of("wait");
+  const on = [...Map.groupBy(waits, (item) => item.on)].sort((a, b) => sumOf(b[1], "ms") - sumOf(a[1], "ms"))
+    .map(([what, list]) => `${duration(sumOf(list, "ms"))} on ${{ agent: "agents", message: "a message", other: "something unnamed" }[what] ?? what}${list.length > 1 ? ` (${times(list.length)})` : ""}`)
+    .join(", ");
+  add(null, `Waited ${times(waits.length)}`, waits.length && (on.includes(", ") ? `${duration(sumOf(waits, "ms"))}: ${on}` : on));
+  const slips = of("slip");
+  const slipped = [...Map.groupBy(slips, (item) => item.about)].sort((a, b) => b[1].length - a[1].length).map(([about, list]) => `${about.replace(/\.$/, "")} ${times(list.length)}`).join("; ");
+  add(null, plural(slips.length, "slip"), slips.length && slipped);
+  const compactions = of("compaction");
+  add(null, plural(compactions.length, "compaction"), compactions.length && duration(sumOf(compactions, "ms")));
+  const messages = of("message");
+  add(null, plural(messages.length, "message", "messages") + " mid-task", messages.length && listed(`from ${[...new Set(messages.map((item) => (item.sender ? `the ${item.sender}` : "its caller")))].join(" and ")}`, afterPR(messages)));
+  const lessons = of("lesson");
+  add(null, `${plural(lessons.length, "lesson")} logged`, lessons.length && [...Map.groupBy(lessons, (item) => item.kind)].map(([kind, list]) => `${list.length} ${kind}`).join(", "));
+  const prs = of("pr");
+  add(null, "The PR", prs.length && [...Map.groupBy(prs, (item) => `${item.action} ${item.number ?? ""}`)].map(([, list]) => `${{ create: "opened", edit: "edited", ready: "marked ready" }[list[0].action]}${list[0].number ? ` #${list[0].number}` : ""}${list.length > 1 ? ` ${times(list.length)}` : ""}`).join(", "));
+  const skills = of("skill");
+  add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => item.name))].join(", "));
+  const theirs = below.flatMap((agent) => (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : [])).filter((item) => item.what === "turned down");
+  add(null, `Its agents were turned down ${times(theirs.length)}`, theirs.length && turned(theirs));
+
+  const ordered = [...bullets.filter(([cost]) => cost !== null).sort((a, b) => b[0] - a[0]), ...bullets.filter(([cost]) => cost === null)];
+  return [
+    `What happened (its own activities and the agents it ran, the costliest first; \`--record ${id}\` gives each one):`,
+    ...(ordered.length ? ordered.map(([, bullet]) => bullet) : ["- Nothing it ran: no agent, commit or turn-down."]),
+  ].join("\n");
 };
 
 // a workstream's summary, Tokens line and where it went; null with no tokens of it
@@ -817,7 +926,8 @@ const reviewDue = (input) => {
 // still on disk: a copy of the row with only what a change to steps.mjs's
 // reading of the calls moves (`starts`, `stages`, `happened`), appended so
 // it stands. The rest stays as recorded, so `--week` reads the same: its
-// time (`at`), cost and docs counting. An agent whose transcript went on
+// time (`at`), cost, docs counting and a review's `findings`, read from a
+// file a later pass has since replaced. An agent whose transcript went on
 // past its row is still running, and its next stop writes a fresh one.
 const RESTEPPED = ["starts", "stages", "happened"];
 const restep = (ids) => {
@@ -850,9 +960,9 @@ const restep = (ids) => {
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
 };
 
-const RUNS = "[--agent <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]";
+const RUNS = "[--agent <id>] [--record <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]";
 const { values: flags, positionals } = flagsOf("usage", RUNS, {
-  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" } },
+  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" } },
   allowPositionals: true,
 });
 // only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
@@ -866,6 +976,11 @@ const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: finished, PostToolUse
 if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
 else if (flags.status) status();
 else if (flags.restep) console.log(restep(positionals));
+else if (flags.record) {
+  const record = recordOf(flags.record, ledger());
+  console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record}.`);
+  if (!record) process.exitCode = 1;
+}
 else if (flags.agent) {
   const text = report(flags.agent);
   console.log(text ?? `No usage recorded for agent ${flags.agent}.`);

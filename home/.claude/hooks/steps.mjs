@@ -34,13 +34,38 @@
 //   starts nothing, so a `gh pr create` the review gate turns down leaves
 //   the agent in review (a043b1935273a4453, 2026-12-01: 2 hours of
 //   rechecks read as PR).
-// - What happened (`happened`), by the stage its calls ran in: the agents
-//   that ran by type (a ux-reviewer by what it read: path map, design or
-//   shots), `git commit`s run as a command, review rounds (round agents
-//   sent with no commit between), and each turn-down, a call refused
-//   before it ran (a hook's refusal, Claude Code's own: HARNESS), by what
-//   it was about (TURNED_DOWN), with how many and its first and last time.
-//   A refused call is counted only as a turn-down.
+// - What happened (`happened`): a list of what the agent did, in time
+//   order, for a process review to read (the user, 2026-12-02: "the later
+//   review passes, ci fixes, and lessons are all 'what happened'
+//   datapoints"). Each item has `what`, `at` and the `stage` it fell in
+//   (stage "PR" is after the PR opened), and its own fields:
+//   - commit: each `git commit` a command ran (commitsOf): `subject`, and
+//     `sha` where its output shows one; `answers` (the finding ids or CI
+//     its subject names, lib's FIXES), `ciRed` when CI's last check failed
+//   - work: the agent's own steps no commit holds, one item per stretch
+//     of a stage. A commit or work item holds its steps' `cost`, `ms`,
+//     `steps` and steps by `kinds`, from the last commit or the stage's
+//     start: each step is in one, so they add up to `cost` and `stages`
+//   - review: a round's agent (ROUND) that ran: `reviewer`, `look` (plan,
+//     diff, docs, or a ux-reviewer's paths, design or shots), `round` for
+//     a look at the work (round agents sent with no commit between are one
+//     round), its `agent` id and `ms` to its result
+//   - agent: any other agent that ran: `type`, `agent`, `ms`
+//   - tests: a test run: `passed`, `ms` (a background run's by its
+//     notification's exit code); ci: `gh pr checks` or `gh run watch`:
+//     `result` passed, failed, pending or unknown
+//   - turned down: a call refused before it ran (a hook's refusal, Claude
+//     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, and `retried`,
+//     when the same call next ran. A refused call is only a turn-down
+//   - slip: a call other than Bash or Agent that failed and wasn't
+//     refused (a file not read yet): `tool`, `about` (a Bash exit code
+//     isn't one: an `rg` with no match exits 1)
+//   - wait: a gap of 5 minutes or more ending in a message no tool sent:
+//     `ms`, and `on` what ended it (a task notification's call by kind,
+//     or an agent's hand-back: `agent`; a coordinator's message)
+//   - message: a message from another session mid-task: `sender`, no text
+//   - compaction: `ms`, `preTokens`; lesson: capture.mjs's `kind` and
+//     `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`, `number`
 // - A single read is a step whose one call reads (`reads`): the change
 //   skill asks for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
@@ -49,10 +74,10 @@
 //   again at every later step they stay in up to a compaction (reread),
 //   and the cost of rereading them (held, as above). A result's tokens are
 //   its characters over CHARS_PER_TOKEN, at most the context's growth.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { BOUNDARY, dirOf, has, jsonLines, masked, positional, prStep, reviewFiles } from "./lib.mjs";
+import { basename, join, resolve } from "node:path";
+import { BOUNDARY, dirOf, FIXES, has, jsonLines, masked, passOf, positional, prStep, reviewFiles } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
 
 const GAP = 5 * 60 * 1000;
@@ -74,10 +99,13 @@ export const reads = ({ name, input }) => {
 // a Bash command that doesn't only read: the first kind whose rule
 // matches, heredoc bodies included (a node script that writes a file is an
 // edit). A loop waiting on a test's log (`until rg -q '^rc=' log`) is the
-// test's time
+// test's time. A test run and a CI check (a run's log, `gh run view`, is
+// CI's time but no check) are what `happened` lists of each
+const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
+const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b/;
 const BASH = [
-  ["CI", /\bgh\s+(pr\s+checks|run\s+(watch|view))\b/],
-  ["tests", /\buntil\b[\s\S]*\b(rc|RC)=|\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/],
+  ["CI", new RegExp(String.raw`${CI_RUN.source}|\bgh\s+run\s+view\b`)],
+  ["tests", new RegExp(String.raw`\buntil\b[\s\S]*\b(rc|RC)=|${TEST_RUN.source}`)],
   ["waits", /\buntil\b|\bsleep\s+\d|\bwait\b/],
   ["checks", /\b(lint|tsc|typecheck|prettier|eslint|pnpm\s+(-\S+\s+)*(check|build))\b/],
   ["git", /\bgit\s+(add|commit|push|rebase|merge|cherry-pick|reset|checkout|worktree|fetch|pull)\b|\bgh\s+(pr|issue)\s+(create|edit|comment|ready|close)\b/],
@@ -236,6 +264,7 @@ export const stageOf = (starts, at) =>
 export const agentTranscript = (sessionTranscript, agent) => join(sessionTranscript.replace(/\.jsonl$/, ""), "subagents", `agent-${agent}.jsonl`);
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
 const PR_CREATE = prStep("create");
+const PR_STEPS = prStep("create", "ready", "edit");
 // an agent's notes outside a git dir, which no build is: the process
 // layer's inboxes (a doc note found outside a branch) and its memory
 const NOTES = [".claude/process/", ".claude/projects/"].map((folder) => join(homedir(), folder));
@@ -275,7 +304,7 @@ const stageAt = ({ name, input }, started) => {
 // it), in the masked text, as prStep reads `gh pr`
 const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
 // an agent a round of review sends (the change skill's Review)
-const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
+export const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 
 // What a turn-down was about, in a few plain words, by a phrase of the
 // gate's own message (each gate words its own, through lib's deny; a test
@@ -309,13 +338,14 @@ export const TURNED_DOWN = [
   [/^Blocked: sleep \d+ followed by/, "a sleep before a command"],
   [/^Subagents should return findings as text/, "a report file an agent wrote"],
 ];
-const turnedDown = (text) =>
-  TURNED_DOWN.find(([phrase]) => phrase.test(text))?.[1] ??
+// a message's first sentence, paths cut and a long one cut at a word
+const firstSentence = (text) =>
   text
     .replace(/\/[^\s`'",;)]*[^\s`'",;).:!?]/g, "…")
     .split(/(?<=[.:!?])\s/)[0]
     .replace(/^(.{0,79}\S)\s.*$/s, (sentence, head) => (sentence.length > 80 ? `${head} …` : sentence))
     .replace(/^(.{80}).+$/s, "$1 …");
+const turnedDown = (text) => TURNED_DOWN.find(([phrase]) => phrase.test(text))?.[1] ?? firstSentence(text);
 // Claude Code's own refusals of a call before it ran: its auto mode, its
 // safety check, the user's no, an agent's isolated worktree, its sleep
 // guard, a subagent's report file. Its other errors ("File has not been
@@ -336,14 +366,97 @@ const bump = (groups, key) => (groups[key] ??= group());
 // a profile's numbers as whole numbers, for a ledger row
 const whole = (groups) => Object.fromEntries(Object.entries(groups).map(([key, numbers]) => [key, Object.fromEntries(Object.entries(numbers).map(([name, n]) => [name, Math.round(n)]))]));
 
+// a message that reached the agent from no call of its own: a task
+// notification, a hand-back or a message from another session, queued
+// (an attachment row: most of them) or put in as a user row with its
+// marker; null for anything else (a skill's text, a compaction's summary,
+// an image's note are user rows too)
+const incoming = (row) => {
+  if (row.type === "attachment") return row.attachment?.type === "queued_command" ? String(row.attachment.prompt ?? "") : null;
+  const text = row.type === "user" ? textOf(row.message?.content) : "";
+  return /<task-notification>|sent a message while you were working/.test(text) ? text : null;
+};
+// a task notification's exit code: "(exit code 1)", "failed with exit code 1"; 0 for one completed with none
+const exitOf = (text) => {
+  const code = /exit code (\d+)/.exec(text)?.[1];
+  return code !== undefined ? Number(code) : /<status>completed<\/status>/.test(text) ? 0 : null;
+};
+// what a call's result ended on: a background one's notification, else its result
+const ended = (call) => (call.done ? call.done.at - call.at : (call.ms ?? 0));
+// what a wait was on, by the call a notification names
+const onOf = (call) => (call.name === "Agent" ? { on: "agent", ...(call.agentId && { agent: call.agentId }) } : { on: call.kind });
+
+// a test run's or a CI check's exit: a background one's from its
+// notification, a foreground one's from its result ("Exit code 1")
+const exitCode = (call) => (call.background ? (call.done?.exit ?? null) : call.failed ? Number(/Exit code (\d+)/.exec(call.text ?? "")?.[1] ?? NaN) : 0);
+// a CI check's result: gh's table (`<name>\tfail\t…`) where it printed
+// one, else its exit (gh pr checks: 8 while pending; `timeout` 124 before
+// the watch ended)
+const ciResult = (call) => {
+  const text = call.text ?? "";
+  const exit = exitCode(call);
+  if (exit === 124) return "pending";
+  if (/\t(?:fail|cancel)\w*\t|checks were not successful/i.test(text)) return "failed";
+  if (/\t(?:pending|queued)\t/i.test(text) || exit === 8) return "pending";
+  if (exit === 0) return "passed";
+  return exit === null || Number.isNaN(exit) ? "unknown" : "failed";
+};
+
+// the commits a command made, in order, each with its `subject` (its
+// `-m`, or the first line of the heredoc a `-F -` or `-m "$(cat <<EOF`
+// reads) and `sha` where its output shows one: git's `[branch sha]
+// subject` line for each, or with `-q` the `<sha> …` line a `git log -1`
+// or `rev-parse` after prints, the last one's (and its subject, when the
+// log prints one: `--oneline`, `%s`). A hook that stops a commit
+// (Prettier's check) leaves the last one unmade, whatever sha a log prints.
+const STOPPED = /Code style issues found|hook exited with code|hook failed/;
+const commitsOf = (call, hidden) => {
+  const command = String(call.input?.command ?? "");
+  const text = call.text ?? "";
+  const at = [...hidden.matchAll(new RegExp(COMMIT.source, "g"))].map((match) => match.index);
+  const made = at.map((start, i) => {
+    const own = command.slice(start, at[i + 1]);
+    const heredoc = /\s(?:-F\s*-|-m\s*"\$\(cat)[^\n]*<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/.exec(own);
+    const subject = heredoc ? heredoc[1] : /\s-m\s*(?:(["'])(.*?)(?:\n|\1)|([^\s"'$;&|]+))/s.exec(own)?.slice(2).find(Boolean);
+    return { subject: subject || null };
+  });
+  const lines = [...text.matchAll(/^\[[^\]\n]* ([0-9a-f]{7,40})\] (.+)$/gm)];
+  if (lines.length) return lines.map(([, sha, subject]) => ({ sha, subject }));
+  if (STOPPED.test(text)) made.pop();
+  const [, sha, rest] = /^([0-9a-f]{7,40})\b ?(.*)$/m.exec(text) ?? [];
+  const last = made.at(-1);
+  if (sha && last) Object.assign(last, { sha }, /--oneline|%s/.test(command) && rest && { subject: rest });
+  return made;
+};
+// the findings or CI a commit's subject says it answers (lib's FIXES)
+const answersOf = (subject) => [...new Set([...String(subject ?? "").matchAll(new RegExp(FIXES.source, "g"))].map(([id]) => (id.startsWith("(") ? "CI" : id)))];
+
+// what a turned-down call's retry looks like: the same gh pr step, a git
+// commit, the same command word; an edit of the same file; an agent of the same type
+const retryKey = (call) => {
+  const input = call.input ?? {};
+  if (call.name === "Bash") {
+    const command = masked(String(input.command ?? ""));
+    const verb = [...command.matchAll(PR_STEPS)][0]?.[1];
+    if (verb) return `gh pr ${verb}`;
+    if (COMMIT.test(command)) return "git commit";
+    return `$ ${String(input.command ?? "").replace(/^cd [^;&]+(;|&&)\s*/, "").trim().split(/\s+/)[0]}`;
+  }
+  if (TOOLS.edits.includes(call.name)) return `edit ${input.file_path ?? input.notebook_path}`;
+  if (call.name === "Agent") return `Agent ${input.subagent_type ?? "general-purpose"}`;
+  return call.name;
+};
+
 // One agent's profile from its transcript's rows: its span, steps, time,
 // cost (by `cost`, a function of a message's token counts), single reads,
-// by kind of step and by stage, its stages' starts, and what its calls did
-// by stage (`happened`).
+// by kind of step and by stage, its stages' starts, and what happened.
 export const profileOf = (rows, cost) => {
   const steps = [];
   const byId = new Map();
   const calls = new Map();
+  // what the rows say happened between the agent's calls: waits, messages, compactions
+  const moments = [];
+  const heard = new Set();
   let last = null;
   let compacted = false;
   const span = { from: null, to: null, waitMs: 0, compactions: 0, compactMs: 0 };
@@ -357,8 +470,36 @@ export const profileOf = (rows, cost) => {
     if (row.type === "system" && row.subtype === "compact_boundary") {
       compacted = true;
       span.compactions++;
-      span.compactMs += row.compactMetadata?.durationMs ?? gap;
+      const ms = row.compactMetadata?.durationMs ?? gap;
+      span.compactMs += ms;
+      const preTokens = row.compactMetadata?.preTokens;
+      moments.push({ what: "compaction", at, ms, ...(preTokens !== undefined && { preTokens }) });
       continue;
+    }
+    const text = incoming(row);
+    if (text !== null && span.from !== at) {
+      // the first notification of a call, a hand-back, or a message (once each: most come twice)
+      let on = null;
+      const notified = /<tool-use-id>([^<\s]+)<\/tool-use-id>/.exec(text)?.[1];
+      const from = /<agent-message from="([^"]+)"/.exec(text)?.[1];
+      if (notified) {
+        const call = calls.get(notified);
+        if (call) call.done ??= { at, exit: exitOf(text) };
+        on = call ? onOf(call) : { on: "task" };
+      } else if (/\[Subagent hand-back\]/.test(text)) on = { on: "agent", ...(from && { agent: from }) };
+      else {
+        // a message from the session that started it ("The coordinator sent
+        // a message while you were working: …"), or queued for it bare
+        const said = text.replace(/^[\s\S]*?sent a message while you were working:\s*/, "").slice(0, 300);
+        const sender = from ?? /^The (\w+) sent a message while/.exec(text)?.[1];
+        on = { on: "message", ...(sender && { sender }) };
+        if (!heard.has(said)) moments.push({ what: "message", at, ...(sender && { sender }) });
+        heard.add(said);
+      }
+      if (gap >= GAP) {
+        span.waitMs += gap;
+        moments.push({ what: "wait", at: at - gap, ms: gap, ...(on ?? { on: "other" }) });
+      }
     }
     if (row.type === "user") {
       const content = row.message?.content;
@@ -371,6 +512,11 @@ export const profileOf = (rows, cost) => {
         call.failed = part.is_error === true;
         const text = textOf(part.content);
         call.chars = text.length;
+        const result = row.toolUseResult;
+        if (result?.agentId) call.agentId = result.agentId;
+        if (result?.backgroundTaskId) call.background = true;
+        // what `happened` reads from a result: a commit's sha, capture's signals, a PR's URL, an error
+        if (call.name === "Bash" || call.failed) call.text = text;
         if (call.failed) call.refused = refusal(call, text);
         // a search is counted by its result's lines (`docsFound`), summed by name
         if (!searches(call)) continue;
@@ -382,7 +528,6 @@ export const profileOf = (rows, cost) => {
         call.docs = Object.keys(shares);
         call.shares = shares;
       }
-      if (!results.length && gap >= GAP) span.waitMs += gap;
       continue;
     }
     if (!counted(row)) continue;
@@ -415,12 +560,29 @@ export const profileOf = (rows, cost) => {
   const kinds = {};
   const stages = {};
   const started = new Map();
-  // what its calls did, by the stage they ran in: agents and commits that
-  // ran, review rounds (agents a round sends, with no commit between), and
-  // turn-downs by what they were about
-  const happened = {};
-  let current = "survey";
+  const happened = [];
+  // review rounds: round agents sent with no commit between
   let committed = true;
+  let rounds = 0;
+  // the shas commits made, each to its first 7 characters
+  const shas = new Set();
+  // a CI check failed, and none has passed since
+  let ciFailed = false;
+  // turn-downs whose call hasn't run since
+  let unretried = [];
+  // the steps since the last commit or the stage's start, which the next
+  // commit holds, or else a work item when the stage ends
+  let stretch = null;
+  const hold = (item) => {
+    const { stage, from, cost: spent, ms, steps: n, kinds: by } = stretch;
+    Object.assign(item, { stage, from, cost: Math.round(spent), ms: Math.round(ms), steps: n, kinds: by });
+    stretch = null;
+  };
+  const work = () => {
+    const item = { what: "work", at: stretch.from, to: stretch.to };
+    hold(item);
+    happened.push(item);
+  };
   let origin = {};
   // the characters each doc's results put in the context, held as origin is
   let held = {};
@@ -430,33 +592,68 @@ export const profileOf = (rows, cost) => {
   steps.forEach((step, i) => {
     step.kind = step.calls[0]?.kind ?? "replies";
     if (single(step)) singleReads++;
+    let commit = null;
     for (const call of step.calls) {
       const starts = !call.failed && stageAt(call, started);
       if (starts && !started.has(starts)) {
         started.set(starts, call.at);
-        current = starts;
         committed = true;
+      }
+      const at = call.at;
+      if (call.refused !== undefined) {
+        const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name };
+        happened.push(item);
+        unretried.push([retryKey(call), item]);
+        continue;
+      }
+      const key = retryKey(call);
+      for (const [one, item] of unretried) if (one === key) item.retried = at;
+      unretried = unretried.filter(([, item]) => item.retried === undefined);
+      const command = call.name === "Bash" ? String(call.input?.command ?? "") : "";
+      if (call.kind === "tests" && TEST_RUN.test(command)) {
+        const exit = exitCode(call);
+        happened.push({ what: "tests", at, passed: exit === null || Number.isNaN(exit) ? null : exit === 0, ms: ended(call) });
+      }
+      if (call.kind === "CI" && CI_RUN.test(command)) {
+        const result = ciResult(call);
+        if (result === "failed") ciFailed = true;
+        if (result === "passed") ciFailed = false;
+        happened.push({ what: "ci", at, result, ms: ended(call) });
+      }
+      if (call.failed) {
+        if (call.name !== "Bash" && call.name !== "Agent") happened.push({ what: "slip", at, tool: call.name, about: firstSentence(call.text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, "")) });
+        continue;
       }
       const type = call.name === "Agent" ? (call.input?.subagent_type ?? "general-purpose") : undefined;
-      const did = (happened[current] ??= { agents: {}, commits: 0, rounds: 0, turnedDown: {} });
-      if (call.refused !== undefined) {
-        const about = (did.turnedDown[turnedDown(call.refused)] ??= { n: 0, from: call.at, to: call.at });
-        about.n++;
-        about.to = call.at;
-      }
-      if (call.failed) continue;
-      if (type) {
-        const pass = type === "ux-reviewer" ? uxPass(reviewFiles(call.input?.prompt)) : "shots";
-        const look = pass === "shots" ? "" : ` ${pass}`;
-        did.agents[type + look] = (did.agents[type + look] ?? 0) + 1;
-        if (ROUND.includes(type) && committed) {
-          did.rounds++;
+      const agent = call.agentId && { agent: call.agentId };
+      if (type && ROUND.includes(type)) {
+        const outputs = reviewFiles(call.input?.prompt);
+        const planned = (!started.has("build") && !started.has("review")) || (outputs.some((one) => one.kind === "plan-review") && !outputs.some((one) => one.kind === "review"));
+        const look = type === "ux-reviewer" ? uxPass(outputs) : type === "doc-curator" ? "docs" : planned ? "plan" : "diff";
+        if (look !== "plan" && look !== "paths" && look !== "design" && committed) {
+          rounds++;
           committed = false;
         }
-      }
-      if (call.name === "Bash" && COMMIT.test(masked(String(call.input?.command ?? "")))) {
-        did.commits++;
+        const round = ["plan", "paths", "design"].includes(look) ? {} : { round: rounds };
+        happened.push({ what: "review", at, reviewer: type, look, ...round, ...agent, ms: ended(call) });
+      } else if (type) happened.push({ what: "agent", at, type, ...agent, ms: ended(call) });
+      if (call.name === "Skill") happened.push({ what: "skill", at, name: call.input?.skill ?? null });
+      if (!command) continue;
+      const hidden = masked(command);
+      // a sha seen before is a commit made earlier (by this agent, or one a
+      // log printed after a hook stopped this one): it made none
+      for (const made of COMMIT.test(hidden) ? commitsOf(call, hidden) : []) {
+        const seen = made.sha?.slice(0, 7);
+        if (seen && shas.has(seen)) continue;
+        if (seen) shas.add(seen);
         committed = true;
+        commit = { what: "commit", at, ...made, answers: answersOf(made.subject), ...(ciFailed && { ciRed: true }) };
+        happened.push(commit);
+      }
+      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "lesson", at, kind, id });
+      for (const [match, action] of hidden.matchAll(PR_STEPS)) {
+        const number = action === "create" ? /\/pull\/(\d+)/.exec(call.text ?? "")?.[1] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
+        happened.push({ what: "pr", at, action, number: number ? Number(number) : null });
       }
     }
     // what the context holds, by the kind of step that put it there; the
@@ -509,7 +706,19 @@ export const profileOf = (rows, cost) => {
       own.calls++;
       own.toolMs += call.ms ?? 0;
     }
+    // the step goes whole to the work it's part of: a new stage closes the last stretch
+    if (stretch && stretch.stage !== stage) work();
+    stretch ??= { stage, from: step.at, to: step.at, cost: 0, ms: 0, steps: 0, kinds: {} };
+    stretch.cost += step.reread + step.output;
+    stretch.ms += step.modelMs + toolMs;
+    stretch.steps++;
+    stretch.to = step.at;
+    stretch.kinds[step.kind] = (stretch.kinds[step.kind] ?? 0) + 1;
+    if (commit) hold(commit);
   });
+  if (stretch) work();
+  const starts = Object.fromEntries(started);
+  for (const item of [...happened, ...moments]) item.stage ??= stageOf(starts, item.at);
   const { steps: count, modelMs, toolMs, cost: spent } = total;
   return {
     ...span,
@@ -520,10 +729,36 @@ export const profileOf = (rows, cost) => {
     singleReads,
     kinds: whole(kinds),
     stages: whole(stages),
-    starts: Object.fromEntries(started),
-    happened,
+    starts,
+    happened: [...happened, ...moments].sort((a, b) => a.at - b.at),
     docs: whole(docs),
   };
 };
 
 export const profileOfFile = (transcript, cost) => profileOf(jsonLines(readFileSync(transcript, "utf8")).rows, cost);
+
+// A review agent's findings, read from the review file its brief names
+// (lib's reviewFiles) that it wrote: the newest of them, changed since it
+// started. Its pass (`label`: plan, round 1, recheck <n>, pass <n>; lib's
+// passOf), the ids under its `## Findings` and what it left `toRecheck`.
+// usage.mjs reads it at the agent's stop, as the next pass replaces the
+// file; null when it names or wrote none.
+export const findingsOf = (transcript) => {
+  const rows = jsonLines(readFileSync(transcript, "utf8")).rows;
+  const brief = rows.find((row) => row.type === "user");
+  const began = Date.parse(brief?.timestamp);
+  const path = reviewFiles(textOf(brief?.message?.content))
+    .map((one) => one.path)
+    .filter((one) => existsSync(one) && statSync(one).mtimeMs >= began)
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (!path) return null;
+  const { plan, round, recheck, pass, toRecheck, sha } = passOf(path);
+  const section = readFileSync(path, "utf8").split(/^## Findings\b.*$/m)[1]?.split(/^## /m)[0] ?? "";
+  return {
+    file: basename(path),
+    label: plan ? "plan" : round !== null ? `round ${round}` : recheck !== null ? `recheck ${recheck}` : pass !== null ? `pass ${pass}` : null,
+    sha,
+    ids: [...new Set([...section.matchAll(/^(?:[-*]\s+|\*\*)?([FCU]\d+)\b/gm)].map(([, id]) => id))],
+    toRecheck,
+  };
+};

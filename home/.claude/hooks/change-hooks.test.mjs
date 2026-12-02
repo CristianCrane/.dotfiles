@@ -2812,19 +2812,27 @@ describe("usage", () => {
     assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 0 unchanged, 0 with no steps row or no transcript on disk, 1 still running.\n");
   });
 
-  const happenedHead = "What happened (its own calls by stage; an agent or commit counted once it ran, a turn-down apart):";
+  const happenedHead = (id) => `What happened (its own activities and the agents it ran, the costliest first; \`--record ${id}\` gives each one):`;
 
   // the user, 2026-12-02, of a043b1935273a4453's summary: "lets change the
-  // 'cost' line into a summary line in the exact format you provided"
-  test("--agent: what happened, stage by stage, in the user's words, before the Tokens line", () => {
+  // 'cost' line into a summary line in the exact format you provided"; then
+  // "before pr and after pr is useful metadata but it is not 'what
+  // happened', it is *when* it happened": a bullet per activity, the
+  // costliest first, and `--record` the items a process review reads
+  test("--agent: what happened, a bullet per activity, the costliest first, before the Tokens line; --record, each item", () => {
     const { run, agent, ledger, home } = scratch();
     const refused = (id, minute, content) => ({ type: "user", timestamp: minutes(minute), message: { content: [{ type: "tool_result", tool_use_id: `${id}-0`, is_error: true, content }] } });
     const layout = "PreToolUse:Bash hook error: The PR body (/r/b.md) isn't in the shape the `change` skill's PR body step gives: no Change.";
     const sent = (type, output) => ["Agent", { subagent_type: type, prompt: output && `output /r/.git/claude/${output}` }];
-    // one below it, refused twice for a command that writes
+    // one below it, refused twice for a command that writes, whose
+    // review file names its round and two findings
+    const review = join(home, "r/.git/claude/review-x.md");
+    mkdirSync(dirname(review), { recursive: true });
+    writeFileSync(review, "# Change review: x @ 1234567, round 1\n\n## Findings\n\n- F1 one\n- F2 two\n\n## Gaps\n\n- F9 not one\n");
     agent(
       "r1",
       [
+        { type: "user", timestamp: minutes(-39.5), message: { content: `round 1, output ${review}` } },
         stepped("r1a", -39, 1000, ["Bash", { command: "pnpm format" }]),
         refused("r1a", -39, "PreToolUse:Bash hook error: The change-reviewer runs only commands that read."),
         stepped("r1b", -38, 1000, ["Bash", { command: "pnpm lint --fix" }]),
@@ -2846,6 +2854,7 @@ describe("usage", () => {
         commit("m6", -44),
         stepped("m7", -40, 1000, sent("doc-curator")),
         stepped("m8", -39, 1000, sent("change-reviewer", "review-x.md")),
+        { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
         stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m10", -30),
         stepped("m11", -25, 1000, sent("change-reviewer", "review-x.md")),
@@ -2856,7 +2865,9 @@ describe("usage", () => {
         refused("m15", -12, layout),
         stepped("m16", -10, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
         refused("m16", -10, layout),
-        stepped("m17", -5, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
+        // the coordinator's word ends a 6-minute wait, which the retries don't count as lost
+        { type: "user", timestamp: minutes(-4), message: { content: "The coordinator sent a message while you were working: go on" } },
+        stepped("m17", -3, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
         stepped("m18", -1, 1000),
       ],
       { description: "Fix issue 1", spawnDepth: 1 },
@@ -2865,19 +2876,36 @@ describe("usage", () => {
     const ran = run(["--agent", "a1"]);
     assert.equal(ran.status, 0, ran.stderr);
     const [head, ...rest] = ran.stdout.split("\n");
-    assert.equal(head, happenedHead);
-    assert.deepEqual(rest.slice(0, 9), [
-      "- **Survey:** 1 fork of itself.",
-      "- **Turned down in survey:** a write outside its scratch folder once.",
-      "- **Plan review:** 1 code review.",
-      "- **Design review:** 1 read of the design.",
-      "- **Build:** 1 commit.",
-      "- **Round 1 and 2 rounds of rechecks:** 3 code reviews, 2 critical reviews, 1 doc writer run, 2 fix commits between them.",
-      "- **Turned down in review:** the PR body's layout twice over 2m.",
-      "- **Its agents were turned down:** a command that writes twice over 1m.",
-      rest[8],
+    assert.equal(head, happenedHead("a1"));
+    assert.deepEqual(rest.slice(0, 10), [
+      "- **3 commits:** 45% of the cost and 12m in the work they hold.",
+      "- **Work no commit holds:** 45% of the cost, 13m, most of it in review (15%) and survey (10%).",
+      "- **8 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 1 doc writer run (docs), 2 critical reviews (round 1; recheck 1).",
+      "- **Other agents:** 1 fork of itself.",
+      // to each retry, less the wait on the coordinator between
+      "- **Turned down 3 times:** the PR body's layout twice (retried after 3m, 1m); a write outside its scratch folder once, never retried.",
+      "- **Waited once:** 6m on a message.",
+      "- **1 message mid-task:** from the coordinator.",
+      "- **The PR:** opened.",
+      "- **Its agents were turned down twice:** a command that writes twice, never retried.",
+      rest[9],
     ]);
-    assert.match(rest[8], /^Tokens: /);
+    assert.match(rest[9], /^Tokens: /);
+    // the record: each agent's items, a review joined to its agent's cost and findings
+    const record = JSON.parse(run(["--record", "a1"]).stdout);
+    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "below"]);
+    assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
+    const round1 = record.happened.find((item) => item.agent === "r1");
+    assert.deepEqual(
+      { ...round1, at: undefined, stage: undefined, ms: undefined },
+      { what: "review", at: undefined, reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: undefined, stage: undefined, childCost: record.below[0].cost, findings: { file: "review-x.md", label: "round 1", sha: "1234567", ids: ["F1", "F2"], toRecheck: null } },
+    );
+    assert.equal(round1.stage, "review");
+    assert.match(round1.at, /^\d{4}-\d\d-\d\dT/);
+    // each step's cost sits in one commit or work item
+    assert.equal(record.happened.reduce((sum, item) => sum + (item.cost ?? 0), 0), record.cost);
+    const missing = run(["--record", "nobody"]);
+    assert.equal(missing.status, 1);
     // a row recorded before what happened was kept: the Tokens line leads, as before
     const { happened, ...before } = ledger().findLast((row) => row.kind === "steps" && row.agent === "a1");
     assert.ok(happened);
@@ -2902,11 +2930,11 @@ describe("usage", () => {
     assert.equal(
       notified.additionalContext,
       "Agent a1 finished (Fix issue 1). Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n" +
-        `${happenedHead}\n- **Plan review:** 1 code review.\n- **Round 1:** 1 code review.`,
+        `${happenedHead("a1")}\n- **Its work:** 45% of the cost, 1m, most of it in review (18%) and survey (9%).\n- **2 review passes:** 2 code reviews (plan; round 1).`,
     );
     const returned = said({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_response: { status: "completed", agentId: "r2", content: [] } });
     assert.equal(returned.hookEventName, "PostToolUse");
-    assert.equal(returned.additionalContext, `Agent r2 finished (Round 1 review). Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n${happenedHead}\n- Nothing it ran: no agent, commit or turn-down.`);
+    assert.equal(returned.additionalContext, `Agent r2 finished (Round 1 review). Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n${happenedHead("r2")}\n- **Its work:** 100% of the cost, 0s, all of it in survey.`);
     for (const input of [
       // in an agent: its reviewers' reports would sit in its context
       { hook_event_name: "PostToolUse", agent_id: "a1", tool_name: "Agent", tool_response: { status: "completed", agentId: "r2" } },
@@ -3198,7 +3226,7 @@ describe("usage", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
@@ -3544,68 +3572,142 @@ describe("steps", () => {
 
   // the user, 2026-12-02: "whats also very important to keep track of is the
   // summary you gave 'what actually happened'"; a043b1935273a4453's 8
-  // critical reviews, counted by hand, held 2 that agent-gate refused
-  test("profileOf: what happened by stage, the agents and commits that ran, rounds, and each turn-down by what it was about", () => {
+  // critical reviews, counted by hand, held 2 that agent-gate refused. Then:
+  // "the later review passes, ci fixes, and lessons are all 'what happened'
+  // datapoints, so they should be explicitly called out": a list of
+  // activities, the stage each fell in a field of its own
+  test("profileOf: what happened, each activity an item in time order with the stage it fell in", () => {
     const failed = (id, minute, content) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true, content }] } });
+    const said = (id, minute, content, toolUseResult) => ({ type: "user", timestamp: at(minute), ...(toolUseResult && { toolUseResult }), message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+    const queued = (minute, prompt) => ({ type: "attachment", timestamp: at(minute), attachment: { type: "queued_command", prompt } });
     const hook = (text) => `PreToolUse:Bash hook error: ${text}`;
-    const layout = hook("The PR body (/r/.git/claude/pr-body-x.md) isn't in the shape the `change` skill's PR body step gives: no Change.");
+    const layout = hook("The PR body (/r/.git/claude/pr-body-x.md) isn't in the shape the \`change\` skill's PR body step gives: no Change.");
     const agent = (type, prompt) => ["Agent", { subagent_type: type, prompt }];
-    const { happened } = steps.profileOf(
+    const bash = (command) => ["Bash", { command }];
+    const { happened, cost: spent, stages } = steps.profileOf(
       [
         ...step("m1", 1, 100, [agent("Explore", "find x")]),
+        said("m1-0", 1, "found", { agentId: "e1" }),
+        ...step("m1b", 1, 100, [["Skill", { skill: "change" }]]),
         ...step("m2", 2, 100, [["Write", { file_path: "/tmp/claude-1000/x/agents/b/n.md" }]]),
         failed("m2-0", 2, "PreToolUse:Write hook error: /tmp/claude-1000/x/agents/b/n.md is in the scratchpad, outside this agent's own scratch folder, /tmp/claude-1000/x/agents/a."),
-        // a reviewer agent-gate refused (bare), then the one that ran: one each
+        // a reviewer agent-gate refused (bare), then the one that ran: one each, the first retried
         ...step("m3", 3, 100, [agent("critical-reviewer", "plan")]),
         failed("m3-0", 3, "The critical-reviewer's prompt names no output path."),
         ...step("m4", 4, 100, [agent("change-reviewer", "output /r/.git/claude/plan-review-x.md"), agent("critical-reviewer", "output /r/.git/claude/critical-review-x.md")]),
         ...step("m5", 5, 100, [agent("ux-reviewer", "output /r/.git/claude/ux-review-paths-x.md")]),
         ...step("m6", 6, 100, [agent("ux-reviewer", "output /r/.git/claude/ux-review-design-x.md")]),
         ...step("m7", 7, 100, [["Edit", { file_path: "/r/x.ts" }]]),
-        // a commit, a message that mentions one, a slip and auto mode's no
-        ...step("m8", 8, 100, [["Bash", { command: 'cd /r && git add -A && git commit -m "Change: x"' }]]),
-        ...step("m9", 9, 100, [["Bash", { command: "echo 'then git commit'" }]]),
+        // a commit git names, a message that mentions one, a slip and auto mode's no
+        ...step("m8", 8, 100, [bash('cd /r && git add -A && git commit -m "Change: x"')]),
+        said("m8-0", 8, "[x 1111111] Change: x\n 1 file changed"),
+        ...step("m9", 9, 100, [bash("echo 'then git commit'")]),
         ...step("m10", 10, 100, [["Edit", { file_path: "/r/y.ts" }]]),
         failed("m10-0", 10, "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>"),
-        ...step("m11", 11, 100, [["Bash", { command: "git push --force" }]]),
+        ...step("m11", 11, 100, [bash("git push --force")]),
         failed("m11-0", 11, HARNESS[0]),
-        // round 1, its fixes, round 2 (two reviewers, no commit between: one round)
+        // the quick tests, one run failing
+        ...step("m11b", 11, 100, [bash("cd /r && pnpm test:change x.spec.ts")]),
+        failed("m11b-0", 11, "Exit code 1\n1 failed"),
+        // round 1, two fixes in one call (-q: the log names the last), round 2
         ...step("m12", 12, 100, [agent("doc-curator", "Mode: per-PR")]),
         ...step("m13", 13, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md"), agent("ux-reviewer", "output /r/.git/claude/ux-review-x.md")]),
-        ...step("m14", 14, 100, [["Bash", { command: "git -C /r commit -m 'Fix: x (F1)'" }]]),
+        ...step("m14", 14, 100, [bash("git -C /r commit -q -m 'Fix: x (F1)' && git -C /r commit -q -F - <<'EOF'\nFix: y (F2 U1)\n\nbody\nEOF\ngit -C /r log --oneline -1")]),
+        said("m14-0", 14, "2222222 Fix: y (F2 U1)"),
+        // one a hook stopped, whose rev-parse prints a commit another agent
+        // made, and one whose log prints this one's last (a pipe hid the
+        // hook's words): no commit either
+        ...step("m14b", 14, 100, [bash("git -C /r commit -q -m 'Fix: z'; git -C /r rev-parse HEAD")]),
+        said("m14b-0", 14, "[warn] Code style issues found in the above file.\n4444444abcdef"),
+        ...step("m14c", 14, 100, [bash("git -C /r commit -q -m 'Fix: z' 2>&1 | tail -1; git -C /r log --oneline -1")]),
+        said("m14c-0", 14, "2222222abcdef Fix: y (F2 U1)"),
         ...step("m15", 15, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md")]),
         ...step("m16", 16, 100, [agent("critical-reviewer", "output /r/.git/claude/critical-review-x.md")]),
         // the body's layout twice, and a gate's words no phrase knows: its first sentence, paths cut
-        ...step("m17", 17, 100, [["Bash", { command: "gh pr create --draft --body-file b" }]]),
+        ...step("m17", 17, 100, [bash("gh pr create --draft --body-file b")]),
         failed("m17-0", 17, layout),
-        ...step("m18", 20, 100, [["Bash", { command: "gh pr create --draft --body-file b" }]]),
+        ...step("m18", 20, 100, [bash("gh pr create --draft --body-file b")]),
         failed("m18-0", 20, layout),
-        ...step("m19", 21, 100, [["Bash", { command: "rm /r/x" }]]),
+        ...step("m19", 21, 100, [bash("rm /r/x")]),
         failed("m19-0", 21, hook("A new gate keeps /r/x.md. Ask first.")),
         // and a long first sentence cut at a word, never inside one
-        ...step("m19b", 21, 100, [["Bash", { command: "rm /r/y" }]]),
+        ...step("m19b", 21, 100, [bash("rm /r/y")]),
         failed("m19b-0", 21, hook("Another gate holds this one back while its review (it read 6701f421, no commit on the branch since) waits. Ask.")),
         // or, with no word to cut at, at 80 characters (round 1 F18)
-        ...step("m19c", 21, 100, [["Bash", { command: "rm /r/z" }]]),
+        ...step("m19c", 21, 100, [bash("rm /r/z")]),
         failed("m19c-0", 21, hook(`Held:${"0123456789".repeat(10)}. Ask.`)),
-        ...step("m20", 22, 100, [["Bash", { command: "gh pr create --draft --body-file b" }]]),
+        ...step("m20", 22, 100, [bash("gh pr create --draft --body-file b")]),
+        said("m20-0", 22, "https://github.com/o/r/pull/7"),
+        // CI fails, a commit while it's red, then a background watch passes 6 minutes on
+        ...step("m21", 23, 100, [bash("gh pr checks 7 --watch")]),
+        failed("m21-0", 23, "Exit code 1\nchecks\tfail\t2m\thttps://x"),
+        ...step("m22", 24, 100, [bash("git commit -m 'Fix: the docs check (CI)'")]),
+        said("m22-0", 24, "[x 3333333] Fix: the docs check (CI)"),
+        ...step("m23", 25, 100, [bash("timeout 230 gh pr checks 7 --watch")]),
+        said("m23-0", 25, "Command running in background with ID: b1.", { backgroundTaskId: "b1" }),
+        queued(31, "<task-notification>\n<tool-use-id>m23-0</tool-use-id>\n<status>completed</status>\n<summary>watch (exit code 0)</summary>\n</task-notification>"),
+        // a message from its caller, twice (queued, then put in): one
+        queued(32, "The coordinator sent a message while you were working:\nopen it as ready"),
+        { type: "user", timestamp: at(32), message: { content: "The coordinator sent a message while you were working:\nopen it as ready" } },
+        // a skill's text is no message
+        { type: "user", timestamp: at(32), message: { content: [{ type: "text", text: "Base directory for this skill: /x" }] } },
+        ...step("m24", 33, 100, [bash("node ~/.claude/hooks/capture.mjs --kind cost <<'EOF'\nx\nEOF")]),
+        said("m24-0", 33, "captured cost signal abc123"),
+        ...step("m25", 34, 100, [bash("gh pr ready 7")]),
       ],
       cost,
     );
-    const once = (minute, n = 1, last = minute) => ({ n, from: Date.parse(at(minute)), to: Date.parse(at(last)) });
-    assert.deepEqual(happened, {
-      survey: { agents: { Explore: 1 }, commits: 0, rounds: 0, turnedDown: { "a write outside its scratch folder": once(2), "a review briefed with no output path": once(3) } },
-      "plan review": { agents: { "change-reviewer": 1, "critical-reviewer": 1 }, commits: 0, rounds: 1, turnedDown: {} },
-      "design review": { agents: { "ux-reviewer paths": 1, "ux-reviewer design": 1 }, commits: 0, rounds: 1, turnedDown: {} },
-      build: { agents: {}, commits: 1, rounds: 0, turnedDown: { "a call auto mode blocked": once(11) } },
-      review: {
-        agents: { "doc-curator": 1, "change-reviewer": 2, "ux-reviewer": 1, "critical-reviewer": 1 },
-        commits: 1,
-        rounds: 2,
-        turnedDown: { "the PR body's layout": once(17, 2, 20), "A new gate keeps ….": once(21), "Another gate holds this one back while its review (it read 6701f421, no commit …": once(21), [`Held:${"0123456789".repeat(8).slice(0, 75)} …`]: once(21) },
-      },
-      PR: { agents: {}, commits: 0, rounds: 0, turnedDown: {} },
-    });
+    const minute = (ms) => (ms - Date.parse(at(0))) / 60000;
+    const fields = ({ what, at: when, stage, from, to, cost: _, ms: __, steps: ___, kinds, ...rest }) => [minute(when), what, stage, rest];
+    assert.deepEqual(happened.map(fields), [
+      [1, "agent", "survey", { type: "Explore", agent: "e1" }],
+      [1, "skill", "survey", { name: "change" }],
+      [1, "work", "survey", {}],
+      [2, "turned down", "survey", { about: "a write outside its scratch folder", tool: "Write" }],
+      [3, "turned down", "survey", { about: "a review briefed with no output path", tool: "Agent", retried: Date.parse(at(4)) }],
+      [4, "review", "plan review", { reviewer: "change-reviewer", look: "plan" }],
+      [4, "review", "plan review", { reviewer: "critical-reviewer", look: "plan" }],
+      [4, "work", "plan review", {}],
+      [5, "review", "design review", { reviewer: "ux-reviewer", look: "paths" }],
+      [5, "work", "design review", {}],
+      [6, "review", "design review", { reviewer: "ux-reviewer", look: "design" }],
+      [8, "commit", "build", { sha: "1111111", subject: "Change: x", answers: [] }],
+      [9, "work", "build", {}],
+      [10, "slip", "build", { tool: "Edit", about: "File has not been read yet." }],
+      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash" }],
+      [11, "tests", "build", { passed: false }],
+      [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],
+      [13, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 1 }],
+      [13, "review", "review", { reviewer: "ux-reviewer", look: "shots", round: 1 }],
+      [14, "commit", "review", { subject: "Fix: x (F1)", answers: ["F1"] }],
+      [14, "commit", "review", { sha: "2222222", subject: "Fix: y (F2 U1)", answers: ["F2", "U1"] }],
+      [14, "work", "review", {}],
+      [15, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 2 }],
+      [16, "review", "review", { reviewer: "critical-reviewer", look: "diff", round: 2 }],
+      [17, "turned down", "review", { about: "the PR body's layout", tool: "Bash", retried: Date.parse(at(22)) }],
+      [20, "turned down", "review", { about: "the PR body's layout", tool: "Bash", retried: Date.parse(at(22)) }],
+      [21, "turned down", "review", { about: "A new gate keeps ….", tool: "Bash" }],
+      [21, "turned down", "review", { about: "Another gate holds this one back while its review (it read 6701f421, no commit …", tool: "Bash" }],
+      [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
+      [22, "pr", "PR", { action: "create", number: 7 }],
+      [23, "ci", "PR", { result: "failed" }],
+      [24, "commit", "PR", { sha: "3333333", subject: "Fix: the docs check (CI)", answers: ["CI"], ciRed: true }],
+      [25, "ci", "PR", { result: "passed" }],
+      [25, "work", "PR", {}],
+      [25, "wait", "PR", { on: "CI" }],
+      [32, "message", "PR", { sender: "coordinator" }],
+      [33, "lesson", "PR", { kind: "cost", id: "abc123" }],
+      [34, "pr", "PR", { action: "ready", number: 7 }],
+    ]);
+    // each step's cost sits in exactly one commit or work item, and the stages agree
+    const held = happened.filter((item) => item.cost !== undefined);
+    assert.deepEqual([...new Set(held.map((item) => item.what))].sort(), ["commit", "work"]);
+    assert.equal(held.reduce((sum, item) => sum + item.cost, 0), spent);
+    for (const [stage, { cost: of }] of Object.entries(stages)) assert.equal(held.filter((item) => item.stage === stage).reduce((sum, item) => sum + item.cost, 0), of, stage);
+    // the background watch's time runs to its notification, the wait's from its call
+    const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
+    assert.equal(watch.ms, 6 * 60000);
+    assert.equal(happened.find((item) => item.what === "wait").ms, 6 * 60000);
   });
 
   // plan review F11: the phrases copy the gates' words, so a gate reworded

@@ -741,8 +741,10 @@ export const stillHead = (cwd, sha) => {
 // alone, as a fix names its ids there ("Fix: … (U4)") and new work can
 // cite findings in passing in its body: empire-cleaning #593's 120976a1,
 // 17 files of new work after round 1, cited F7, F9 and F10 there and got
-// no review. A bare CI is a subject's topic ("Change: CI's Docs check …")
-export const unreadSince = (cwd, sha, fixes = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/) => {
+// no review. A bare CI is a subject's topic ("Change: CI's Docs check …").
+// FIXES is what a subject names it fixes (steps.mjs reads a commit's answers by it)
+export const FIXES = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/;
+export const unreadSince = (cwd, sha, fixes = FIXES) => {
   const { on, own } = ownSince(cwd, sha);
   return own
     .map((one) => one.sha)
