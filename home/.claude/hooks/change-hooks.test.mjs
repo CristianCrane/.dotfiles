@@ -2812,6 +2812,8 @@ describe("usage", () => {
     assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 0 unchanged, 0 with no steps row or no transcript on disk, 1 still running.\n");
   });
 
+  // when a record's first look at the diff began
+  const round1At = (record) => record.happened.find((item) => item.what === "review" && item.look === "diff").at;
   const happenedHead = (id) => `What happened (its own activities and the agents it ran, the costliest first; \`--record ${id}\` gives each one):`;
 
   // the user, 2026-12-02, of a043b1935273a4453's summary: "lets change the
@@ -2893,7 +2895,13 @@ describe("usage", () => {
     assert.match(rest[9], /^Tokens: /);
     // the record: each agent's items, a review joined to its agent's cost and findings
     const record = JSON.parse(run(["--record", "a1"]).stdout);
-    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "below"]);
+    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "churn", "below"]);
+    // churn: from round 1 (m8, 39 minutes ago) on, its own work and commits and
+    // the agents it started then; no commit names a finding; its 3 turn-downs
+    // and its reviewer's 2
+    const total = record.cost + record.below.reduce((sum, one) => sum + one.cost, 0);
+    const later = record.happened.filter((item) => item.at >= round1At(record)).reduce((sum, item) => sum + (item.cost ?? 0), 0) + record.below[0].cost;
+    assert.deepEqual(record.churn, { cost: total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
     assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
     const round1 = record.happened.find((item) => item.agent === "r1");
     assert.deepEqual(
@@ -3197,6 +3205,9 @@ describe("usage", () => {
     assert.deepEqual(cells["context compacted, median"], ["270k", "-"]);
     assert.deepEqual(cells["merged PRs"], ["3", "3"]);
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
+    // no agent here opened a PR, so the churn rows have nothing to measure (the record's test checks churnOf)
+    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
+    assert.deepEqual(cells["cost after the first review, median"], ["-", "-"]);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
     assert.match(ran.stdout, /^ {2}main s1 repo {2,}250k {2,}45\.5%$/m);
     assert.match(ran.stdout, /^ {2}change-reviewer {2,}175k {2,}31\.8% {2,}1$/m);
@@ -3207,7 +3218,7 @@ describe("usage", () => {
     const from = new Date(`${day(-6)}T00:00`);
     const at = (date) => date.toISOString().replace(/\.\d+Z$/, "Z");
     const asked = lines(readFileSync(join(home, "bin", "gh-args"), "utf8"));
-    assert.equal(asked[0], `search prs --author=@me --merged-at ${at(from)}..${at(new Date(from.getTime() + 7 * 24 * 3600 * 1000 - 1000))} --limit 1000 --json repository`);
+    assert.equal(asked[0], `search prs --author=@me --merged-at ${at(from)}..${at(new Date(from.getTime() + 7 * 24 * 3600 * 1000 - 1000))} --limit 1000 --json repository,number,title,closedAt`);
     // gh failing says why, and the rest still prints
     const failing = gh("echo 'not logged in' >&2; exit 1")(["--week", "--since", day(-6)]);
     assert.equal(failing.status, 0, failing.stderr);
@@ -3734,7 +3745,7 @@ describe("steps", () => {
       [21, "turned down", "review", { about: "A new gate keeps ….", tool: "Bash" }],
       [21, "turned down", "review", { about: "Another gate holds this one back while its review (it read 6701f421, no commit …", tool: "Bash" }],
       [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
-      [22, "pr", "PR", { action: "create", number: 7 }],
+      [22, "pr", "PR", { action: "create", number: 7, repo: "o/r" }],
       [22, "ci", "PR", { result: "unavailable" }],
       [22, "ci", "PR", { result: "unavailable" }],
       [22, "ci", "PR", { result: "unavailable" }],
@@ -3745,7 +3756,7 @@ describe("steps", () => {
       [25, "wait", "PR", { on: "CI" }],
       [32, "message", "PR", { sender: "coordinator" }],
       [32.5, "message", "PR", { sender: "user" }],
-      [33, "lesson", "PR", { kind: "cost", id: "abc123" }],
+      [33, "signal", "PR", { kind: "cost", id: "abc123" }],
       [34, "pr", "PR", { action: "ready", number: 7 }],
     ]);
     // each step's cost sits in exactly one commit or work item, and the stages agree

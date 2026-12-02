@@ -67,8 +67,10 @@
 //     or an agent's hand-back: `agent`; a message, by its `sender`)
 //   - message: a message mid-task: `sender` ("coordinator", "user"; none:
 //     its caller), no text
-//   - compaction: `ms`, `preTokens`; lesson: capture.mjs's `kind` and
-//     `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`, `number`
+//   - compaction: `ms`, `preTokens`; signal: a capture.mjs run's `kind`
+//     and `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`,
+//     `number`, and for a create the `repo` (owner/name) its URL names: an
+//     agent's cwd is its session's, not the PR's repo
 // - A single read is a step whose one call reads (`reads`): the change
 //   skill asks for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
@@ -685,10 +687,11 @@ export const profileOf = (rows, cost) => {
         commit = { what: "commit", at, ...made, answers: answersOf(made.subject), ...(ciFailed && { ciRed: true }) };
         happened.push(commit);
       }
-      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "lesson", at, kind, id });
+      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "signal", at, kind, id });
       for (const [match, action] of hidden.matchAll(PR_STEPS)) {
-        const number = action === "create" ? /\/pull\/(\d+)/.exec(call.text ?? "")?.[1] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
-        happened.push({ what: "pr", at, action, number: number ? Number(number) : null });
+        const made = action === "create" ? /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(call.text ?? "") : null;
+        const number = action === "create" ? made?.[2] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
+        happened.push({ what: "pr", at, action, number: number ? Number(number) : null, ...(made && { repo: made[1] }) });
       }
     }
     // what the context holds, by the kind of step that put it there; the

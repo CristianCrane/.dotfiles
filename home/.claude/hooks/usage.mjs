@@ -534,7 +534,45 @@ const recordOf = (id, { agents, steps }) => {
     return { agent, type, description, parent, ...iso({ from: row.from, to: row.to }), cost: row.cost, ...(row.findings && { findings: row.findings }), happened };
   };
   const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
-  return { ...one(id), below: below.map(one) };
+  return { ...one(id), churn: churnOf(id, { agents, steps }), below: below.map(one) };
+};
+
+// How much of a workstream went on churn (the process review's measure,
+// the dotfiles' docs/process.md, Measures), from `id`'s steps row and the
+// agents below it, or null for a row recorded before `happened` was a list:
+// - `after`: the share of its cost spent from its first look at the diff
+//   (a review of the built work) on: the agent's own work and commits from
+//   then, and each agent below that started then. Null with no such look
+// - `lateCatches`: the finding ids its commits answer (lib's FIXES; a
+//   plan's findings are fixed on the survey, not by a commit), and its
+//   commits that answer CI or follow a failed check
+// - `turnedDown`: its own turn-downs and its agents'
+// - `atStakes`: whether a critical-reviewer looked, for the weekly split
+const churnOf = (id, { agents, steps }) => {
+  const root = steps.get(id);
+  if (!Array.isArray(root?.happened)) return null;
+  const under = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
+  const below = under.map((agent) => steps.get(agent));
+  const all = root.cost + sumOf(below, "cost");
+  const items = root.happened;
+  const first = items.find((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look));
+  const at = first && new Date(first.at).getTime();
+  // when the agent started each agent below it, by the one of its own it went through
+  const started = new Map(items.filter((item) => item.agent).map((item) => [item.agent, new Date(item.at).getTime()]));
+  const startedAt = (agent) => {
+    const up = lineage(agents, agent);
+    return started.get(up[up.indexOf(id) - 1]) ?? new Date(steps.get(agent).from).getTime();
+  };
+  const commits = items.filter((item) => item.what === "commit");
+  const answered = new Set(commits.flatMap((item) => item.answers.filter((answer) => answer !== "CI")));
+  const turns = [root, ...below].flatMap((row) => (Array.isArray(row.happened) ? row.happened : [])).filter((item) => item.what === "turned down");
+  return {
+    cost: all,
+    after: first ? (sumOf(items.filter((item) => new Date(item.at).getTime() >= at), "cost") + sumOf(under.filter((agent) => startedAt(agent) >= at).map((agent) => steps.get(agent)), "cost")) / (all || 1) : null,
+    lateCatches: answered.size + commits.filter((item) => item.ciRed || item.answers.includes("CI")).length,
+    turnedDown: turns.length,
+    atStakes: items.some((item) => item.what === "review" && item.reviewer === "critical-reviewer"),
+  };
 };
 
 // What a workstream did, for the user: one bold-led bullet per kind of
@@ -618,8 +656,9 @@ const summary = (id, { agents, steps }) => {
   add(null, plural(compactions.length, "compaction"), compactions.length && duration(sumOf(compactions, "ms")));
   const messages = of("message");
   add(null, plural(messages.length, "message", "messages") + " mid-task", messages.length && listed(`from ${[...new Set(messages.map((item) => (item.sender ? `the ${item.sender}` : "its caller")))].join(" and ")}`, afterPR(messages)));
-  const lessons = of("lesson");
-  add(null, `${plural(lessons.length, "lesson")} logged`, lessons.length && [...Map.groupBy(lessons, (item) => item.kind)].map(([kind, list]) => `${list.length} ${kind}`).join(", "));
+  // a row recorded before 2026-12-02 calls a signal a lesson
+  const signals = items.filter((item) => item.what === "signal" || item.what === "lesson");
+  add(null, `${plural(signals.length, "signal")} captured`, signals.length && [...Map.groupBy(signals, (item) => item.kind)].map(([kind, list]) => `${list.length} ${kind}`).join(", "));
   const prs = of("pr");
   add(null, "The PR", prs.length && [...Map.groupBy(prs, (item) => `${item.action} ${item.number ?? ""}`)].map(([, list]) => `${{ create: "opened", edit: "edited", ready: "marked ready" }[list[0].action]}${list[0].number ? ` #${list[0].number}` : ""}${list.length > 1 ? ` ${times(list.length)}` : ""}`).join(", "));
   const skills = of("skill");
@@ -772,13 +811,38 @@ const stamp = (date) => new Date(date).toLocaleString("sv").slice(0, 16);
 
 const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFixed(1)}%` : "-");
 
-// the PRs the gh account's user merged in [from, to), in every repo, per
-// repo; or why gh can't say
+// The week's churn rows (churnOf), over the workstreams that opened a PR
+// and last stopped in `period`: the median share of cost from the first
+// look at the diff on (all, and those at stakes), and the late catches and
+// turn-downs per workstream. Their baseline is refunds 2a's, 57% after
+// (a043b1935273a4453, 2026-12-02)
+const churnCells = (period, book) => {
+  const inside = within(period);
+  const churns = [...book.steps.values()]
+    .filter((row) => inside(row) && Array.isArray(row.happened) && row.happened.some((item) => item.what === "pr" && item.action === "create"))
+    .map((row) => churnOf(row.agent, book));
+  const median = (list) => {
+    const sorted = list.filter((n) => n !== null).sort((a, b) => a - b);
+    return sorted.length ? `${Math.round(100 * sorted[Math.floor(sorted.length / 2)])}%` : "-";
+  };
+  const per = (key) => (churns.length ? (sumOf(churns, key) / churns.length).toFixed(1) : "-");
+  return [
+    ["workstreams that opened a PR", String(churns.length)],
+    ["  cost after the first review, median", median(churns.map((one) => one.after))],
+    ["  the same at stakes", median(churns.filter((one) => one.atStakes).map((one) => one.after))],
+    ["  late catches per workstream", per("lateCatches")],
+    ["  turn-downs per workstream", per("turnedDown")],
+  ];
+};
+
+// the PRs the gh account's user merged in [from, to), in every repo: each
+// one's repo (owner/name), number, title and when it closed, and a count
+// per repo; or why gh can't say
 const mergedPRs = (from, to) => {
   const at = (date) => date.toISOString().replace(/\.\d+Z$/, "Z");
   try {
     const found = JSON.parse(
-      execFileSync("gh", ["search", "prs", "--author=@me", "--merged-at", `${at(from)}..${at(new Date(to - 1000))}`, "--limit", "1000", "--json", "repository"], {
+      execFileSync("gh", ["search", "prs", "--author=@me", "--merged-at", `${at(from)}..${at(new Date(to - 1000))}`, "--limit", "1000", "--json", "repository,number,title,closedAt"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 60_000,
@@ -786,7 +850,7 @@ const mergedPRs = (from, to) => {
     );
     const repos = new Map();
     for (const { repository } of found) repos.set(repository.nameWithOwner, (repos.get(repository.nameWithOwner) ?? 0) + 1);
-    return { count: found.length, repos };
+    return { count: found.length, repos, list: found.map(({ repository, number, title, closedAt }) => ({ repo: repository.nameWithOwner, number, title, closedAt })) };
   } catch (error) {
     return { why: `gh couldn't say: ${(error.stderr || error.message || "").trim().split("\n")[0]}` };
   }
@@ -856,6 +920,7 @@ const week = (day) => {
       ["  context compacted, median", compacted.length ? short(compacted[Math.floor(compacted.length / 2)]) : "-"],
       ["merged PRs", prs.why ? "-" : String(prs.count)],
       ["weighted per merged PR", prs.count ? short(all / prs.count) : "-"],
+      ...churnCells(period, book),
       ["progress summaries not counted", String(forks.filter(within(period)).length)],
     ];
     return { period, rows, all, prs, cells };
