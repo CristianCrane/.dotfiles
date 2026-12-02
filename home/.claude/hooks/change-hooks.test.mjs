@@ -2780,7 +2780,7 @@ describe("usage", () => {
     return ran;
   };
 
-  test("--agent: after what happened, the Tokens line, then where it went by stage, agent and kind, with the load at its stops", () => {
+  test("--agent: after what happened, the Tokens line, then where it went by agent and kind, with the load at its stops", () => {
     const { run } = tree();
     const ran = run(["--agent", "a1"]);
     assert.equal(ran.status, 0, ran.stderr);
@@ -2788,9 +2788,7 @@ describe("usage", () => {
     assert.match(tokens, /^Tokens: .*\(this agent and the 2 it started\)/);
     assert.equal(where[0], "Where it went (this agent and the 3 below it; weighted tokens, as usage.mjs's header says):");
     assert.match(where[1], new RegExp(`^- Time: 29m start to end: the model 1m, tools 0s, waiting 0s, 0 compactions 0s\\. Machine load [\\d.]+ on average, [\\d.]+ at most, on ${availableParallelism()} cores \\(3 stops sampled\\)\\.$`));
-    // of 55k: survey 5k, plan review 5k + r1's 10k, build 5k, review 10k + r2's 20k
     assert.deepEqual(where.slice(2), [
-      "- By stage: survey 9%, plan review 27%, build 9%, review 55%.",
       "- By agent: itself 45% (5 steps), change-reviewer ×2 55%.",
       "- Its own steps by kind, share of its cost (steps): agents 40% (2), reading 20% (1), edits 20% (1), replies 20% (1).",
       "- Its cost by what it reread or wrote: its start 100%.",
@@ -2856,13 +2854,11 @@ describe("usage", () => {
     );
     const recorded = ledger().find((row) => row.kind === "steps");
     // as the stage rules before 2026-12-02 recorded it: the refused create started PR
-    const old = { ...recorded, starts: { ...recorded.starts, PR: Date.parse(minutes(-5)) }, stages: { ...recorded.stages, review: { cost: 5000 }, PR: { cost: 10000 } }, docs: { "kept.md": { chars: 1 } } };
+    const old = { ...recorded, starts: { ...recorded.starts, PR: Date.parse(minutes(-5)) }, docs: { "kept.md": { chars: 1 } } };
     appendFileSync(join(home, ".claude/usage/ledger.jsonl"), JSON.stringify(old) + "\n" + JSON.stringify({ kind: "steps", at: now, session: "s9", agent: "gone", cost: 1 }) + "\n");
-    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 20%, PR 40%\.$/m);
     const ran = run(["--restep"]);
     assert.equal(ran.stdout, "Re-stepped 1 agent; 0 unchanged, 1 with no steps row or no transcript on disk, 0 still running.\n", ran.stderr);
-    assert.deepEqual(ledger().at(-1), { ...old, starts: recorded.starts, stages: recorded.stages });
-    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 60%\.$/m);
+    assert.deepEqual(ledger().at(-1), { ...old, starts: recorded.starts });
     assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 1 unchanged, 0 with no steps row or no transcript on disk, 0 still running.\n");
     // its transcript went on past its last row: its next stop writes a fresh one
     appendFileSync(join(home, ".claude/projects/p/s1/subagents/agent-a1.jsonl"), JSON.stringify(stepped("m6", 5, 100_000)) + "\n");
@@ -2916,6 +2912,8 @@ describe("usage", () => {
         { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
         stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m10", -30),
+        // a second curator run on the fix's note: one name twice reads "docs ×2"
+        stepped("m10b", -28, 1000, sent("doc-curator")),
         stepped("m11", -25, 1000, sent("change-reviewer", "review-x.md")),
         stepped("m12", -24, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m13", -20),
@@ -2937,9 +2935,9 @@ describe("usage", () => {
     const [head, ...rest] = ran.stdout.split("\n");
     assert.equal(head, happenedHead("a1"));
     assert.deepEqual(rest.slice(0, 10), [
-      "- **3 commits:** 45% of the cost and 12m in the work they hold.",
-      "- **Work no commit holds:** 45% of the cost, 13m, most of it in review (15%) and survey (10%).",
-      "- **8 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 1 doc writer run (docs), 2 critical reviews (round 1; recheck 1).",
+      "- **3 commits:** 48% of the cost and 17m in the work they hold.",
+      "- **Work no commit holds:** 43% of the cost, 13m, most of it in review (14%) and survey (10%).",
+      "- **9 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 2 doc writer runs (docs ×2), 2 critical reviews (round 1; recheck 1).",
       "- **Other agents:** 1 fork of itself.",
       // to each retry, less the wait on the coordinator between
       "- **Turned down 3 times:** the PR body's layout twice (retried after 3m, 1m); a write outside its scratch folder once, never retried.",
@@ -3641,7 +3639,7 @@ describe("steps", () => {
     const profile = steps.profileOf(rows, cost);
     assert.deepEqual(profile.starts, { "plan review": Date.parse(at(4)), build: Date.parse(at(7)), review: Date.parse(at(8)), PR: Date.parse(at(9)) });
     assert.deepEqual(
-      Object.fromEntries(Object.entries(profile.stages).map(([stage, group]) => [stage, group.steps])),
+      Object.fromEntries(Object.entries(Object.groupBy(profile.happened, (item) => item.stage)).map(([stage, items]) => [stage, items.reduce((sum, item) => sum + (item.steps ?? 0), 0)])),
       { survey: 3, "plan review": 3, build: 1, review: 1, PR: 2 },
     );
     // m1 and m2 each read one thing; m10 reads two in one step
@@ -3674,7 +3672,7 @@ describe("steps", () => {
       cost,
     );
     assert.deepEqual(Object.keys(fixes.starts), ["plan review", "review"]);
-    assert.equal(fixes.stages.review.steps, 3);
+    assert.equal(fixes.happened.filter((item) => item.stage === "review").reduce((sum, item) => sum + (item.steps ?? 0), 0), 3);
   });
 
   // a043b1935273a4453 (2026-12-01): its first `gh pr create` was refused by
@@ -3757,7 +3755,7 @@ describe("steps", () => {
     const layout = hook("The PR body (/r/.git/claude/pr-body-x.md) isn't in the shape the \`change\` skill's PR body step gives: no Change.");
     const agent = (type, prompt) => ["Agent", { subagent_type: type, prompt }];
     const bash = (command) => ["Bash", { command }];
-    const { happened, cost: spent, stages } = steps.profileOf(
+    const { happened, cost: spent } = steps.profileOf(
       [
         ...step("m1", 1, 100, [agent("Explore", "find x")]),
         said("m1-0", 1, "found", { agentId: "e1" }),
@@ -3891,11 +3889,10 @@ describe("steps", () => {
       [33, "signal", "PR", { kind: "cost", id: "abc123" }],
       [34, "pr", "PR", { action: "ready", number: 7 }],
     ]);
-    // each step's cost sits in exactly one commit or work item, and the stages agree
+    // each step's cost sits in exactly one commit or work item
     const held = happened.filter((item) => item.cost !== undefined);
     assert.deepEqual([...new Set(held.map((item) => item.what))].sort(), ["commit", "work"]);
     assert.equal(held.reduce((sum, item) => sum + item.cost, 0), spent);
-    for (const [stage, { cost: of }] of Object.entries(stages)) assert.equal(held.filter((item) => item.stage === stage).reduce((sum, item) => sum + item.cost, 0), of, stage);
     // the background watch's time runs to its notification, the wait's from its call
     const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
     assert.equal(watch.ms, 6 * 60000);

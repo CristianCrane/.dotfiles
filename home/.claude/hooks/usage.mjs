@@ -132,7 +132,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, githubRepo, hook, jsonLines, lines, lock, unread } from "./lib.mjs";
-import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, stageOf, STAGES, tokensOf } from "./steps.mjs";
+import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
@@ -408,12 +408,9 @@ const breakdown = (id, { agents, steps, loads }) => {
   const missing = below.filter((agent) => !steps.has(agent));
   const all = root.cost + profiled.reduce((sum, agent) => sum + steps.get(agent).cost, 0);
   const share = (n, of = all) => `${of ? Math.round((100 * n) / of) : 0}%`;
-  // the tree's cost by the root's stages, each agent below in the stage it began in
-  const stages = Object.fromEntries(STAGES.map((stage) => [stage, root.stages[stage]?.cost ?? 0]));
   const types = new Map();
   for (const agent of profiled) {
-    const { from, cost } = steps.get(agent);
-    stages[stageOf(root.starts, from)] += cost;
+    const { cost } = steps.get(agent);
     const type = agents.get(agent)?.type || "agent";
     const sum = types.get(type) ?? { n: 0, cost: 0, rows: [] };
     sum.n++;
@@ -452,7 +449,6 @@ const breakdown = (id, { agents, steps, loads }) => {
       (sampled.length
         ? `Machine load ${mean(sampled).toFixed(1)} on average, ${Math.max(...sampled).toFixed(1)} at most, on ${availableParallelism()} cores (${plural(sampled.length, "stop")} sampled).`
         : "No load sampled in its span."),
-    `- By stage: ${STAGES.filter((stage) => stages[stage]).map((stage) => `${stage} ${share(stages[stage])}`).join(", ")}.`,
     `- By agent: itself ${share(root.cost)} (${count(root.steps)} step${root.steps === 1 ? "" : "s"})${[...types].sort(byCost("cost")).map(([type, { n, cost }]) => `, ${type} ×${n} ${share(cost)}`).join("")}.`,
     `- Its own steps by kind, share of its cost (steps): ${kinds.sort(byCost("cost")).map(([kind, group]) => `${kind} ${share(group.cost, root.cost)} (${count(group.steps)})`).join(", ")}.`,
     `- Its cost by what it reread or wrote: ${held.sort(byCost("held")).map(([kind, group]) => `${carried(kind)} ${share(group.held, root.cost)}`).join(", ")}.`,
@@ -632,7 +628,9 @@ const summary = (id, { agents, steps }) => {
         const findings = steps.get(item.agent)?.findings;
         return listed(passName(item, findings, diffs.indexOf(item) + 1), found(findings)).replace(", ", ": ");
       });
-      return `${doing(key, list.length)} (${named.join("; ")})`;
+      // a run of one name reads once with its count: "docs ×3", not "docs; docs; docs"
+      const runs = named.reduce((acc, name) => (acc.at(-1)?.name === name ? acc.at(-1).n++ : acc.push({ name, n: 1 }), acc), []);
+      return `${doing(key, list.length)} (${runs.map(({ name, n }) => (n > 1 ? `${name} ×${n}` : name)).join("; ")})`;
     })
     .join(", ");
   add(childCost(reviews), `${plural(reviews.length, "review pass", "review passes")}`, reviews.length && [listed(theirShare(reviews), afterPR(reviews)), passes].filter(Boolean).join(": "));
@@ -1164,12 +1162,12 @@ const reviewsDue = (input) => {
 
 // Each agent's latest steps row again from its transcript, where it's
 // still on disk: a copy of the row with only what a change to steps.mjs's
-// reading of the calls moves (`starts`, `stages`, `happened`), appended so
+// reading of the calls moves (`starts`, `happened`), appended so
 // it stands. The rest stays as recorded, so `--week` reads the same: its
 // time (`at`), cost, docs counting and a review's `findings`, read from a
 // file a later pass has since replaced. An agent whose transcript went on
 // past its row is still running, and its next stop writes a fresh one.
-const RESTEPPED = ["starts", "stages", "happened"];
+const RESTEPPED = ["starts", "happened"];
 const restep = (ids) => {
   const { steps } = ledger();
   const projects = join(homedir(), ".claude/projects");
