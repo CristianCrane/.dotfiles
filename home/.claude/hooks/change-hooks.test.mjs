@@ -1340,6 +1340,23 @@ test("reviewer-gate: the process-reviewer writes only its report, and runs only 
   assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), /^The process-reviewer runs only commands that read: /);
 });
 
+// the repeated-work labeller and finder, held as the process-reviewer is:
+// each writes only its output under ~/.claude/process/repeats (a labeller
+// that could write the jobs file could fit the rules to its labels)
+test("reviewer-gate: the repeats-labeller and repeats-finder write only under the repeats folder", () => {
+  const home = scratchDir();
+  for (const [agent_type, what] of [["repeats-labeller", "labels"], ["repeats-finder", "proposals"]]) {
+    const run = (tool_input) => {
+      const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type, tool_input }, { env: { ...process.env, HOME: home } });
+      return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+    };
+    assert.equal(run({ file_path: join(home, ".claude/process/repeats/labels-2026-12-02/holdout/labels-pr-1.json"), content: "x" }), "");
+    for (const path of [".claude/hooks/repeats-jobs.json", ".claude/process/inbox.jsonl", ".claude/process/repeats"])
+      assert.match(run({ file_path: join(home, path), content: "x" }), new RegExp(`^The ${agent_type} writes only its ${what}: the path you were given, under .*\\.claude/process/repeats\\. `), path);
+    assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), new RegExp(`^The ${agent_type} runs only commands that read: `));
+  }
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1493,6 +1510,35 @@ test("capture --report: one signal per cause of a process review", () => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /^capture: the report needs a Project: line /);
   assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 2);
+  // the repeats-finder's proposals (and repeats.mjs --save's table) go in
+  // the same way, their source repeats
+  writeFileSync(
+    report,
+    [
+      "# Repeated work: proposals 2026-12-09",
+      "",
+      "Project: dotfiles",
+      "",
+      "## Causes",
+      "",
+      "1. **Take screenshots for a PR: 30 runs in 9 agents, 2.1M weighted, built by hand**",
+      "   Description: from the first pr:shots run to the table in the body",
+      "   Episodes: agent a1: pnpm pr:shots ·",
+      "   Fix: name it in repeats-jobs.json and label it",
+    ].join("\n"),
+  );
+  const finder = capture();
+  assert.equal(finder.status, 0, finder.stderr);
+  const proposal = JSON.parse(readFileSync(inbox, "utf8").split("\n").filter(Boolean).at(-1));
+  assert.deepEqual(
+    { source: proposal.source, project: proposal.project, proposed: proposal.proposed, note: proposal.note },
+    {
+      source: "repeats",
+      project: "dotfiles",
+      proposed: "name it in repeats-jobs.json and label it",
+      note: `Take screenshots for a PR: 30 runs in 9 agents, 2.1M weighted, built by hand (repeated work, proposals 2026-12-09, cause 1: ${report})`,
+    },
+  );
 });
 
 // user-words.mjs gives a starting ux-reviewer the user's own words from
@@ -4838,5 +4884,86 @@ describe("git hooks", () => {
     assert.match(ran.stderr, /^settings-format: home\/\.claude\/settings\.json: not valid JSON/m);
     assert.match(ran.stderr, /^pre-commit: .* so nothing was committed$/m);
     assert.equal(git(repo, "rev-list", "--count", "HEAD"), "1");
+  });
+});
+
+// repeats.mjs (docs/process.md, Repeated work): a call reduced keeps no
+// text an agent typed; a job's episodes by its rules; the kept labels
+// meet the bar; the digest groups a run by the program it spent most on
+describe("repeats", async () => {
+  const repeats = await import("./repeats.mjs");
+  const [PR, PROVE] = ["branch to ready PR", "prove a change"].map((name) => repeats.JOBS.find((job) => job.name === name));
+  // calls as steps.mjs hands them over, one a step, each costing 10
+  const callsOf = (list) => list.map(([name, input, more = {}], i) => repeats.reduce({ name, input, ...more }, `${i + 1}.1`, 10));
+  const bash = (command, kind, more = {}) => ["Bash", { command }, { kind, ...more }];
+
+  test("a call keeps only listed words, flags without values, and shapes", () => {
+    const [call] = callsOf([bash(`curl -H "Authorization: Bearer sk-live-1234" --data=hunter2 https://jen.example/clients/maria-lopez.json && echo 'Maria owes 120'`, "other bash")]);
+    assert.equal(call.words, "curl -H · --data <.json> && echo ·");
+    for (const secret of ["sk-live", "hunter2", "jen", "maria", "Maria", "120"]) assert.doesNotMatch(JSON.stringify(call), new RegExp(secret));
+    const [write] = callsOf([["Write", { file_path: "/home/jen/clients/maria-lopez.md", content: "Maria" }, { kind: "edits" }]]);
+    assert.deepEqual(write.files, [".md"]);
+    assert.doesNotMatch(JSON.stringify(write), /maria|Maria|jen/);
+  });
+
+  test("a PR episode needs its body written or a PR opened: a push alone is none", () => {
+    assert.deepEqual(repeats.episodesOf(callsOf([bash("git push -u origin feature", "git"), bash("gh pr view 12 --json state", "CI")]), PR), []);
+    const calls = callsOf([
+      bash("git push -u origin feature", "git"),
+      ["Write", { file_path: "/s/pr-body-feature.md" }, { kind: "edits" }],
+      bash("gh pr create --draft --body-file /s/pr-body-feature.md", "CI", { refused: "The PR body doesn't close F2" }),
+      bash("gh pr create --draft --body-file /s/pr-body-feature.md", "CI"),
+      bash("git commit -m fix", "git"),
+      bash("gh pr ready 12", "CI"),
+      bash("gh pr view 12", "CI"),
+    ]);
+    const [episode, ...rest] = repeats.episodesOf(calls, PR);
+    assert.deepEqual(rest, []);
+    // the commit inside isn't its call; a ready ends it
+    assert.deepEqual(episode.members, ["1.1", "2.1", "3.1", "4.1", "6.1"]);
+    assert.equal(episode.cost, 50);
+    assert.equal(episode.turnedDown, 1);
+  });
+
+  test("a proof starts at a test or check, takes no CI, and ends at the commit", () => {
+    const calls = callsOf([
+      bash("git status", "git"),
+      bash("pnpm test:change schedule", "tests"),
+      bash("gh run watch 99", "CI"),
+      bash("pnpm typecheck", "checks"),
+      bash("git commit -m change", "git"),
+      bash("pnpm lint", "checks"),
+    ]);
+    assert.deepEqual(
+      repeats.episodesOf(calls, PROVE).map((episode) => episode.members),
+      [["2.1", "4.1"], ["6.1"]],
+    );
+  });
+
+  test("the kept labels meet the bar for each job, in each set", () => {
+    const fixtures = JSON.parse(readFileSync(join(HOOKS, "fixtures/repeats-labels.json"), "utf8"));
+    for (const job of repeats.JOBS)
+      for (const set of [undefined, ...new Set(fixtures.agents.map((agent) => agent.set))]) {
+        const score = repeats.scoreOf(fixtures, job, set);
+        if (score.agents) assert.ok(repeats.meets(score), `${job.name} (${set ?? "all"}): ${JSON.stringify({ caught: score.caught, extras: score.extras, cost: score.cost })}`);
+      }
+    // it keeps no words, which no rule matches on
+    assert.ok(fixtures.agents.every((agent) => agent.calls.every((call) => call.words === undefined)));
+  });
+
+  test("the digest groups a run by the program it spent most on, and says what its groups reach", () => {
+    const agents = ["a1", "a2", "a3"].map((id) => ({
+      id,
+      type: "builder",
+      calls: [
+        { at: "1.1", tool: "Bash", kind: "git", status: "ok", words: "git fetch", heads: ["git fetch"], cost: 5 },
+        { at: "2.1", tool: "Bash", kind: "other bash", status: "ok", words: "pnpm install", heads: ["pnpm install"], cost: 50 },
+        { at: "3.1", tool: "Bash", kind: "git", status: "ok", words: "git worktree", heads: ["git worktree"], cost: 5 },
+      ],
+    }));
+    const digest = repeats.digestOf(agents, { jobs: [] });
+    assert.match(digest, /^## 1\. pnpm install$/m);
+    assert.doesNotMatch(digest, /^## 2\./m);
+    assert.match(digest, /These groups hold 180 of the 180 weighted/);
   });
 });
