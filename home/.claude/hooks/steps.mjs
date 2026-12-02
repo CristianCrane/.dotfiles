@@ -41,7 +41,8 @@
 //   (stage "PR" is after the PR opened), and its own fields:
 //   - commit: each `git commit` a command ran (commitsOf): `subject`, `amend`, and
 //     `sha` where its output shows one; `answers` (the finding ids or CI
-//     its subject names, lib's FIXES), `ciRed` when CI's last check failed
+//     its subject names, lib's FIXES), `ciRed` when the last CI check it saw
+//     had failed (no later check seen: whether CI was still red, it can't say)
 //   - work: the agent's own steps no commit holds, one item per stretch
 //     of a stage. A commit or work item holds its steps' `cost`, `ms`,
 //     `steps` and steps by `kinds`, from the last commit or the stage's
@@ -51,9 +52,10 @@
 //     a look at the work (round agents sent with no commit between are one
 //     round), its `agent` id and `ms` to its result
 //   - agent: any other agent that ran: `type`, `agent`, `ms`
-//   - tests: a test run: `passed`, `ms` (a background run's by its
-//     notification's exit code); ci: `gh pr checks` or `gh run watch`:
-//     `result` passed, failed, pending or unknown
+//   - tests: a test run: `passed` (testsPassed: its runner's count, else
+//     its exit where the command ends in the runner; null when neither),
+//     `ms`; ci: a CI check (CI_RUN): `result` (ciResult) passed, failed,
+//     pending, unavailable (no checks, an outage) or unknown
 //   - turned down: a call refused before it ran (a hook's refusal, Claude
 //     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, and `retried`,
 //     when the same call next ran. A refused call is only a turn-down
@@ -62,8 +64,9 @@
 //     isn't one: an `rg` with no match exits 1)
 //   - wait: a gap of 5 minutes or more ending in a message no tool sent:
 //     `ms`, and `on` what ended it (a task notification's call by kind,
-//     or an agent's hand-back: `agent`; a coordinator's message)
-//   - message: a message from another session mid-task: `sender`, no text
+//     or an agent's hand-back: `agent`; a message, by its `sender`)
+//   - message: a message mid-task: `sender` ("coordinator", "user"; none:
+//     its caller), no text
 //   - compaction: `ms`, `preTokens`; lesson: capture.mjs's `kind` and
 //     `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`, `number`
 // - A single read is a step whose one call reads (`reads`): the change
@@ -77,7 +80,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { BOUNDARY, dirOf, FIXES, has, jsonLines, masked, passOf, positional, prStep, reviewFiles } from "./lib.mjs";
+import { BOUNDARY, dirOf, FIXES, has, jsonLines, masked, passOf, positional, prStep, REVIEW_KINDS, reviewFiles } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
 
 const GAP = 5 * 60 * 1000;
@@ -100,11 +103,14 @@ export const reads = ({ name, input }) => {
 // matches, heredoc bodies included (a node script that writes a file is an
 // edit). A loop waiting on a test's log (`until rg -q '^rc=' log`) is the
 // test's time. A test run and a CI check (a run's log, `gh run view`, is
-// CI's time but no check) are what `happened` lists of each
+// CI's time but no check) are what `happened` lists of each; a CI check
+// is `gh pr checks`, `gh run watch`, or an `until` loop polling `gh run
+// list|view`. A loop on a background task's output file (`tasks/<id>.output`)
+// is that task's kind (profileOf)
 const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
-const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b/;
+const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b|\buntil\b[^\n]*\bgh\s+run\s+(list|view)\b/;
 const BASH = [
-  ["CI", new RegExp(String.raw`${CI_RUN.source}|\bgh\s+run\s+view\b`)],
+  ["CI", new RegExp(String.raw`${CI_RUN.source}|\bgh\s+run\s+(view|list)\b`)],
   ["tests", new RegExp(String.raw`\buntil\b[\s\S]*\b(rc|RC)=|${TEST_RUN.source}`)],
   ["waits", /\buntil\b|\bsleep\s+\d|\bwait\b/],
   ["checks", /\b(lint|tsc|typecheck|prettier|eslint|pnpm\s+(-\S+\s+)*(check|build))\b/],
@@ -374,7 +380,7 @@ const whole = (groups) => Object.fromEntries(Object.entries(groups).map(([key, n
 const incoming = (row) => {
   if (row.type === "attachment") return row.attachment?.type === "queued_command" ? String(row.attachment.prompt ?? "") : null;
   const text = row.type === "user" ? textOf(row.message?.content) : "";
-  return /<task-notification>|sent a message while you were working/.test(text) ? text : null;
+  return /<task-notification>|sent a (?:new )?message while you were working/.test(text) ? text : null;
 };
 // a task notification's exit code: "(exit code 1)", "failed with exit code 1"; 0 for one completed with none
 const exitOf = (text) => {
@@ -387,19 +393,44 @@ const ended = (call) => (call.done ? call.done.at - call.at : (call.ms ?? 0));
 const onOf = (call) => (call.name === "Agent" ? { on: "agent", ...(call.agentId && { agent: call.agentId }) } : { on: call.kind });
 
 // a test run's or a CI check's exit: a background one's from its
-// notification, a foreground one's from its result ("Exit code 1")
+// notification, a foreground one's from its result ("Exit code 1"); null
+// unless the command ends in the runner (`run`), as a pipe, `;` or `&&`
+// after it gives the exit of what comes last (`| tail`, `; echo`)
+const alone = (command, run) => {
+  const at = new RegExp(run.source).exec(command)?.index;
+  return at !== undefined && !/[|;]|&&|\n\s*\S/.test(command.slice(at).replace(/\d?>&\d/g, ""));
+};
 const exitCode = (call) => (call.background ? (call.done?.exit ?? null) : call.failed ? Number(/Exit code (\d+)/.exec(call.text ?? "")?.[1] ?? NaN) : 0);
-// a CI check's result: gh's table (`<name>\tfail\t…`) where it printed
-// one, else its exit (gh pr checks: 8 while pending; `timeout` 124 before
-// the watch ended)
-const ciResult = (call) => {
+// a CI check's result, by what gh printed: "unavailable" for no checks
+// at all or an outage (GitHub's status, an HTTP 5xx), else its table's
+// (`gh pr checks`: `<name>\tfail\t…`, or `<name>: fail` as --watch and
+// an awk print it; `gh run list`: `completed\tfailure\t…`);
+// else, the command ending in gh, its exit (gh pr checks: 8 while pending;
+// `timeout` 124 before the watch ended)
+const ciResult = (call, command) => {
   const text = call.text ?? "";
-  const exit = exitCode(call);
-  if (exit === 124) return "pending";
-  if (/\t(?:fail|cancel)\w*\t|checks were not successful/i.test(text)) return "failed";
-  if (/\t(?:pending|queued)\t/i.test(text) || exit === 8) return "pending";
+  // GitHub's status page: a component's outage, or an incident it's
+  // working on that names Actions (a043, 2026-12-02T18:13:36Z)
+  if (/no checks reported|\bmajor_outage\b|\bHTTP 5\d\d\b|\b(?:investigating|identified)\b[^\n]*\bActions\b|\bIncident with\b[^\n]*\bActions\b/i.test(text)) return "unavailable";
+  const said = (words) => new RegExp(String.raw`(?:\t|: )(?:${words})(?:\t|$)`, "im").test(text);
+  if (said(String.raw`fail\w*|cancel\w*|timed_out`) || /checks were not successful/i.test(text)) return "failed";
+  if (said("pending|queued|in_progress|waiting")) return "pending";
+  if (said("pass|success")) return "passed";
+  const exit = alone(command, CI_RUN) ? exitCode(call) : null;
+  if (exit === 124 || exit === 8) return "pending";
   if (exit === 0) return "passed";
   return exit === null || Number.isNaN(exit) ? "unknown" : "failed";
+};
+// a test run's result, by its runner's own count (vitest's "Tests  4
+// failed | 1 passed", playwright's "1 failed", node --test's "# fail 1"),
+// else, the command ending in the runner, its exit; null when neither says
+const testsPassed = (call, command) => {
+  const text = call.text ?? "";
+  const failed = [/\bTest(?: Files|s)\s+(\d+) failed/g, /^\s*(\d+) failed\b/gm, /^[#ℹ] fail (\d+)/gm].flatMap((re) => [...text.matchAll(re)].map(([, n]) => Number(n)));
+  if (failed.some((n) => n > 0)) return false;
+  if (failed.length || /\bTests\s+\d+ passed|^\s*\d+ passed\b/m.test(text)) return true;
+  const exit = alone(command, TEST_RUN) ? exitCode(call) : null;
+  return exit === null || Number.isNaN(exit) ? null : exit === 0;
 };
 
 // the commits a command made, in order, each with its `subject` (its
@@ -454,6 +485,8 @@ export const profileOf = (rows, cost) => {
   const steps = [];
   const byId = new Map();
   const calls = new Map();
+  // the background calls by their task id, whose output file a loop may wait on
+  const tasks = new Map();
   // what the rows say happened between the agent's calls: waits, messages, compactions
   const moments = [];
   const heard = new Set();
@@ -490,8 +523,8 @@ export const profileOf = (rows, cost) => {
       else {
         // a message from the session that started it ("The coordinator sent
         // a message while you were working: …"), or queued for it bare
-        const said = text.replace(/^[\s\S]*?sent a message while you were working:\s*/, "").slice(0, 300);
-        const sender = from ?? /^The (\w+) sent a message while/.exec(text)?.[1];
+        const said = text.replace(/^[\s\S]*?sent a (?:new )?message while you were working:\s*/, "").slice(0, 300);
+        const sender = from ?? /^The (\w+) sent a (?:new )?message while/.exec(text)?.[1];
         on = { on: "message", ...(sender && { sender }) };
         if (!heard.has(said)) moments.push({ what: "message", at, ...(sender && { sender }) });
         heard.add(said);
@@ -514,7 +547,10 @@ export const profileOf = (rows, cost) => {
         call.chars = text.length;
         const result = row.toolUseResult;
         if (result?.agentId) call.agentId = result.agentId;
-        if (result?.backgroundTaskId) call.background = true;
+        if (result?.backgroundTaskId) {
+          call.background = true;
+          tasks.set(result.backgroundTaskId, call);
+        }
         // what `happened` reads from a result: a commit's sha, capture's signals, a PR's URL, an error
         if (call.name === "Bash" || call.failed) call.text = text;
         if (call.failed) call.refused = refusal(call, text);
@@ -551,7 +587,7 @@ export const profileOf = (rows, cost) => {
     for (const part of row.message.content ?? [])
       if (part.type === "tool_use") {
         const call = { name: part.name, input: part.input, at, cwd: row.cwd };
-        call.kind = kindOf(call);
+        call.kind = tasks.get(/\/tasks\/([\w-]+)\.output\b/.exec(String(part.input?.command ?? ""))?.[1])?.kind ?? kindOf(call);
         call.docs = docsOf(call, row.cwd).map((path) => nameOf(path, row.cwd));
         calls.set(part.id, call);
         step.calls.push(call);
@@ -611,11 +647,10 @@ export const profileOf = (rows, cost) => {
       unretried = unretried.filter(([, item]) => item.retried === undefined);
       const command = call.name === "Bash" ? String(call.input?.command ?? "") : "";
       if (call.kind === "tests" && TEST_RUN.test(command)) {
-        const exit = exitCode(call);
-        happened.push({ what: "tests", at, passed: exit === null || Number.isNaN(exit) ? null : exit === 0, ms: ended(call) });
+        happened.push({ what: "tests", at, passed: testsPassed(call, command), ms: ended(call) });
       }
       if (call.kind === "CI" && CI_RUN.test(command)) {
-        const result = ciResult(call);
+        const result = ciResult(call, command);
         if (result === "failed") ciFailed = true;
         if (result === "passed") ciFailed = false;
         happened.push({ what: "ci", at, result, ms: ended(call) });
@@ -738,16 +773,18 @@ export const profileOf = (rows, cost) => {
 export const profileOfFile = (transcript, cost) => profileOf(jsonLines(readFileSync(transcript, "utf8")).rows, cost);
 
 // A review agent's findings, read from the review file its brief names
-// (lib's reviewFiles) that it wrote: the newest of them, changed since it
+// (lib's reviewFiles) of a kind its type writes (lib's REVIEW_KINDS: a
+// round's brief names the other reviews too) that it wrote: the newest of them, changed since it
 // started. Its pass (`label`: plan, round 1, recheck <n>, pass <n>; lib's
 // passOf), the ids under its `## Findings` and what it left `toRecheck`.
 // usage.mjs reads it at the agent's stop, as the next pass replaces the
 // file; null when it names or wrote none.
-export const findingsOf = (transcript) => {
+export const findingsOf = (transcript, type) => {
   const rows = jsonLines(readFileSync(transcript, "utf8")).rows;
   const brief = rows.find((row) => row.type === "user");
   const began = Date.parse(brief?.timestamp);
   const path = reviewFiles(textOf(brief?.message?.content))
+    .filter((one) => REVIEW_KINDS[type]?.includes(one.kind))
     .map((one) => one.path)
     .filter((one) => existsSync(one) && statSync(one).mtimeMs >= began)
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
@@ -758,7 +795,7 @@ export const findingsOf = (transcript) => {
     file: basename(path),
     label: plan ? "plan" : round !== null ? `round ${round}` : recheck !== null ? `recheck ${recheck}` : pass !== null ? `pass ${pass}` : null,
     sha,
-    ids: [...new Set([...section.matchAll(/^(?:[-*]\s+|\*\*)?([FCU]\d+)\b/gm)].map(([, id]) => id))],
+    ids: [...new Set([...section.matchAll(/^(?:[-*]\s+|\*\*)?([FCUP]\d+)\b/gm)].map(([, id]) => id))],
     toRecheck,
   };
 };

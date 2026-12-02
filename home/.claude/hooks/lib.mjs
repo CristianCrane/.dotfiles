@@ -423,6 +423,13 @@ const survey = (cwd, key) => {
 // the reviewers' files beside a survey, each absolute path in `text` (a
 // prompt, a file_path) with its kind: the one list of them, for agent-gate,
 // survey-gate and steps.mjs
+// the review files each reviewer writes, by reviewFiles' kinds: agent-gate
+// reads a reviewer's passes from them, steps.mjs findingsOf its findings
+export const REVIEW_KINDS = {
+  "change-reviewer": ["review", "plan-review"],
+  "ux-reviewer": ["ux-review", "ux-review-design"],
+  "critical-reviewer": ["critical-review"],
+};
 export const reviewFiles = (text) =>
   [...String(text ?? "").matchAll(/(\/[^\s`'"),]*\/claude\/(plan-review|review|ux-review-design|ux-review|critical-review)-[^\s`'"),/]+\.md)\b/g)].map(([, path, kind]) => ({ path, kind }));
 

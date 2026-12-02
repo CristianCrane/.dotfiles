@@ -2913,6 +2913,36 @@ describe("usage", () => {
     assert.match(run(["--agent", "a1"]).stdout, /^Tokens: /);
   });
 
+  // a20f979392e9d9fc0's checks, 2026-12-01: gh's --watch and an awk print
+  // `<name>: pass`, a cut leaves the result last on its line; a043's
+  // background watch ran beside its foreground polls, counted once
+  test("--agent: CI's results as gh, awk and cut print them, and its time watched counted once", () => {
+    const { run, agent } = scratch();
+    const done = (id, minute, content, toolUseResult) => ({ type: "user", timestamp: minutes(minute), ...(toolUseResult && { toolUseResult }), message: { content: [{ type: "tool_result", tool_use_id: `${id}-0`, content }] } });
+    const ci = (id, minute, command) => stepped(id, minute, 1000, ["Bash", { command }]);
+    agent(
+      "c1",
+      [
+        ci("m1", -30, "timeout 230 gh pr checks 7 --watch"),
+        done("m1", -30, "Command running in background with ID: b1.", { backgroundTaskId: "b1" }),
+        ci("m2", -28, "gh pr checks 7 | awk -F'\\t' '{print $1\": \"$2}'"),
+        done("m2", -24, "Web end-to-end tests (6/6): pending"),
+        ci("m3", -22, "gh pr checks 7 | cut -f2 | sort | uniq -c"),
+        done("m3", -21, "      1 All checks\tfail"),
+        { type: "attachment", timestamp: minutes(-20), attachment: { type: "queued_command", prompt: "<task-notification>\n<tool-use-id>m1-0</tool-use-id>\n<status>completed</status>\n</task-notification>" } },
+        ci("m4", -10, "gh pr checks 7 --watch | tail -3"),
+        done("m4", -9, "All checks: pass\nAnalyze (actions): pass"),
+        stepped("m5", -8, 1000),
+      ],
+      { description: "Fix CI", spawnDepth: 1 },
+      "builder",
+    );
+    const ran = run(["--agent", "c1"]);
+    assert.equal(ran.status, 0, ran.stderr);
+    // the background watch passed as it ended; 10m from it, the polls inside it, then 1m
+    assert.ok(ran.stdout.includes("\n- **CI checked 4 times:** 2 passed, 1 pending, 1 failed, 11m watching.\n"), ran.stdout);
+  });
+
   // a finished agent's report reaches the main session by itself: a
   // background agent's on its notification, a foreground one's on its
   // call's return (plan review F5)
@@ -3609,6 +3639,9 @@ describe("steps", () => {
         // the quick tests, one run failing
         ...step("m11b", 11, 100, [bash("cd /r && pnpm test:change x.spec.ts")]),
         failed("m11b-0", 11, "Exit code 1\n1 failed"),
+        // a run piped to tail exits 0 whatever it found: vitest's count says (a043, 2026-12-01T21:03:25Z)
+        ...step("m11c", 11, 100, [bash("cd /r && pnpm test:change 2>&1 | tail -5")]),
+        said("m11c-0", 11, " Tests  2 failed | 5 passed (7)"),
         // round 1, two fixes in one call (-q: the log names the last), round 2
         ...step("m12", 12, 100, [agent("doc-curator", "Mode: per-PR")]),
         ...step("m13", 13, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md"), agent("ux-reviewer", "output /r/.git/claude/ux-review-x.md")]),
@@ -3638,6 +3671,15 @@ describe("steps", () => {
         failed("m19c-0", 21, hook(`Held:${"0123456789".repeat(10)}. Ask.`)),
         ...step("m20", 22, 100, [bash("gh pr create --draft --body-file b")]),
         said("m20-0", 22, "https://github.com/o/r/pull/7"),
+        // a poll for a run, then the checks through cut, in an outage (a043, 2026-12-02T17:53:51Z)
+        ...step("m20b", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; gh pr checks 7 | cut -f1,2")]),
+        said("m20b-0", 22, "no checks reported on the 'x' branch"),
+        // a poll for a run alone, GitHub's status after it (2026-12-02T18:05:47Z)
+        ...step("m20c", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; curl -s https://www.githubstatus.com/api/v2/components.json | node status.mjs")]),
+        said("m20c-0", 22, "Actions major_outage"),
+        // or an incident it's working on (a043, 2026-12-02T18:13:36Z)
+        ...step("m20d", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; curl -s https://www.githubstatus.com/api/v2/incidents/unresolved.json | node status.mjs")]),
+        said("m20d-0", 22, "Incident with Webhooks and Actions investigating We are adding capacity"),
         // CI fails, a commit while it's red, then a background watch passes 6 minutes on
         ...step("m21", 23, 100, [bash("gh pr checks 7 --watch")]),
         failed("m21-0", 23, "Exit code 1\nchecks\tfail\t2m\thttps://x"),
@@ -3649,6 +3691,8 @@ describe("steps", () => {
         // a message from its caller, twice (queued, then put in): one
         queued(32, "The coordinator sent a message while you were working:\nopen it as ready"),
         { type: "user", timestamp: at(32), message: { content: "The coordinator sent a message while you were working:\nopen it as ready" } },
+        // the user's own, in the harness's words
+        { type: "user", timestamp: at(32.5), message: { content: "The user sent a new message while you were working:\nstop" } },
         // a skill's text is no message
         { type: "user", timestamp: at(32), message: { content: [{ type: "text", text: "Base directory for this skill: /x" }] } },
         ...step("m24", 33, 100, [bash("node ~/.claude/hooks/capture.mjs --kind cost <<'EOF'\nx\nEOF")]),
@@ -3676,6 +3720,7 @@ describe("steps", () => {
       [10, "slip", "build", { tool: "Edit", about: "File has not been read yet." }],
       [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash" }],
       [11, "tests", "build", { passed: false }],
+      [11, "tests", "build", { passed: false }],
       [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],
       [13, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 1 }],
       [13, "review", "review", { reviewer: "ux-reviewer", look: "shots", round: 1 }],
@@ -3690,12 +3735,16 @@ describe("steps", () => {
       [21, "turned down", "review", { about: "Another gate holds this one back while its review (it read 6701f421, no commit …", tool: "Bash" }],
       [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
       [22, "pr", "PR", { action: "create", number: 7 }],
+      [22, "ci", "PR", { result: "unavailable" }],
+      [22, "ci", "PR", { result: "unavailable" }],
+      [22, "ci", "PR", { result: "unavailable" }],
       [23, "ci", "PR", { result: "failed" }],
       [24, "commit", "PR", { sha: "3333333", subject: "Fix: the docs check (CI)", amend: true, answers: ["CI"], ciRed: true }],
       [25, "ci", "PR", { result: "passed" }],
       [25, "work", "PR", {}],
       [25, "wait", "PR", { on: "CI" }],
       [32, "message", "PR", { sender: "coordinator" }],
+      [32.5, "message", "PR", { sender: "user" }],
       [33, "lesson", "PR", { kind: "cost", id: "abc123" }],
       [34, "pr", "PR", { action: "ready", number: 7 }],
     ]);
@@ -3708,6 +3757,31 @@ describe("steps", () => {
     const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
     assert.equal(watch.ms, 6 * 60000);
     assert.equal(happened.find((item) => item.what === "wait").ms, 6 * 60000);
+  });
+
+  // recheck 2 F29: a round's brief names the other reviews too, which may
+  // be written after this one's; and a path map's findings are P<n>
+  test("findingsOf: the findings in the newest review file of a kind its type writes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "findings-"));
+    const file = (name, head, ids) => {
+      const path = join(dir, "claude", name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `# ${head}\n\n## Findings\n\n${ids.map((id) => `- ${id} x`).join("\n")}\n`);
+      return path;
+    };
+    const brief = (paths) => {
+      const transcript = join(dir, `t${paths.length}.jsonl`);
+      writeFileSync(transcript, JSON.stringify({ type: "user", timestamp: new Date(Date.now() - 60000).toISOString(), message: { content: paths.map((one) => `read ${one}`).join("\n") } }) + "\n");
+      return transcript;
+    };
+    const review = file("review-x.md", "Change review: x @ 1234567, round 1", ["F1"]);
+    const critical = file("critical-review-x.md", "Critical review: x @ 1234567, diff", ["C1", "C2"]);
+    const paths = file("ux-review-paths-x.md", "UX review: x, paths", ["P1", "P2"]);
+    const round = brief([review, critical]);
+    assert.deepEqual(steps.findingsOf(round, "change-reviewer").ids, ["F1"]);
+    assert.deepEqual(steps.findingsOf(round, "critical-reviewer").ids, ["C1", "C2"]);
+    assert.deepEqual(steps.findingsOf(brief([paths]), "ux-reviewer").ids, ["P1", "P2"]);
+    assert.equal(steps.findingsOf(round, "doc-curator"), null);
   });
 
   // plan review F11: the phrases copy the gates' words, so a gate reworded

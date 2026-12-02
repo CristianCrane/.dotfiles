@@ -202,7 +202,7 @@ const record = (input) => {
       try {
         steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })) }];
         // a review's findings, from the file the next pass replaces: read now or never
-        if (ROUND.includes(type)) steps[0].findings = findingsOf(transcript);
+        if (ROUND.includes(type)) steps[0].findings = findingsOf(transcript, type);
       } catch (error) {
         steps = [{ kind: "error", at, session, agent, event: input.hook_event_name, type, error: `steps: ${error.message}` }];
       }
@@ -479,6 +479,16 @@ const afterPR = (items) => {
   const n = items.filter((item) => item.stage === "PR").length;
   return n ? `${n} after the PR opened` : "";
 };
+// the time a list's spans cover, each counted once (CI watched by a background
+// watch and a loop beside it)
+const coverOf = (list) => {
+  let [total, end] = [0, -Infinity];
+  for (const { at, ms = 0 } of [...list].sort((a, b) => a.at - b.at)) {
+    total += Math.max(0, at + ms - Math.max(at, end));
+    end = Math.max(end, at + ms);
+  }
+  return total;
+};
 const sumOf = (list, key) => list.reduce((sum, item) => sum + (item[key] ?? 0), 0);
 const listed = (...parts) => parts.filter(Boolean).join(", ");
 // turn-downs by what they were about, the most first, each with the time
@@ -560,7 +570,7 @@ const summary = (id, { agents, steps }) => {
       listed(
         `${share(sumOf(commits, "cost"))} of the cost and ${duration(sumOf(commits, "ms"))} in the work they hold`,
         answering.length && `${answering.length} answering review findings (${ids.slice(0, 8).join(" ")}${ids.length > 8 ? " …" : ""})`,
-        fixingCI.length && `${fixingCI.length} while CI was red or naming it`,
+        fixingCI.length && `${fixingCI.length} after a failed check or naming CI`,
         afterPR(commits),
       ),
   );
@@ -592,7 +602,7 @@ const summary = (id, { agents, steps }) => {
   add(null, `Turned down ${times(refused.length)}${afterPR(refused) && ` (${afterPR(refused)})`}`, refused.length && turned(refused, of("wait")));
   const ci = of("ci");
   const results = [...Map.groupBy(ci, (item) => item.result)].map(([result, list]) => `${list.length} ${result}`).join(", ");
-  add(null, `CI checked ${times(ci.length)}`, ci.length && listed(results, fixingCI.length && `${plural(fixingCI.length, "commit")} while it was red`, `${duration(sumOf(ci, "ms"))} watching`));
+  add(null, `CI checked ${times(ci.length)}`, ci.length && listed(results, fixingCI.length && `${plural(fixingCI.length, "commit")} after a failed check, before the next`, `${duration(coverOf(ci))} watching`));
   const tests = of("tests");
   const failed = tests.filter((item) => item.passed === false).length;
   add(null, plural(tests.length, "test run"), tests.length && listed(`${failed} failed`, `${duration(sumOf(tests, "ms"))}`, afterPR(tests)));
