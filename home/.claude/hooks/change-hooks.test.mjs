@@ -168,10 +168,10 @@ const write = (repo, kind, text) => {
 // a repo on BRANCH, one commit past main, with the change skill's files
 // given: `review` writes one of HEAD (a string: its findings, after the
 // header; `header` replaces the header's words after the sha), `ux` a UX
-// review (it may take HEAD's short sha), `lessons` and `body` their text
+// review (it may take HEAD's short sha), `body` its text
 // (`body` may take HEAD's full sha); `said`, a message the user typed, in
 // the session's transcript
-const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, lessons, body, said } = {}) => {
+const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, body, said } = {}) => {
   const repo = scratchDir();
   git(repo, "init", "-qb", "main");
   commit(repo, "a.txt", "a\n");
@@ -181,7 +181,6 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, les
   if (review)
     write(repo, "review", `# Change review: ${BRANCH} @ ${head}, ${header}\n${review === true ? "" : review}`);
   if (ux !== undefined) write(repo, "ux-review", typeof ux === "function" ? ux(head) : ux);
-  if (lessons !== undefined) write(repo, "lessons", lessons);
   if (typeof body === "function") body = body(git(repo, "rev-parse", "HEAD"));
   let transcript;
   if (said !== undefined) {
@@ -191,7 +190,6 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, les
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
 
-const ROUTED = "Signals for feature:\n- A cost → inbox 1a2b3c4d\n";
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -267,13 +265,13 @@ const docHeld = (rel, how) =>
 
 // each state: the hook it feeds, and how its scratch repo is built
 const STATES = {
-  ready: ["review-gate", () => scratchRepo({ review: true, lessons: ROUTED })],
-  noLessons: ["review-gate", () => scratchRepo({ review: true })],
+  ready: ["review-gate", () => scratchRepo({ review: true })],
   // the branch's doc notes: one the doc curator hasn't marked, or each marked
+  // (also the not-ready state the command-parsing rows below gate on)
   notesOpen: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
+      const state = scratchRepo({ review: true });
       write(state.repo, "doc-notes", NOTES_OPEN);
       return state;
     },
@@ -281,27 +279,18 @@ const STATES = {
   notesMarked: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
+      const state = scratchRepo({ review: true });
       write(state.repo, "doc-notes", NOTES_MARKED);
       return state;
     },
   ],
-  lessonNoArrow: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\n" })],
-  lessonsEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "" })],
-  lessonsNone: ["review-gate", () => scratchRepo({ review: true, lessons: "None: a one-line fix\n" })],
-  // bullets after None: are its reason, not costs; a bare None: says none
-  lessonsNoneAfter: ["review-gate", () => scratchRepo({ review: true, lessons: `${ROUTED}\nNone:\n- F1 a cost: one quick fix\n` })],
-  lessonsOnlyNone: ["review-gate", () => scratchRepo({ review: true, lessons: "None: none of the costs is a lesson\n- F1 a cost: one quick fix\n" })],
-  lessonsNoneEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "None:\n" })],
-  // a lesson with no → before None: (None: once let the whole file through)
-  lessonUnroutedNone: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\nNone: the rest\n" })],
   // a commit after the review's last pass that names no finding it fixes
   // (its message is its file's name)
   staleReview: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
-      commit(state.repo, "lessons.md", "a lesson\n");
+      const state = scratchRepo({ review: true });
+      commit(state.repo, "late.md", "late\n");
       return state;
     },
   ],
@@ -315,7 +304,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED });
+          const state = scratchRepo({ review: true });
           writeFileSync(join(state.repo, "c.txt"), "c\n");
           git(state.repo, "add", ".");
           git(state.repo, "commit", "-qm", message);
@@ -329,16 +318,16 @@ const STATES = {
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
   // which skipped every merge; main's commit names F9 here, so only the
   // merge can be what's listed)
-  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true, lessons: ROUTED }))],
-  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true, lessons: ROUTED }), { edit: "b2\n", message: "Change: c, F9" })],
+  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true }))],
+  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true }), { edit: "b2\n", message: "Change: c, F9" })],
   // ready, run from another repo's checkout (`cwd`, one with no review),
   // as an agent's shell starts in its session's folder: a leading cd is
   // where it runs (2026-11-26, the agents that stopped on "bare, as its own
   // command")
-  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true, lessons: ROUTED }), cwd: scratchRepo().repo })],
-  // ready to open as a draft: a review and a PR body, no lessons
+  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true }), cwd: scratchRepo().repo })],
+  // ready to open as a draft: a review and a PR body
   createDraft: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
-  noReview: ["review-gate", () => scratchRepo({ lessons: ROUTED, body: BODY })],
+  noReview: ["review-gate", () => scratchRepo({ body: BODY })],
   // a review with findings, and a PR body closing them in each form the
   // reviewer's template has: a fix, or the review's own word on it
   answered: [
@@ -391,7 +380,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED, body: (head) => prBody(head) });
+          const state = scratchRepo({ review: true, body: (head) => prBody(head) });
           write(state.repo, "survey", `Change: c.\nStakes: ${stakes}\n`);
           return state;
         },
@@ -412,7 +401,7 @@ const STATES = {
       uxMissing: [undefined, () => ""],
     }).map(([name, [ux, change, review = true]]) => [
       name,
-      ["review-gate", () => scratchRepo({ review, ux, lessons: ROUTED, body: (head) => prBody(head, `- New: nothing\n${change(head)}`, { before: BEFORE }) })],
+      ["review-gate", () => scratchRepo({ review, ux, body: (head) => prBody(head, `- New: nothing\n${change(head)}`, { before: BEFORE }) })],
     ]),
   ),
   // a change at stakes: the critical review's findings close in the body
@@ -429,7 +418,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED, body: (head) => prBody(head, `- New: nothing\n${change(head)}`) });
+          const state = scratchRepo({ review: true, body: (head) => prBody(head, `- New: nothing\n${change(head)}`) });
           write(state.repo, "critical-review", `# Critical review: feature @ ${git(state.repo, "rev-parse", "--short", "HEAD")}, diff, 1 to recheck\n## Findings\nC1. shown, sure: a\n`);
           return state;
         },
@@ -490,7 +479,7 @@ const STATES = {
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
     }).map(([name, [closing, said]]) => [
       name,
-      ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", lessons: ROUTED, said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
+      ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
     ]),
   ),
   // `filed in #<n>` closes a later pass's `[polish]` finding, and no other:
@@ -759,7 +748,7 @@ const STATES = {
 };
 
 const THROUGH = null;
-const NO_LESSONS = /can't leave draft before its lessons/;
+const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
 const NAMED = /^Run `cd <the PR's own checkout> && gh pr ready`, with no number, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
 const PROTOTYPE_BRANCH = "prototype-look";
@@ -783,22 +772,11 @@ const NAMING = ["12", "-R o/r 12", "-Ro/r", "-R=o/r 12", "--repo=o/r 12", "12 -R
 const REDIRECTS = ["2>&1", ">&2", "&>/dev/null", "<&0"];
 
 const CASES = [
-  ["noLessons", "gh pr ready", NO_LESSONS],
-  ["lessonNoArrow", "gh pr ready", /1 cost\(s\) that don't say where they went/],
-  ["lessonsEmpty", "gh pr ready", /lists none/],
   ["ready", "gh pr ready", THROUGH],
-  ["lessonsNone", "gh pr ready", THROUGH],
-  ["lessonsNoneAfter", "gh pr ready", THROUGH],
-  ["lessonsOnlyNone", "gh pr ready", THROUGH],
-  ["lessonsNoneAfter", "gh pr ready 12", NAMED],
-  ["lessonsOnlyNone", "gh pr ready 12", NAMED],
-  ["lessonsNoneEmpty", "gh pr ready", /lists none/],
-  ["notesOpen", "gh pr ready", /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/],
+  ["notesOpen", "gh pr ready", NOTES_UNWRITTEN],
   ["notesMarked", "gh pr ready", THROUGH],
   ["notesMarked", "gh pr ready 12", NAMED],
-  ["lessonUnroutedNone", "gh pr ready", /1 cost\(s\) that don't say where they went/],
-  ["lessonsNone", "gh pr ready 12", NAMED],
-  ["noLessons", "gh pr ready --undo", THROUGH],
+  ["notesOpen", "gh pr ready --undo", THROUGH],
   // after the review's last pass, each commit names the finding it fixes
   ["staleReview", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject \(`F<n>`, `C<n>`, `U<n>`, or `\(CI\)`; .* run the change-reviewer on HEAD/],
   ["citedInBody", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject/],
@@ -828,12 +806,12 @@ const CASES = [
   ]),
 
   ["createDraft", "gh pr create --draft --title t --body-file <body>", THROUGH],
-  ["createDraft", `gh pr create --title "skip --draft" --body-file <body>`, NO_LESSONS],
+  ["createDraft", `gh pr create --title "skip --draft" --body-file <body>`, THROUGH],
   ["createDraft", "gh pr create --draft --body-file <body> 2>&1 --head other", /--head other runs from feature's checkout/],
   // F9: the gate checked gh pr ready and returned, skipping create's checks (red at d582e4f)
   ["noReview", "gh pr create --draft --body-file <body> && gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["answered", "gh pr create --draft --body-file <body>", THROUGH],
-  ["answered", "gh pr create --body-file <body>", NO_LESSONS],
+  ["answered", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   // dotfiles#9: each says what's wrong with its line
   ["unanswered", "gh pr create --draft --body-file <body>", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
   ["unanswered", "gh pr create --draft --body-file <body>", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
@@ -873,9 +851,9 @@ const CASES = [
 
   // what runs before gh: a prefix or wrapper is gated, a mention isn't
   ...[`FOO="a b"`, `FOO='a b'`, "env", "command", "time", "nohup", "exec"].map((prefix) => [
-    "noLessons",
+    "notesOpen",
     `${prefix} gh pr ready`,
-    NO_LESSONS,
+    NOTES_UNWRITTEN,
   ]),
   // a shell keyword or `timeout <duration>` before gh runs it too (round 1's F7)
   ...[
@@ -887,25 +865,25 @@ const CASES = [
     "! gh pr ready",
     "{ gh pr ready; }",
     "timeout 60 gh pr ready",
-  ].map((command) => ["noLessons", command, NO_LESSONS]),
+  ].map((command) => ["notesOpen", command, NOTES_UNWRITTEN]),
   ["noReview", "if gh pr create --draft --body-file <body>; then echo ok; fi", /change review for feature isn't ready \(missing\)/],
-  ["noLessons", "echo env gh pr ready", THROUGH],
-  ["noLessons", `git commit -m "then gh pr ready"`, THROUGH],
+  ["notesOpen", "echo env gh pr ready", THROUGH],
+  ["notesOpen", `git commit -m "then gh pr ready"`, THROUGH],
   // lib's one command boundary: a redirect's & starts no command, a paren does
-  ["noLessons", "git push 2>&1 && gh pr ready", NO_LESSONS],
-  ["noLessons", "(gh pr ready)", NO_LESSONS],
+  ["notesOpen", "git push 2>&1 && gh pr ready", NOTES_UNWRITTEN],
+  ["notesOpen", "(gh pr ready)", NOTES_UNWRITTEN],
 
   // the body's shape (the change skill's PR body step)
   ["bodyMore", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyMore", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyMore", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
   ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyOneLink", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyOneLink", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
   ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyRepoCase", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyRepoCase", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
@@ -928,19 +906,20 @@ const CASES = [
   ["detached", "gh pr ready", THROUGH],
 
   ["headerRecheck", "gh pr create --draft --body-file <body>", THROUGH],
-  ["headerRecheck", "gh pr create --body-file <body>", NO_LESSONS],
+  ["headerRecheck", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["headerNoCount", "gh pr create --draft --body-file <body>", /its first line reads `# Change review: <branch> @ <short sha>, <round 1 \| recheck <n>>, <r> to recheck`/],
   // a draft opens with a fix owed its recheck; ready waits for it, or for
   // the user's ruling
   ["owesRecheck", "gh pr create --draft --body-file <body>", THROUGH],
   ["owesRecheck", "gh pr ready", /review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
+  ["owesRecheck", "gh pr create --body-file <body>", /review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
   ["owesRuled", "gh pr ready", THROUGH],
   ["owesRuled", "gh pr ready 12", NAMED],
   // the author's word alone, or the user's unquoted, isn't their ruling
   ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
-  ["filedPolish", "gh pr create --body-file <body>", NO_LESSONS],
+  ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["filedRecheck", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
   ["filedFirstLook", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
 
@@ -1549,20 +1528,6 @@ test("user-words: the user's recent words, said alone, for a ux-reviewer", () =>
   assert.deepEqual(lines(readFileSync(file, "utf8")), [`a1 (${now.slice(0, 10)}, correction): said a1`, `a2 (${now.slice(0, 10)}, decision): two lines`]);
 });
 
-// from the lessons skill, capture also writes the cost's line to the
-// branch's lessons file, the record review-gate reads, so the file is the
-// command's output rather than a hand copy of the inbox
-test("capture: a lessons signal adds its line to the branch's lessons file", () => {
-  const home = scratchDir();
-  const { repo } = scratchRepo({ review: true });
-  const capture = (text) => runHook("capture", undefined, { args: ["--source", "lessons", "--kind", "cost"], input: text, cwd: repo, env: { ...process.env, HOME: home } });
-  for (const note of ["F1 a missed copy", "CI red:\n a lint"]) assert.equal(capture(`note: ${note}\n`).status, 0);
-  const ids = readFileSync(join(home, ".claude/process/inbox.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).id);
-  assert.equal(readFileSync(stateFile(repo, "lessons", BRANCH), "utf8"), `Signals for ${BRANCH}:\n- F1 a missed copy → inbox ${ids[0]}\n- CI red: a lint → inbox ${ids[1]}\n`);
-  const ran = runHook("review-gate", { tool_input: { command: "gh pr ready" }, cwd: repo, session_id: "s" });
-  assert.equal(ran.stdout.trim(), "", "the gate takes capture's file");
-});
-
 // on main, a checkout whose origin is on GitHub takes no edits: a change
 // there reaches main by PR, so the gate says to branch first, whatever
 // survey there is (the old gate let a surveyed change through on main:
@@ -1863,10 +1828,9 @@ test("dictated: a settings change the user typed out skips the reviews, and noth
   assert.match(editTo(setUp({ origin: { kind: "peer", from: "a1" }, isMeta: true }), deny("Skill(x:pr)")), /isn't in a message the user typed/);
   assert.match(editTo(setUp({ survey: `dictated: "${SAID}" .claude/settings.json\nPlan: none\n` }), deny("Skill(x:pr)")), /has no plan review/);
 
-  // committed, it needs no review to leave draft, only its lessons
+  // committed, it needs no review to leave draft
   writeFileSync(join(plain.repo, ".claude/settings.json"), json(deny("Skill(x:pr)")));
   git(plain.repo, "commit", "-qam", "deny");
-  write(plain.repo, "lessons", "None: dictated\n");
   assert.equal(run("review-gate", plain, { command: "gh pr ready" }), null, "a dictated change has no review to wait for");
   writeFileSync(join(plain.repo, ".claude/settings.json"), json({ ...deny("Skill(x:pr)"), env: { A: "1" } }));
   git(plain.repo, "commit", "-qam", "env");

@@ -32,15 +32,11 @@
 // and where it is, its proposal the cause's Fix, its project the report's
 // `Project:` line. The main session runs it as it starts the curator's
 // fast path on the report, so the reviewer writes nothing but its report.
-//
-// From the `lessons` skill (--source lessons) it also adds the cost's line,
-// `- <cost> → inbox <id>`, to the branch's lessons file (lib's stateFile),
-// the record review-gate reads before a PR leaves draft.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { flagsOf, projectOf, stateFile, workOf } from "./lib.mjs";
+import { flagsOf, projectOf } from "./lib.mjs";
 
 const KINDS = ["correction", "important", "decision", "retraction", "repeat", "frustration", "cost"];
 const SOURCES = ["capture", "lessons"];
@@ -151,20 +147,3 @@ if (wrong.length) {
 
 const signal = capture({ project: projectOf(process.cwd()), source: values.source, kind: values.kind, ...text });
 console.log(`captured ${values.kind} signal ${signal.id} in ${inbox} (${count()} there now)`);
-
-if (values.source === "lessons") {
-  // the branch's lessons file; outside a checkout, or on a detached HEAD,
-  // there's none, and the signal stands alone
-  let file;
-  try {
-    const work = workOf(process.cwd(), { session_id: signal.session });
-    if (work) file = stateFile(process.cwd(), "lessons", work.key);
-    if (file && !existsSync(file)) appendFileSync(file, `Signals for ${work.branch}:\n`);
-  } catch {
-    file = undefined;
-  }
-  if (file) {
-    appendFileSync(file, `- ${(text.note || text.said).replace(/\s+/g, " ")} → inbox ${signal.id}\n`);
-    console.log(`and its line in ${file}`);
-  }
-}
