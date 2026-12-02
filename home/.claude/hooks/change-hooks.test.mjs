@@ -3367,8 +3367,8 @@ describe("usage", () => {
 
   // the process review's due list: --due refreshes it from the ledger and
   // gh (in a dotfiles-shaped tree, whose docs/process.json holds the trial),
-  // and the prompt hook names each due PR to a main session once
-  test("--due and the prompt hook: a merged PR's workstream is named once a session, until its report", () => {
+  // and the prompt hook names each due PR once, when it joins the list
+  test("--due and the prompt hook: a merged PR's workstream is named once, until its report", () => {
     const home = scratchDir();
     const tree = scratchDir();
     mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
@@ -3391,7 +3391,7 @@ describe("usage", () => {
         { kind: "session", at, session: "s1", cwd: repo },
         // the change in two phases (the change skill, Phases): b0 built it, b1's agent opened the PR
         { kind: "agent", at, session: "s1", agent: "b0", parent: null, type: "builder", cwd: repo },
-        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: [] }] },
+        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"] }] },
         { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
         { kind: "steps", at, session: "s1", agent: "b1", from: Date.now() - 30_000, cost: 1, happened: [] },
         { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
@@ -3419,9 +3419,20 @@ describe("usage", () => {
     assert.equal(prompt(), ""); // nothing refreshed yet
     const due = JSON.parse(usage(["--due"]).stdout);
     assert.deepEqual(due.due, [
-      { repo: "o/r", number: 7, title: "T", closedAt: "2026-12-02T10:00:00Z", agents: ["b0", "b1"], branch: "b7", project: basename(repo), files: join(repo, ".git/worktrees/wt7/claude"), report },
+      {
+        repo: "o/r",
+        number: 7,
+        title: "T",
+        closedAt: "2026-12-02T10:00:00Z",
+        agents: ["b0", "b1"],
+        branch: "b7",
+        project: basename(repo),
+        files: join(repo, ".git/worktrees/wt7/claude"),
+        report,
+        churn: { cost: 2, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
+      },
     ]);
-    assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at 2026-12-0\dT\d\d:00:00Z\.\./m);
+    assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at \S+\.\./m);
     // gh is asked about #7 alone: no agent opened #8, so no record holds its work
     assert.deepEqual(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")), ["pr view 7 -R o/r --json headRefName,commits"]);
     // fresh for 10 minutes: no second ask of gh
@@ -3435,13 +3446,22 @@ describe("usage", () => {
     assert.equal(entry.async, true);
     const ran = spawnSync("sh", ["-c", entry.command.replace("$HOME/.claude/hooks/usage.mjs", join(tree, "home/.claude/hooks/usage.mjs"))], { encoding: "utf8", env });
     assert.deepEqual([ran.status, ran.stdout], [0, ""], ran.stderr);
-    // an agent, and a task notification, hear nothing; a main session once
+    // an agent, and a task notification, hear nothing; a main session once, when the PR joins the list
     assert.equal(prompt({ agent_id: "x" }), "");
     assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
     const said = prompt();
     assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
+    // the user's call of 2026-12-02: the next message, in this session or another, hears nothing new
     assert.equal(prompt(), "");
-    assert.match(prompt({ session_id: "s10" }), /o\/r#7/);
+    assert.equal(prompt({ session_id: "s10" }), "");
+    // a PR that joins the list later is named once, alone
+    const cache = JSON.parse(readFileSync(join(reviews, "due.json"), "utf8"));
+    writeFileSync(join(reviews, "due.json"), JSON.stringify({ ...cache, due: [...cache.due, { ...cache.due[0], number: 9, title: "U", report: join(reviews, "o-r-9.md") }] }));
+    const added = prompt({ session_id: "s10" });
+    assert.match(added, /^1 merged PR due a process review .*\n- o\/r#9, "U"/);
+    assert.doesNotMatch(added, /o\/r#7/);
+    assert.equal(prompt(), "");
+    writeFileSync(join(reviews, "due.json"), JSON.stringify(cache));
     // off: silent
     settings({ enabled: false, reviews: { since: "2026-12-01", trial: 2 } });
     assert.equal(prompt({ session_id: "s11" }), "");
@@ -3452,15 +3472,119 @@ describe("usage", () => {
     writeFileSync(join(reviews, "o-r-6.md"), "# Process review\n");
     rmSync(join(reviews, "due.json"));
     assert.deepEqual(JSON.parse(usage(["--due"]).stdout).due, []);
-    assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user/);
+    assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user beside reviews\.cap \(0\)/);
     assert.equal(prompt({ session_id: "s13" }), "");
+  });
+
+  // the user's call of 2026-12-02: the week's merged PRs, ranked by their churn, as many as the weekly budget pays for
+  test("--due: the most churned of the week's PRs, as many as the budget pays for, and no clean one", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    // reviews.since long past: the last 7 days bound the search
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    const now = Date.now();
+    // one PR per agent: its review, then work after it, a late catch or a turn-down
+    const work = (agent, number, cost, after, happened) => [
+      { kind: "agent", at, session: "s1", agent, parent: null, type: "builder" },
+      {
+        kind: "steps",
+        at,
+        session: "s1",
+        agent,
+        from: now - 60_000,
+        cost,
+        happened: [
+          { what: "review", at: now - 50_000, look: "round 1", cost: 0 },
+          { what: "commit", at: now - 40_000, sha: `${number}000000`, answers: [], cost: after },
+          ...happened,
+          { what: "pr", at: now - 30_000, action: "create", number, repo: "o/r" },
+        ],
+      },
+    ];
+    const rows = [
+      ...work("a7", 7, 100, 60, [{ what: "commit", at: now - 39_000, sha: "7111111", answers: ["F1"] }]),
+      ...work("a8", 8, 100, 20, [{ what: "commit", at: now - 39_000, sha: "8111111", answers: ["F2"] }]),
+      ...work("a9", 9, 100, 0, [{ what: "turned down", at: now - 39_000 }]),
+      // clean: nothing caught late, nothing turned down
+      ...work("a10", 10, 100, 90, []),
+    ];
+    writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const pr = (number) => `{"repository":{"nameWithOwner":"o/r"},"number":${number},"title":"P${number}","closedAt":"2026-12-02T10:00:00Z"}`;
+    const { bin, log } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[${[7, 8, 9, 10].map(pr).join(",")}]'; else echo '{"headRefName":"b","commits":[]}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const due = () => JSON.parse(spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--due"], { encoding: "utf8", env }).stdout);
+    const dueFile = join(home, ".claude/process/reviews/due.json");
+    // the budget: 1.5% of the week pays for two at 0.6%, less one review written this week (another PR's)
+    const reviews = join(home, ".claude/process/reviews");
+    mkdirSync(reviews, { recursive: true });
+    writeFileSync(join(reviews, "o-r-3.md"), "# Process review\n");
+    // one written 8 days ago counts against last week's
+    writeFileSync(join(reviews, "o-r-2.md"), "# Process review\n");
+    const old = new Date(now - 8 * 24 * 3600 * 1000);
+    utimesSync(join(reviews, "o-r-2.md"), old, old);
+    const first = due();
+    assert.deepEqual(first.due.map((one) => one.number), [7]);
+    assert.equal(first.unlisted, 2);
+    assert.deepEqual(first.budget, { done: 1, slots: 1 });
+    const from = readFileSync(log, "utf8").match(/--merged-at (\S+)\.\./)[1];
+    assert.ok(Math.abs(Date.parse(from) - (now - 7 * 24 * 3600 * 1000)) < 60_000, from);
+    // cheaper reviews pay for all three that churned, ranked by tokens after the first review, then catches and turn-downs; the clean one never
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.002 } }));
+    writeFileSync(dueFile, JSON.stringify({ ...first, at: new Date(0).toISOString() }));
+    const asked = lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length;
+    const second = due();
+    assert.deepEqual(second.due.map((one) => one.number), [7, 8, 9]);
+    assert.equal(second.unlisted, 0);
+    // each PR's branch and commits came from gh once
+    assert.equal(asked, 4);
+    assert.equal(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length, 4);
+  });
+
+  // the per-review cap: the process-reviewer's own hook tells it once, past reviews.cap, to write its report
+  test("--cap: a process reviewer past its cap is told once to write its report", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-12-01", budget: 0.015, cap: 1000 } }));
+    const session = join(home, "s1.jsonl");
+    const transcript = join(home, "s1/subagents/agent-r1.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    const row = (id, input) => JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { id, model: "claude-opus-5-5", usage: { input_tokens: input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + "\n";
+    writeFileSync(transcript, row("m1", 600));
+    const env = { ...process.env, HOME: home };
+    const cap = () => {
+      const ran = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--cap"], {
+        input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: "s1", agent_id: "r1", agent_type: "process-reviewer", transcript_path: session, tool_name: "Read" }),
+        encoding: "utf8",
+        env,
+      });
+      return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "";
+    };
+    assert.equal(cap(), "");
+    appendFileSync(transcript, row("m2", 500));
+    assert.match(cap(), /^This review has spent 1k weighted tokens, past its cap of 1k .*write the report now/);
+    assert.equal(cap(), "");
+    // the agent's own frontmatter runs it, on every tool call
+    const front = readFileSync(join(HOOKS, "../agents/process-reviewer.md"), "utf8");
+    assert.match(front, /^hooks:\n  PostToolUse:\n    - hooks:\n        - type: command\n          command: node "\$HOME\/\.claude\/hooks\/usage\.mjs" --cap$/m);
   });
 
   test("a flag it doesn't know runs nothing", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\] \[--cap\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
