@@ -4988,10 +4988,12 @@ describe("repeats", async () => {
     assert.doesNotMatch(ran.stdout, /prove a change/);
   });
 
-  test("the kept labels meet the bar for each job, in each set", () => {
+  test("the kept labels meet the bar for each job, in all and in each proof set", () => {
     const fixtures = JSON.parse(readFileSync(join(HOOKS, "fixtures/repeats-labels.json"), "utf8"));
+    // a month's re-label set (<YYYY-MM>) is read by the weekly review, a
+    // month below the bar being its finding, not a red build (token-review.md step 7)
     for (const job of repeats.JOBS)
-      for (const set of [undefined, ...new Set(fixtures.agents.map((agent) => agent.set))]) {
+      for (const set of [undefined, "tune", "holdout", "confirm"]) {
         const score = repeats.scoreOf(fixtures, job, set);
         if (score.agents) assert.ok(repeats.meets(score), `${job.name} (${set ?? "all"}): ${JSON.stringify({ caught: score.caught, extras: score.extras, cost: score.cost })}`);
       }
