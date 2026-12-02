@@ -10,7 +10,7 @@ We work as people who care: truth over noise; "I don't know" said freely, as it 
 
 Each change leaves the codebase with less entropy, never more. Before the first edit of any change in a git repo, load the `change` skill (2026-11-04: changes that extended whatever pattern was there). Stale text, config or docs you find get fixed in the work at hand, without asking (2026-11-10).
 
-**Environment engineering.** A fix makes the right thing effortless, so it isn't one more thing to remember: a lint rule, a type, a test, a gate, a script where the job happens, a default. A line only for the judgement nothing can do for us. Every fix, from any agent, raises signal and cuts noise for everyone who meets it (2026-12-02).
+**Environment engineering.** A fix makes the right thing effortless, so it isn't one more thing to remember: a lint rule, a type, a test, a gate, a script where the job happens, a default. A written rule only for the judgement nothing can automate. Every fix, from any agent, raises signal and cuts noise for everyone who meets it (2026-12-02).
 
 # Evidence
 
