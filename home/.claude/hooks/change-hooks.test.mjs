@@ -3356,11 +3356,86 @@ describe("usage", () => {
     assert.match(said(start()), /^The weekly token review is due: .*token-review\.md has no entry yet\./);
   });
 
+  // the process review's due list: --due refreshes it from the ledger and
+  // gh (in a dotfiles-shaped tree, whose docs/process.json holds the trial),
+  // and the prompt hook names each due PR to a main session once
+  test("--due and the prompt hook: a merged PR's workstream is named once a session, until its report", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    const settings = (value) => writeFileSync(join(tree, "docs/process.json"), JSON.stringify(value));
+    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    // a checkout of o/r with a worktree whose entry holds the branch's survey
+    const { repo } = scratchRepo();
+    git(repo, "remote", "add", "origin", "https://github.com/o/r");
+    git(repo, "worktree", "add", "-q", "-b", "b7", join(scratchDir(), "wt7"));
+    mkdirSync(join(repo, ".git/worktrees/wt7/claude"));
+    writeFileSync(join(repo, ".git/worktrees/wt7/claude/survey-b7.md"), "Change: x\n");
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    writeFileSync(
+      ledger,
+      [
+        { kind: "session", at, session: "s1", cwd: repo },
+        { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
+        { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b2", happened: [{ what: "pr", at: Date.now(), action: "create", number: 7, repo: "o/r" }] },
+      ]
+        .map((row) => JSON.stringify(row) + "\n")
+        .join(""),
+    );
+    const { bin, log } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"2026-12-02T10:00:00Z"},{"repository":{"nameWithOwner":"o/r"},"number":8,"title":"none","closedAt":"2026-12-02T11:00:00Z"}]'; else echo '{"headRefName":"b7"}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const usage = (args, input) =>
+      spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), ...args], { input: input && JSON.stringify(input), encoding: "utf8", env });
+    const prompt = (input = {}) => {
+      const ran = usage(["--hook"], { hook_event_name: "UserPromptSubmit", session_id: "s9", prompt: "hi", ...input });
+      return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "";
+    };
+    const reviews = join(home, ".claude/process/reviews");
+    const report = join(reviews, "o-r-7.md");
+    assert.equal(prompt(), ""); // nothing refreshed yet
+    const due = JSON.parse(usage(["--due"]).stdout);
+    assert.deepEqual(due.due, [
+      { repo: "o/r", number: 7, title: "T", closedAt: "2026-12-02T10:00:00Z", agent: "b1", branch: "b7", project: basename(repo), files: join(repo, ".git/worktrees/wt7/claude"), report },
+    ]);
+    assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at 2026-12-0\dT\d\d:00:00Z\.\./m);
+    // fresh for 10 minutes: no second ask of gh
+    const asked = readFileSync(log, "utf8");
+    usage(["--due"]);
+    assert.equal(readFileSync(log, "utf8"), asked);
+    // an agent, and a task notification, hear nothing; a main session once
+    assert.equal(prompt({ agent_id: "x" }), "");
+    assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
+    const said = prompt();
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: workstream agent b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
+    assert.equal(prompt(), "");
+    assert.match(prompt({ session_id: "s10" }), /o\/r#7/);
+    // off: silent
+    settings({ enabled: false, reviews: { since: "2026-12-01", trial: 2 } });
+    assert.equal(prompt({ session_id: "s11" }), "");
+    // two reports end the trial: listed no more, and its end said once, with the reviewers' costs
+    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    mkdirSync(reviews, { recursive: true });
+    writeFileSync(report, "# Process review\n");
+    writeFileSync(join(reviews, "o-r-6.md"), "# Process review\n");
+    rmSync(join(reviews, "due.json"));
+    assert.deepEqual(JSON.parse(usage(["--due"]).stdout).due, []);
+    assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user/);
+    assert.equal(prompt({ session_id: "s13" }), "");
+  });
+
   test("a flag it doesn't know runs nothing", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);

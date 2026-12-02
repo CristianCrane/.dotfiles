@@ -127,6 +127,12 @@
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --due",
+            "timeout": 120,
+            "async": true
           }
         ]
       }

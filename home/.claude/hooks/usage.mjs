@@ -46,6 +46,9 @@
 // stop records only the messages new since the last (an offset per
 // transcript), and reads the whole transcript again for its steps row.
 //
+// From UserPromptSubmit (`--hook`), in a main session, it also names the
+// merged PRs due a process review (`reviewsDue`, below).
+//
 // From UserPromptSubmit and PostToolUse on Agent (`--hook` too), in a main
 // session only, it brings a finished agent's "What happened" (`summary`)
 // into the main session's context, so the update to the user carries it
@@ -83,6 +86,7 @@
 //   node ~/.claude/hooks/usage.mjs [--since <YYYY-MM-DD>]   each workstream and main session since then, in token counts and weighted (default: today)
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
 //   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
+//   node ~/.claude/hooks/usage.mjs --due                    the merged PRs due a process review, refreshed unless fresh (`refreshDue`, below; also an async UserPromptSubmit entry)
 //
 // A workstream is an agent with every agent it started in turn (its
 // change-reviewers, say).
@@ -122,12 +126,12 @@
 //   agents have them, so a workstream reads low beside a main session.
 // - A window that began before the ledger's first row (2026-11-09) reads
 //   high: the tokens before it are in the used % only.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { context, flagsOf, hook, jsonLines, lines, unread } from "./lib.mjs";
+import { context, flagsOf, githubRepo, hook, jsonLines, lines, lock, unread } from "./lib.mjs";
 import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, stageOf, STAGES, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
@@ -997,6 +1001,167 @@ const reviewDue = (input) => {
   );
 };
 
+// The process review (the dotfiles' docs/process.md, Capture): each merged
+// PR a workstream opened gets one, by a fresh process-reviewer agent the
+// main session starts. `--due` (an async UserPromptSubmit entry, and by
+// hand) refreshes REVIEWS/due.json, at most every 10 minutes and one run at
+// a time: the PRs the gh account merged since process.json's
+// `reviews.since` with no report yet, each with the workstream that opened
+// it (the steps row whose `pr` item names it), where its change files are,
+// and the report's path. Its cost: the ledger's parse (~0.2 s), one gh
+// search, and a gh call and a few git calls per due PR, in the background.
+// The prompt hook then names each due PR to a main session once (each
+// session's told list, REVIEWS/told), reading that one small file: never in
+// an agent, nor on a task notification, whose turn already carries an
+// agent's report. While process.json's `enabled` is false it says nothing.
+// The trial: once `reviews.trial` reports are written, it lists no more,
+// and says once that their costs go to the user with a per-review limit.
+const REVIEWS = join(homedir(), ".claude/process/reviews");
+const DUE = join(REVIEWS, "due.json");
+const PROCESS = join(CLAUDE, "../../docs/process.json");
+const REFRESH = 10 * 60 * 1000;
+
+// process.json's switch and trial; an unreadable file is off
+const processSettings = () => {
+  try {
+    const { enabled = false, reviews = null } = JSON.parse(readFileSync(PROCESS, "utf8"));
+    return { enabled, since: reviews?.since ?? null, trial: reviews?.trial ?? null };
+  } catch {
+    return { enabled: false };
+  }
+};
+
+const reportOf = (repo, number) => join(REVIEWS, `${repo.replace("/", "-")}-${number}.md`);
+
+// the git dirs (common) of the checkouts the ledger's sessions and agents
+// ran in, and the dotfiles', by the repo (owner/name) their origin names
+const checkouts = (book) => {
+  const byRepo = new Map();
+  const cwds = new Set([...book.sessions.values(), ...book.agents.values()].map((row) => row.cwd).filter(Boolean));
+  cwds.add(join(homedir(), ".dotfiles"));
+  const seen = new Set();
+  for (const cwd of cwds) {
+    if (!existsSync(cwd)) continue;
+    try {
+      const common = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      if (seen.has(common)) continue;
+      seen.add(common);
+      const url = execFileSync("git", ["-C", cwd, "config", "--get", "remote.origin.url"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      const repo = githubRepo(url);
+      if (repo) byRepo.set(`${repo.owner}/${repo.name}`, [...(byRepo.get(`${repo.owner}/${repo.name}`) ?? []), common]);
+    } catch {}
+  }
+  return byRepo;
+};
+
+// the folder holding a branch's change files (its survey-<branch>.md): the
+// worktree's entry while it stands, the main checkout's own, or the copy
+// prune-merged kept
+const filesOf = (repo, branch, commons) => {
+  const kept = join(homedir(), ".claude/process/work", repo.replace("/", "-"));
+  const places = [kept];
+  for (const common of commons) {
+    places.push(join(common, "claude"));
+    const trees = join(common, "worktrees");
+    if (existsSync(trees)) places.push(...readdirSync(trees).map((name) => join(trees, name, "claude")));
+  }
+  return places.find((dir) => existsSync(join(dir, `survey-${branch}.md`))) ?? null;
+};
+
+// the agent at the top of the workstream that opened `repo`#`number`
+const openerOf = (repo, number, { agents, steps }) => {
+  for (const row of steps.values())
+    if (Array.isArray(row.happened) && row.happened.some((item) => item.what === "pr" && item.action === "create" && item.repo === repo && item.number === number))
+      return lineage(agents, row.agent).at(-1);
+  return null;
+};
+
+// what one process-reviewer run cost: its own and its agents' weighted tokens
+const runCost = (id, book) => weighed(book.messages.filter((row) => row.agent && lineage(book.agents, row.agent).includes(id)));
+
+// refreshes due.json (unless fresh, or another run has it) and returns it
+const refreshDue = () => {
+  const settings = processSettings();
+  let cached = null;
+  try {
+    cached = JSON.parse(readFileSync(DUE, "utf8"));
+  } catch {}
+  if (cached && Date.now() - Date.parse(cached.at) < REFRESH) return cached;
+  if (!settings.enabled || !settings.since) return cached;
+  const held = join(REVIEWS, "due.lock");
+  if (!lock(held)) return cached;
+  try {
+    const book = ledger();
+    const reports = existsSync(REVIEWS) ? readdirSync(REVIEWS).filter((name) => name.endsWith(".md")) : [];
+    const reviewers = [...book.agents.values()].filter((row) => row.type === "process-reviewer").map((row) => ({ agent: row.agent, cost: runCost(row.agent, book) }));
+    const trial = settings.trial && { of: settings.trial, done: reports.length, reviewers };
+    let due = [];
+    if (!trial || reports.length < trial.of) {
+      const merged = mergedPRs(new Date(`${settings.since}T00:00`), Date.now() + 60_000);
+      if (merged.why) return cached;
+      const commons = checkouts(book);
+      for (const pr of merged.list) {
+        const report = reportOf(pr.repo, pr.number);
+        const agent = !existsSync(report) && openerOf(pr.repo, pr.number, book);
+        if (!agent) continue;
+        let branch = null;
+        try {
+          branch = JSON.parse(execFileSync("gh", ["pr", "view", String(pr.number), "-R", pr.repo, "--json", "headRefName"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 })).headRefName;
+        } catch {}
+        const common = (commons.get(pr.repo) ?? [])[0];
+        due.push({
+          ...pr,
+          agent,
+          branch,
+          project: common ? basename(dirname(common)) : pr.repo.split("/")[1],
+          files: branch && filesOf(pr.repo, branch, commons.get(pr.repo) ?? []),
+          report,
+        });
+      }
+    }
+    const fresh = { at: new Date().toISOString(), due, trial };
+    mkdirSync(REVIEWS, { recursive: true });
+    writeFileSync(DUE, JSON.stringify(fresh, null, 1));
+    return fresh;
+  } finally {
+    rmSync(held, { recursive: true, force: true });
+  }
+};
+
+// a due PR as the main session briefs its reviewer with it
+const dueLine = (pr) =>
+  `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: workstream agent ${pr.agent}, project ${pr.project}, ` +
+  `its change files ${pr.files ?? `not found (branch ${pr.branch ?? "unknown"})`}, report to ${pr.report}`;
+
+// At a main session's prompt (not a task notification), each due PR not
+// yet named in this session, and once, the trial's end
+const reviewsDue = (input) => {
+  if (input.agent_id || String(input.prompt ?? "").includes("<task-notification>")) return;
+  if (!processSettings().enabled || !existsSync(DUE)) return;
+  const { due = [], trial = null } = JSON.parse(readFileSync(DUE, "utf8"));
+  const toldFile = join(REVIEWS, "told", String(input.session_id));
+  const told = new Set(existsSync(toldFile) ? lines(readFileSync(toldFile, "utf8")) : []);
+  const fresh = due.filter((pr) => !told.has(`${pr.repo}#${pr.number}`));
+  const ended = trial && trial.done >= trial.of && !existsSync(join(REVIEWS, "trial-told"));
+  if (!fresh.length && !ended) return;
+  mkdirSync(dirname(toldFile), { recursive: true });
+  appendFileSync(toldFile, fresh.map((pr) => `${pr.repo}#${pr.number}\n`).join(""));
+  const parts = [];
+  if (fresh.length)
+    parts.push(
+      `${plural(fresh.length, "merged PR")} due a process review (usage.mjs's hook, from ${DUE}; said once a session):\n${fresh.map(dueLine).join("\n")}\n` +
+        `Start a process-reviewer agent for each, at most two at a time, giving it its line and nothing about what to look for. As each finishes: \`node ~/.claude/hooks/capture.mjs --report <its report>\`, then the curator's fast path on those signals (agents/curator.md), and bring the user its call on each cause as one yes/no.`,
+    );
+  if (ended) {
+    writeFileSync(join(REVIEWS, "trial-told"), new Date().toISOString());
+    parts.push(
+      `The process review's trial is done: ${trial.done} reports in ${REVIEWS}. The reviewers' costs: ${trial.reviewers.map(({ agent, cost: c }) => `${agent} ${short(c)}`).join(", ") || "none recorded"}. ` +
+        `Put them to the user with a per-review limit you propose; no more are listed until docs/process.json's reviews.trial is raised or dropped.`,
+    );
+  }
+  return context("UserPromptSubmit", parts.join("\n\n"));
+};
+
 // Each agent's latest steps row again from its transcript, where it's
 // still on disk: a copy of the row with only what a change to steps.mjs's
 // reading of the calls moves (`starts`, `stages`, `happened`), appended so
@@ -1035,9 +1200,9 @@ const restep = (ids) => {
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
 };
 
-const RUNS = "[--agent <id>] [--record <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]";
+const RUNS = "[--agent <id>] [--record <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
 const { values: flags, positionals } = flagsOf("usage", RUNS, {
-  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" } },
+  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" } },
   allowPositionals: true,
 });
 // only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
@@ -1047,9 +1212,12 @@ if (positionals.length && !flags.restep) {
   process.exit(1);
 }
 
-const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: finished, PostToolUse: finished };
+const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: (input) => finished(input) ?? reviewsDue(input), PostToolUse: finished };
 if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
-else if (flags.status) status();
+else if (flags.due) {
+  const now = refreshDue();
+  console.log(now ? JSON.stringify(now, null, 1) : "Nothing due: the process layer is off, docs/process.json has no reviews.since, or gh couldn't say.");
+} else if (flags.status) status();
 else if (flags.restep) console.log(restep(positionals));
 else if (flags.record) {
   const record = recordOf(flags.record, ledger());
