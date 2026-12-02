@@ -320,7 +320,7 @@ const within =
   (row) =>
     new Date(row.at) >= from && new Date(row.at) < to;
 
-const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+export const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 const plural = (n, word, words = `${word}s`) => `${n} ${n === 1 ? word : words}`;
 
@@ -825,7 +825,7 @@ const later = (date, days) => {
 
 const stamp = (date) => new Date(date).toLocaleString("sv").slice(0, 16);
 
-const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFixed(1)}%` : "-");
+export const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFixed(1)}%` : "-");
 
 // The week's churn rows (churnOf), over the PRs whose opening agent last
 // stopped in `period`, each with all its phases (phasesOf): the median share
@@ -1274,7 +1274,7 @@ const reviewsDue = (input) => {
 const RESTEPPED = ["starts", "happened"];
 // an agent's transcript from its ledger row, in whichever project folder
 // holds its session; undefined once it's gone from disk
-export const transcriptOf = (row) => {
+const transcriptOf = (row) => {
   const projects = join(homedir(), ".claude/projects");
   const folders = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
   return folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), row.agent)).find(existsSync);
@@ -1308,7 +1308,7 @@ const restep = (ids) => {
 };
 
 // the CLI, when run rather than imported (repeats.mjs reads the ledger,
-// cost and transcripts through its exports)
+// cost and its number formats through its exports)
 if (import.meta.main) {
   const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due] [--cap]";
   const { values: flags, positionals } = flagsOf("usage", RUNS, {

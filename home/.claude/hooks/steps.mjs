@@ -79,7 +79,7 @@
 //   again at every later step they stay in up to a compaction (reread),
 //   and the cost of rereading them (held, as above). A result's tokens are
 //   its characters over CHARS_PER_TOKEN, at most the context's growth.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { BOUNDARY, dirOf, FIXES, has, jsonLines, masked, passOf, positional, prStep, REVIEW_KINDS, reviewFiles } from "./lib.mjs";
@@ -109,8 +109,8 @@ export const reads = ({ name, input }) => {
 // is `gh pr checks`, `gh run watch`, or an `until` loop polling `gh run
 // list|view`. A loop on a background task's output file (`tasks/<id>.output`)
 // is that task's kind (profileOf)
-export const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
-export const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b|\buntil\b[^\n]*\bgh\s+run\s+(list|view)\b/;
+const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
+const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b|\buntil\b[^\n]*\bgh\s+run\s+(list|view)\b/;
 const BASH = [
   ["CI", new RegExp(String.raw`${CI_RUN.source}|\bgh\s+run\s+(view|list)\b`)],
   ["tests", new RegExp(String.raw`\buntil\b[\s\S]*\b(rc|RC)=|${TEST_RUN.source}`)],
@@ -268,9 +268,25 @@ const stageOf = (starts, at) =>
 
 // an agent's transcript, beside its session's: <session>/subagents/agent-<id>.jsonl
 export const agentTranscript = (sessionTranscript, agent) => join(sessionTranscript.replace(/\.jsonl$/, ""), "subagents", `agent-${agent}.jsonl`);
+// every agent's transcript written to since `since` (ms), with its id, under ~/.claude/projects
+export const agentTranscripts = (since) => {
+  const projects = join(homedir(), ".claude/projects");
+  const found = [];
+  for (const project of existsSync(projects) ? readdirSync(projects) : [])
+    for (const session of readdirSync(join(projects, project))) {
+      const folder = join(projects, project, session, "subagents");
+      if (!existsSync(folder)) continue;
+      for (const name of readdirSync(folder)) {
+        const path = join(folder, name);
+        if (/^agent-\w+\.jsonl$/.test(name) && statSync(path).mtimeMs >= since) found.push({ path, id: name.slice(6, -6) });
+      }
+    }
+  return found;
+};
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
-const PR_CREATE = prStep("create");
-const PR_STEPS = prStep("create", "ready", "edit");
+// any `gh pr` step, its verb; `happened` lists the ones that make or move a PR
+const PR_ANY = prStep("[a-z]+");
+const PR_STEPS = ["create", "ready", "edit"];
 // an agent's notes outside a git dir, which no build is: the process
 // layer's inboxes (a doc note found outside a branch) and its memory
 const NOTES = [".claude/process/", ".claude/projects/"].map((folder) => join(homedir(), folder));
@@ -284,7 +300,7 @@ const uxPass = (outputs) =>
 
 // the stage a call starts, given the stages already started (a call that
 // failed starts none: profileOf leaves it out)
-const stageAt = ({ name, input }, started) => {
+const stageAt = ({ name, input, pr }, started) => {
   const type = name === "Agent" ? input?.subagent_type : undefined;
   const outputs = type ? reviewFiles(input?.prompt) : [];
   // a phase run as a fresh agent (the change skill's Phases): the build's
@@ -303,12 +319,12 @@ const stageAt = ({ name, input }, started) => {
   // a design pass that runs once the build has begun stays build: stages start once, in order
   if (type === "ux-reviewer" && uxPass(outputs) !== "shots" && !started.has("build") && !started.has("review")) return "design review";
   if (TOOLS.edits.includes(name) && started.has("plan review") && !own(input?.file_path) && !note(input?.file_path)) return "build";
-  if (name === "Bash" && masked(String(input?.command ?? "")).search(PR_CREATE) >= 0) return "PR";
+  if (pr?.includes("create")) return "PR";
 };
 
 // `git commit` run as a command (not a message or a script that mentions
 // it), in the masked text, as prStep reads `gh pr`
-export const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
+const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
 // an agent a round of review sends (the change skill's Review)
 export const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 
@@ -467,15 +483,31 @@ const answersOf = (subject) => [...new Set([...String(subject ?? "").matchAll(ne
 const retryKey = (call) => {
   const input = call.input ?? {};
   if (call.name === "Bash") {
-    const command = masked(String(input.command ?? ""));
-    const verb = [...command.matchAll(PR_STEPS)][0]?.[1];
+    const verb = call.pr?.find((one) => PR_STEPS.includes(one));
     if (verb) return `gh pr ${verb}`;
-    if (COMMIT.test(command)) return "git commit";
+    if (call.commit) return "git commit";
     return `$ ${String(input.command ?? "").replace(/^cd [^;&]+(;|&&)\s*/, "").trim().split(/\s+/)[0]}`;
   }
   if (TOOLS.edits.includes(call.name)) return `edit ${input.file_path ?? input.notebook_path}`;
   if (call.name === "Agent") return `Agent ${input.subagent_type ?? "general-purpose"}`;
   return call.name;
+};
+
+// What a command did, as everything that reads calls counts it: a test run
+// and a CI check (a call of that kind whose command runs one), a `git
+// commit`, and the `gh pr` steps by verb. callsOf sets them once on each
+// call (with its kind); profileOf's `happened` and repeats.mjs read them.
+export const factsOf = (call) => {
+  if (call.name !== "Bash") return {};
+  const command = String(call.input?.command ?? "");
+  const hidden = masked(command);
+  const pr = [...hidden.matchAll(PR_ANY)].map((match) => match[1]);
+  return {
+    ...(call.kind === "tests" && TEST_RUN.test(command) && { test: true }),
+    ...(call.kind === "CI" && CI_RUN.test(command) && { ci: true }),
+    ...(COMMIT.test(hidden) && { commit: true }),
+    ...(pr.length && { pr }),
+  };
 };
 
 // One agent's steps from its transcript's rows, each with its calls (their
@@ -590,6 +622,7 @@ export const callsOf = (rows, cost) => {
       if (part.type === "tool_use") {
         const call = { name: part.name, input: part.input, at, cwd: row.cwd };
         call.kind = tasks.get(/\/tasks\/([\w-]+)\.output\b/.exec(String(part.input?.command ?? ""))?.[1])?.kind ?? kindOf(call);
+        Object.assign(call, factsOf(call));
         call.docs = docsOf(call, row.cwd).map((path) => nameOf(path, row.cwd));
         calls.set(part.id, call);
         step.calls.push(call);
@@ -655,10 +688,10 @@ export const profileOf = (rows, cost) => {
       for (const [one, item] of unretried) if (one === key) item.retried = at;
       unretried = unretried.filter(([, item]) => item.retried === undefined);
       const command = call.name === "Bash" ? String(call.input?.command ?? "") : "";
-      if (call.kind === "tests" && TEST_RUN.test(command)) {
+      if (call.test) {
         happened.push({ what: "tests", at, passed: testsPassed(call, command), ms: ended(call) });
       }
-      if (call.kind === "CI" && CI_RUN.test(command)) {
+      if (call.ci) {
         const result = ciResult(call, command);
         if (result === "failed") ciFailed = true;
         if (result === "passed") ciFailed = false;
@@ -686,7 +719,7 @@ export const profileOf = (rows, cost) => {
       const hidden = masked(command);
       // a sha seen before is a commit made earlier (by this agent, or one a
       // log printed after a hook stopped this one): it made none
-      for (const made of COMMIT.test(hidden) ? commitsOf(call, hidden) : []) {
+      for (const made of call.commit ? commitsOf(call, hidden) : []) {
         const seen = made.sha?.slice(0, 7);
         if (seen && shas.has(seen)) continue;
         if (seen) shas.add(seen);
@@ -695,7 +728,8 @@ export const profileOf = (rows, cost) => {
         happened.push(commit);
       }
       for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "signal", at, kind, id });
-      for (const [match, action] of hidden.matchAll(PR_STEPS)) {
+      for (const [match, action] of hidden.matchAll(PR_ANY)) {
+        if (!PR_STEPS.includes(action)) continue;
         const made = action === "create" ? /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(call.text ?? "") : null;
         const number = action === "create" ? made?.[2] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
         happened.push({ what: "pr", at, action, number: number ? Number(number) : null, ...(made && { repo: made[1] }) });

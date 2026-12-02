@@ -29,9 +29,9 @@
 //
 // A call is reduced once, the same for the rules, a labeller and the
 // fixtures, which this public repo commits: its tool, steps.mjs's kind,
-// how it went (a turn-down by TURNED_DOWN's label, or "other"), what the
-// code's own matchers say it did (a `gh pr` verb by lib's prStep, a commit
-// by COMMIT, a test run or CI check as steps.mjs's happened counts them),
+// how it went (a turn-down by TURNED_DOWN's label, or "other"), what it
+// did (steps.mjs's factsOf: a `gh pr` verb, a commit, a test run or CI
+// check, as profileOf's happened counts them),
 // the shapes of the files it names, and its words: each kept only when on
 // a fixed list of programs, subcommands, scripts and flags, every other
 // word a "·". So no text an agent typed (a message, a name, a key) leaves
@@ -45,22 +45,22 @@
 // from a labeller that read the rules (repeats-jobs.json or this file) are
 // turned down. The kept labels and their calls, less their words, which no
 // rule matches on, are fixtures/repeats-labels.json, which the hooks tests
-// hold to the bar; a month's new labels are scored with it and kept into it
-// (--score <the fixture>,<the new folder> --keep <the fixture>).
+// hold to the bar; a month's new labels, rendered with --set <YYYY-MM>, are
+// scored as their own set beside it, then kept into it (--score <the
+// fixture>,<the new folder> --keep <the fixture>).
 //
 // Agents only: a main session's turns are left out, as its work has no one
 // goal to count.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { flagsOf, jsonLines, masked, prStep } from "./lib.mjs";
-import { CI_RUN, COMMIT, callsOf, TEST_RUN, TURNED_DOWN } from "./steps.mjs";
-import { cost as weigh, ledger } from "./usage.mjs";
+import { flagsOf, jsonLines, masked } from "./lib.mjs";
+import { agentTranscripts as transcripts, callsOf, TURNED_DOWN } from "./steps.mjs";
+import { ledger, percent, short, cost as weigh } from "./usage.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PROJECTS = join(homedir(), ".claude/projects");
 const OUT = join(homedir(), ".claude/process/repeats");
 const DAY = 24 * 3600 * 1000;
 export const JOBS = JSON.parse(readFileSync(join(HERE, "repeats-jobs.json"), "utf8")).jobs;
@@ -72,8 +72,10 @@ const MECHANICAL = ["CI", "tests", "waits", "checks", "git", "other bash"];
 
 // --- a call, reduced ------------------------------------------------------
 // the words a reduced command keeps: programs, their subcommands, and the
-// repos' scripts (empire-cleaning's package.json); with flags (no value),
-// numbers of up to 4 digits, the hooks' own scripts, and file shapes
+// repos' scripts (empire-cleaning's package.json); with flags (a long one
+// cut at its `=`, a short cluster of up to 4 letters: nothing glued on,
+// as `-pHunter2` would be), numbers of up to 4 digits, the hooks' own
+// scripts, and file shapes
 const WORDS = new Set(
   [
     // programs and shell words
@@ -104,8 +106,9 @@ export const shapeOf = (path) => {
 };
 const wordOf = (word) => {
   if (WORDS.has(word) || /^\d{1,4}$/.test(word)) return word;
-  const flag = /^(--?[a-zA-Z][\w-]*)(=.*)?$/.exec(word);
-  if (flag && flag[1].length <= 24) return flag[1];
+  const long = /^(--[a-z][a-z-]*)(=.*)?$/.exec(word);
+  if (long && long[1].length <= 24) return long[1];
+  if (/^-[a-zA-Z]{1,4}$/.test(word)) return word;
   if (/[/.]/.test(word) && !/["'`$]/.test(word)) return `<${shapeOf(word)}>`;
   return "·";
 };
@@ -120,8 +123,15 @@ export const wordsOf = (command) =>
     .filter((word, i, all) => word !== "·" || all[i - 1] !== "·")
     .join(" ");
 // the programs a reduced command runs, `git push`, `gh pr`, `pnpm
-// test:change`, `node usage.mjs`: what the rules and the digest group by
+// test:change`, `node usage.mjs`: what the rules and the digest group by.
+// A head is only listed words, a hook's file name and headOf's two flags
+// (never another flag or a number, which could be anything glued to a
+// dash), so it is safe to commit (D43).
 const LEAD = new Set(["·", "timeout", "env", "command", "nohup", "time", "exec", "if", "elif", "then", "else", "do", "while", "until", "!", "{"]);
+export const listed = (word) => WORDS.has(word) && /^[a-z]/.test(word);
+// the tools a package manager runs (`pnpm vitest`, `pnpm exec vitest`,
+// `npx vitest`), each read as the tool
+const BINS = new Set(["tsx", "oxlint", "tsc", "eslint", "prettier", "vitest", "playwright", "knip"]);
 // a formatter or linter that rewrites files (`prettier --write`) does
 // another job than one that checks them; `node --test` runs tests
 const headOf = (program, rest) =>
@@ -130,6 +140,17 @@ const headOf = (program, rest) =>
     : program === "node" && rest.includes("--test")
       ? "node --test"
       : program;
+// the first word after a program's flags and their values (`git -C <path>
+// push`, `gh -R · pr`, `pnpm --filter · test:change`): a flag's value is
+// a word after it that is no flag and not listed
+const subcommandOf = (rest) => {
+  let k = 0;
+  while (rest[k]?.startsWith("-")) {
+    k++;
+    if (rest[k] !== undefined && !rest[k].startsWith("-") && !listed(rest[k])) k++;
+  }
+  return rest[k];
+};
 export const headsOf = (words) =>
   words
     .split(/ (?:(?:&&|\|\||\$\(|[;|()]) )+/)
@@ -138,22 +159,23 @@ export const headsOf = (words) =>
       let i = 0;
       while (i < all.length && (LEAD.has(all[i]) || (/^\d+$/.test(all[i]) && all[i - 1] === "timeout"))) i++;
       const [program, ...rest] = all.slice(i);
-      if (!program || /^[·<>;&|()]/.test(program) || ["cd", "export", "echo", "true", "set", "fi", "done"].includes(program)) return null;
-      // gh's flags before its subcommand (`gh -R · pr`)
-      const next = rest.find((word, k) => !word.startsWith("-") && !(word === "·" && rest[k - 1]?.startsWith("-")));
-      // a tool run through its package manager (`pnpm -r --filter · exec tsc`,
-      // `npx vitest`) is that tool
-      const after = program === "npx" ? rest : program === "pnpm" && rest.includes("exec") ? rest.slice(rest.indexOf("exec") + 1) : null;
-      const tool = after?.find((word) => !word.startsWith("-"));
-      if (tool && WORDS.has(tool) && /^[a-z]/.test(tool)) return headOf(tool, after.slice(after.indexOf(tool) + 1));
+      if (!listed(program) || ["cd", "export", "echo", "true", "set", "fi", "done"].includes(program)) return null;
       if (["prettier", "eslint", "oxlint"].includes(program) || (program === "node" && rest.includes("--test"))) return headOf(program, rest);
-      if (["git", "gh", "pnpm", "npm"].includes(program) && next && WORDS.has(next) && /^[a-z]/.test(next)) return `${program} ${next}`;
-      if (["node", "bash", "sh"].includes(program) && next && HOOKS.has(next.replace(/^<|>$/g, ""))) return `${program} ${next.replace(/^<|>$/g, "")}`;
-      return program;
+      // a hook run by node or a shell (`node --permission … <usage.mjs>`)
+      const hook = ["node", "bash", "sh"].includes(program) && rest.map((word) => word.replace(/^<|>$/g, "")).find((word) => HOOKS.has(word));
+      if (hook) return `${program} ${hook}`;
+      if (!["git", "gh", "pnpm", "npm", "npx"].includes(program)) return program;
+      // a package script run by name (`pnpm --filter · run check`) is the script
+      const first = subcommandOf(rest);
+      const next = ["pnpm", "npm"].includes(program) && first === "run" ? subcommandOf(rest.slice(rest.indexOf("run") + 1)) : first;
+      // a tool run through its package manager is that tool
+      const after = program === "npx" ? rest.slice(rest.indexOf(next)) : ["exec", "dlx"].includes(next) ? rest.slice(rest.indexOf(next) + 1) : BINS.has(next) ? rest.slice(rest.indexOf(next)) : null;
+      const tool = after && subcommandOf(after);
+      if (BINS.has(tool)) return headOf(tool, after.slice(after.indexOf(tool) + 1));
+      return listed(next) && program !== "npx" ? `${program} ${next}` : program;
     })
     .filter(Boolean);
 
-const PR = prStep("[a-z]+");
 // a call as everything here sees it (the header's "reduced")
 export const reduce = (call, at, share) => {
   const input = call.input ?? {};
@@ -166,12 +188,8 @@ export const reduce = (call, at, share) => {
   if (call.name === "Bash") {
     one.words = wordsOf(command);
     one.heads = headsOf(one.words);
-    const pr = [...hidden.matchAll(PR)].map((match) => match[1]);
-    if (pr.length) one.pr = pr;
-    if (COMMIT.test(hidden)) one.commit = true;
-    // as steps.mjs's happened counts a test run and a CI check
-    if (call.kind === "tests" && TEST_RUN.test(command)) one.test = true;
-    if (call.kind === "CI" && CI_RUN.test(command)) one.ci = true;
+    // what it did, as callsOf's factsOf set it
+    for (const fact of ["pr", "commit", "test", "ci"]) if (call[fact]) one[fact] = call[fact];
     const files = [...new Set(hidden.split(/[\s;|&()<>=]+/).filter((word) => /[/.]/.test(word) && !/["'`$]/.test(word)).map(shapeOf))].filter((shape) => SHAPES.some(([name]) => name === shape));
     if (files.length) one.files = files;
   } else if (input.file_path ?? input.notebook_path) one.files = [shapeOf(input.file_path ?? input.notebook_path)];
@@ -185,20 +203,6 @@ export const reducedOf = (steps) =>
   steps.flatMap((step, s) => step.calls.map((call, c) => reduce(call, `${s + 1}.${c + 1}`, Math.round((step.reread + step.output) / step.calls.length))));
 
 // --- agents ---------------------------------------------------------------
-// the agent transcripts written to since `since`, each with its id
-const transcripts = (since) => {
-  const found = [];
-  for (const project of existsSync(PROJECTS) ? readdirSync(PROJECTS) : [])
-    for (const session of readdirSync(join(PROJECTS, project))) {
-      const folder = join(PROJECTS, project, session, "subagents");
-      if (!existsSync(folder)) continue;
-      for (const name of readdirSync(folder)) {
-        const path = join(folder, name);
-        if (/^agent-\w+\.jsonl$/.test(name) && statSync(path).mtimeMs >= since) found.push({ path, id: name.slice(6, -6) });
-      }
-    }
-  return found;
-};
 // an agent from its transcript: its id, type (meta.json), start, whole
 // cost (replies included), and calls
 const agentOf = ({ path, id }) => {
@@ -236,12 +240,15 @@ const stepOf = (at) => Number(at.split(".")[0]);
 const shapeOfCall = (call) => `${call.tool} ${call.words ?? (call.files ?? []).join(" ")}`;
 
 // One job's episodes in one agent's calls. An episode opens at a member
-// the job's `starts` match (any member, with none given); takes each member
+// the job's `starts` match (with none given, a member rule marked
+// `start`; with neither, any member); takes each member
 // after it; and closes at a call its `ends` match (taken, if a member), or
 // once `idle` steps pass with no member, or at the agent's end. A call
 // its `except` match is no member. One with
 // no member its `needs` match, when given, is dropped.
 export const episodesOf = (calls, job) => {
+  const marked = job.members.filter((rule) => rule.start);
+  const starts = job.starts ?? (marked.length ? marked : undefined);
   const episodes = [];
   let open = null;
   const close = () => {
@@ -280,7 +287,7 @@ export const episodesOf = (calls, job) => {
       if (ends) close();
       continue;
     }
-    if (!open && job.starts && !any(job.starts, call)) continue;
+    if (!open && starts && !any(starts, call)) continue;
     open ??= { members: [], last: 0 };
     open.members.push(call);
     open.last = stepOf(call.at);
@@ -291,8 +298,6 @@ export const episodesOf = (calls, job) => {
 };
 
 // --- count ----------------------------------------------------------------
-const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n)));
-const share = (part, whole) => (whole ? `${((100 * part) / whole).toFixed(1)}%` : "-");
 const median = (numbers) => {
   const sorted = [...numbers].sort((a, b) => a - b);
   return sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : 0;
@@ -353,13 +358,13 @@ const tableOf = (count, since, until) => {
     "",
     "Project: dotfiles",
     "",
-    `${count.agents} agents, ${short(count.cost)} weighted. Hand-built share (deterministic jobs done by hand, of all agent cost): **${share(count.hand, count.cost)}**. In no named job: ${share(count.unnamed, count.cost)} of all agent cost, ${share(count.mechanicalUnnamed, count.mechanical)} of its mechanical calls' (${MECHANICAL.join(", ")}).`,
+    `${count.agents} agents, ${short(count.cost)} weighted. Hand-built share (deterministic jobs done by hand, of all agent cost): **${percent(count.hand, count.cost)}**. In no named job: ${percent(count.unnamed, count.cost)} of all agent cost, ${percent(count.mechanicalUnnamed, count.mechanical)} of its mechanical calls' (${MECHANICAL.join(", ")}).`,
     "",
     "| job | agents | episodes | median steps | loops | turned down | cost | share | by hand (episodes, cost, loops each) | scripted (episodes, cost, loops each) |",
     "|---|---|---|---|---|---|---|---|---|---|",
     ...count.jobs.map((job) => {
       const side = (one) => `${one.episodes}, ${short(one.cost)}, ${perEpisode(one)}`;
-      return `| ${job.name} | ${job.agents} | ${job.episodes} | ${job.steps} | ${job.loops} | ${job.turnedDown} | ${short(job.cost)} | ${share(job.cost, count.cost)} | ${side(job.hand)} | ${side(job.scripted)} |`;
+      return `| ${job.name} | ${job.agents} | ${job.episodes} | ${job.steps} | ${job.loops} | ${job.turnedDown} | ${short(job.cost)} | ${percent(job.cost, count.cost)} | ${side(job.hand)} | ${side(job.scripted)} |`;
     }),
     ...(broken.length
       ? [
@@ -456,8 +461,8 @@ export const scoreOf = (fixtures, job, set) => {
 };
 export const meets = (score) => score.caught >= BAR.caught && score.extras <= BAR.extras && score.cost <= BAR.cost;
 
-// the labeller that wrote `labels` (its transcript holds a Write of it),
-// and whether it read the rules
+// the labeller that wrote `labels`, a full path (its transcript holds a
+// Write of it), and whether it read the rules
 const RULES = /repeats-jobs\.json|hooks\/repeats\.mjs|\brepeats\.mjs\b/;
 const sawRules = (labels) => {
   const since = statSync(labels).mtimeMs - DAY;
@@ -474,7 +479,8 @@ const sawRules = (labels) => {
 
 // a --render folder (calls.json, and each labeller's labels-*.json) or a
 // fixtures file, as one: { agents, labels: { <job>: { <agent>: [episodes] } } }
-const loadOf = (path) => {
+const loadOf = (given) => {
+  const path = resolve(given);
   if (!statSync(path).isDirectory()) return { fixtures: JSON.parse(readFileSync(path, "utf8")), notes: [] };
   const fixtures = JSON.parse(readFileSync(join(path, "calls.json"), "utf8"));
   fixtures.labels = {};
@@ -486,7 +492,11 @@ const loadOf = (path) => {
       notes.push(`turned down ${name}: its labeller (${agent}) read the rules`);
       continue;
     }
-    if (!agent) notes.push(`${name}: no labeller's transcript found to check what it read`);
+    // labels whose labeller isn't found can't be checked: out too
+    if (!agent) {
+      notes.push(`turned down ${name}: no labeller's transcript holds a Write of it, so what it read can't be checked`);
+      continue;
+    }
     const { job, agents } = JSON.parse(readFileSync(file, "utf8"));
     for (const { agent: id, episodes } of agents) (fixtures.labels[job] ??= {})[id] = episodes.map(({ calls }) => ({ calls }));
   }

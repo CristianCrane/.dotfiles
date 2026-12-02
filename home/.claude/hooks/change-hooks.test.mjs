@@ -1511,7 +1511,7 @@ test("capture --report: one signal per cause of a process review", () => {
   assert.match(bad.stderr, /^capture: the report needs a Project: line /);
   assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 2);
   // the repeats-finder's proposals (and repeats.mjs --save's table) go in
-  // the same way, their source repeats
+  // the same way, their source jobs
   writeFileSync(
     report,
     [
@@ -1533,7 +1533,7 @@ test("capture --report: one signal per cause of a process review", () => {
   assert.deepEqual(
     { source: proposal.source, project: proposal.project, proposed: proposal.proposed, note: proposal.note },
     {
-      source: "repeats",
+      source: "jobs",
       project: "dotfiles",
       proposed: "name it in repeats-jobs.json and label it",
       note: `Take screenshots for a PR: 30 runs in 9 agents, 2.1M weighted, built by hand (repeated work, proposals 2026-12-09, cause 1: ${report})`,
@@ -3384,7 +3384,7 @@ describe("usage", () => {
     const env = { ...process.env, HOME: scratchDir() };
     const ran = spawnSync(process.execPath, [join(linked, "usage.mjs"), "--record", "nobody"], { encoding: "utf8", env });
     assert.equal(ran.stdout, "No steps recorded for agent nobody.\n");
-    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(join(linked, "usage.mjs"))}).then((usage) => console.log(typeof usage.cost, typeof usage.ledger, typeof usage.transcriptOf))`], { encoding: "utf8", env });
+    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(join(linked, "usage.mjs"))}).then((usage) => console.log(typeof usage.cost, typeof usage.ledger, typeof usage.short))`], { encoding: "utf8", env });
     assert.equal(imported.stdout, "function function function\n");
   });
 
@@ -4893,8 +4893,12 @@ describe("git hooks", () => {
 describe("repeats", async () => {
   const repeats = await import("./repeats.mjs");
   const [PR, PROVE] = ["branch to ready PR", "prove a change"].map((name) => repeats.JOBS.find((job) => job.name === name));
-  // calls as steps.mjs hands them over, one a step, each costing 10
-  const callsOf = (list) => list.map(([name, input, more = {}], i) => repeats.reduce({ name, input, ...more }, `${i + 1}.1`, 10));
+  // calls as steps.mjs's callsOf hands them over (with factsOf's facts), one a step, each costing 10
+  const callsOf = (list) =>
+    list.map(([name, input, more = {}], i) => {
+      const call = { name, input, ...more };
+      return repeats.reduce({ ...call, ...steps.factsOf(call) }, `${i + 1}.1`, 10);
+    });
   const bash = (command, kind, more = {}) => ["Bash", { command }, { kind, ...more }];
 
   test("a call keeps only listed words, flags without values, and shapes", () => {
@@ -4904,6 +4908,33 @@ describe("repeats", async () => {
     const [write] = callsOf([["Write", { file_path: "/home/jen/clients/maria-lopez.md", content: "Maria" }, { kind: "edits" }]]);
     assert.deepEqual(write.files, [".md"]);
     assert.doesNotMatch(JSON.stringify(write), /maria|Maria|jen/);
+    // a value glued to a flag is no flag; a head, the one field the fixture
+    // keeps of a command, holds listed words alone
+    const [glued] = callsOf([bash("mysql -pHunter2 -Upostgres --maria-lopez && -v1060 x", "other bash")]);
+    assert.doesNotMatch(glued.words, /Hunter2|postgres|1060/);
+    const { words, ...kept } = glued;
+    assert.doesNotMatch(JSON.stringify(kept), /Hunter2|postgres|maria|1060/);
+    assert.deepEqual(glued.heads, []);
+  });
+
+  test("a program has one head, however its flags or package manager run it", () => {
+    const heads = (command) => repeats.headsOf(repeats.wordsOf(command));
+    for (const [command, head] of [
+      ["git -C /w/repo push -u origin b", "git push"],
+      ["gh -R owner/repo pr view 12", "gh pr"],
+      ["pnpm --filter @empire-cleaning/web test:change schedule", "pnpm test:change"],
+      ["pnpm --workspace-concurrency 1 test", "pnpm test"],
+      ["pnpm vitest run a.test.ts", "vitest"],
+      ["pnpm exec vitest run", "vitest"],
+      ["npx vitest", "vitest"],
+      ["pnpm tsc --noEmit", "tsc"],
+      ["pnpm prettier --write .", "prettier --write"],
+      ["node --permission --allow-fs-read=* ~/.claude/hooks/usage.mjs --record a1", "node usage.mjs"],
+      ["git diff main -- test", "git diff"],
+      ["node --test --test-name-pattern x change-hooks.test.mjs", "node --test"],
+      ["pnpm --filter @empire-cleaning/web run check", "pnpm check"],
+    ])
+      assert.deepEqual(heads(command), [head], command);
   });
 
   test("a PR episode needs its body written or a PR opened: a push alone is none", () => {
@@ -4940,6 +4971,23 @@ describe("repeats", async () => {
     );
   });
 
+  test("a job's starts can be its members marked start", () => {
+    const job = { name: "j", members: [{ heads: "vitest", start: true }, { heads: "tail" }], idle: 5 };
+    const calls = callsOf([bash("tail -5 a.log", "reading"), bash("pnpm vitest", "tests"), bash("tail -5 a.log", "reading")]);
+    assert.deepEqual(repeats.episodesOf(calls, job).map((episode) => episode.members), [["2.1", "3.1"]]);
+  });
+
+  test("labels whose labeller can't be found are turned down, the folder given relative", () => {
+    const home = scratchDir();
+    const folder = join(home, "labels");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "calls.json"), JSON.stringify({ agents: [{ id: "a1", type: "builder", calls: callsOf([bash("pnpm vitest", "tests")]) }] }));
+    writeFileSync(join(folder, "labels-prove.json"), JSON.stringify({ job: "prove a change", agents: [{ agent: "a1", episodes: [{ calls: ["1.1"] }] }] }));
+    const ran = spawnSync(process.execPath, [join(HOOKS, "repeats.mjs"), "--score", "labels"], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
+    assert.match(ran.stdout, /^turned down labels-prove\.json: no labeller's transcript/m);
+    assert.doesNotMatch(ran.stdout, /prove a change/);
+  });
+
   test("the kept labels meet the bar for each job, in each set", () => {
     const fixtures = JSON.parse(readFileSync(join(HOOKS, "fixtures/repeats-labels.json"), "utf8"));
     for (const job of repeats.JOBS)
@@ -4947,8 +4995,14 @@ describe("repeats", async () => {
         const score = repeats.scoreOf(fixtures, job, set);
         if (score.agents) assert.ok(repeats.meets(score), `${job.name} (${set ?? "all"}): ${JSON.stringify({ caught: score.caught, extras: score.extras, cost: score.cost })}`);
       }
-    // it keeps no words, which no rule matches on
+    // it keeps no words, which no rule matches on, and its heads hold only
+    // listed words, a hook's file name and headOf's two flags (D43)
     assert.ok(fixtures.agents.every((agent) => agent.calls.every((call) => call.words === undefined)));
+    const hooks = new Set(readdirSync(HOOKS));
+    const unsafe = fixtures.agents
+      .flatMap((agent) => agent.calls.flatMap((call) => call.heads ?? []))
+      .filter((head) => !head.split(" ").every((word) => repeats.listed(word) || hooks.has(word) || ["--test", "--write"].includes(word)));
+    assert.deepEqual([...new Set(unsafe)], []);
   });
 
   test("the digest groups a run by the program it spent most on, and says what its groups reach", () => {

@@ -1,5 +1,5 @@
 {
-  "about": "The jobs repeats.mjs counts (its header says how). Each: name; description, the plain words a labeller gets (never the rules); deterministic, whether a script could do it all (the hand-built share counts these); members, the calls that are the job's; except, calls that are never members; needs, a member an episode must hold to count (any, if left out); starts, the members an episode may open at (any, if left out); ends, a call that closes it (taken when a member); idle, the steps with no member that close it; scripted, a member that means a script did it. A rule matches a call when each field it gives does, over the call as repeats.mjs reduces it: tool, kind (steps.mjs's kindOf), status (ok, failed, turned down), one or a list; pr (the gh pr verbs lib's prStep finds), heads (the programs it runs, as `git push` or `pnpm test:change`), files (pr-body, log, task-output, test-report), any of a list; commit (steps.mjs's COMMIT), test and ci (a test run or CI check, as steps.mjs's happened counts them), true.",
+  "about": "The jobs repeats.mjs counts (its header says how). Each: name; description, the plain words a labeller gets (never the rules); deterministic, whether a script could do it all (the hand-built share counts these); members, the calls that are the job's; except, calls that are never members; needs, a member an episode must hold to count (any, if left out); starts, the members an episode may open at (if left out, the member rules marked \"start\": true; with none marked, any member); ends, a call that closes it (taken when a member); idle, the steps with no member that close it; scripted, a member that means a script did it. A rule matches a call when each field it gives does, over the call as repeats.mjs reduces it: tool, kind (steps.mjs's kindOf), status (ok, failed, turned down), one or a list; pr (its gh pr verbs), heads (the programs it runs, as `git push` or `pnpm test:change`), files (pr-body, log, task-output, test-report), any of a list; commit, test and ci (a git commit, a test run, a CI check), true: pr, commit, test and ci are steps.mjs's factsOf, as profileOf's happened counts them.",
   "jobs": [
     {
       "name": "branch to ready PR",
@@ -105,6 +105,7 @@
       "deterministic": true,
       "members": [
         {
+          "start": true,
           "heads": [
             "tsc",
             "eslint",
@@ -157,33 +158,6 @@
       "except": [
         {
           "kind": "CI"
-        }
-      ],
-      "starts": [
-        {
-          "heads": [
-            "tsc",
-            "eslint",
-            "oxlint",
-            "prettier",
-            "vitest",
-            "playwright",
-            "node --test",
-            "pnpm test",
-            "pnpm test:change",
-            "pnpm test:quick",
-            "pnpm test:full",
-            "pnpm e2e",
-            "pnpm lint",
-            "pnpm lint:unused",
-            "pnpm typecheck",
-            "pnpm check",
-            "pnpm check:packages",
-            "pnpm format:check",
-            "pnpm build",
-            "pnpm knip",
-            "node docs.mjs"
-          ]
         }
       ],
       "ends": [

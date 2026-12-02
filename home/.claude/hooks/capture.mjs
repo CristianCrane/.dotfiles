@@ -110,7 +110,7 @@ if (values.report !== undefined) {
   // the heading names the source, and how each signal's note says where it came from
   const heading = report.match(/^# (Process review|Repeated work): (.+)$/m);
   const work = heading?.[1] === "Process review" ? heading[2].match(/^(\S+?),/)?.[1] : heading?.[2].trim();
-  const [source, from] = heading?.[1] === "Process review" ? ["review", `process review of ${work}`] : ["repeats", `repeated work, ${work}`];
+  const [source, from] = heading?.[1] === "Process review" ? ["review", `process review of ${work}`] : ["jobs", `repeated work, ${work}`];
   const causes = causesOf(report);
   const wrong = [
     !project && "a Project: line",
