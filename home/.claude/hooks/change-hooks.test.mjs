@@ -1344,6 +1344,22 @@ test("reviewer-gate: the curator writes only its output, and runs only readers",
   assert.match(run({ command: "pnpm test" }), /^The curator runs only commands that read: /);
 });
 
+// the process-reviewer, held as the curator is: its report under
+// ~/.claude/process/reviews, and commands that read (its record from
+// `node --permission`)
+test("reviewer-gate: the process-reviewer writes only its report, and runs only readers", () => {
+  const home = scratchDir();
+  const run = (tool_input) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "process-reviewer", tool_input }, { env: { ...process.env, HOME: home } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  assert.equal(run({ file_path: join(home, ".claude/process/reviews/o-r-7.md"), content: "x" }), "");
+  for (const path of [".claude/process/inbox.jsonl", ".claude/process/reviews", ".claude/process/curator/x.md"])
+    assert.match(run({ file_path: join(home, path), content: "x" }), /^The process-reviewer writes only its report: the path you were given, under .*\.claude\/process\/reviews\. /, path);
+  assert.equal(run({ command: "node --permission --allow-fs-read='*' ~/.claude/hooks/usage.mjs --record a1 | jq '.happened[] | select(.what == \"review\")'" }), "");
+  assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), /^The process-reviewer runs only commands that read: /);
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1453,6 +1469,50 @@ test("capture: one signal to the inbox, and nothing for a bad call", () => {
     assert.match(bad.stderr, /^capture: /);
   }
   assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 1);
+});
+
+// a process review's report goes in whole: one cost signal per cause, its
+// project the report's own; a report missing what it needs writes nothing
+test("capture --report: one signal per cause of a process review", () => {
+  const home = scratchDir();
+  const inbox = join(home, ".claude/process/inbox.jsonl");
+  const report = join(home, "o-r-7.md");
+  const capture = () => runHook("capture", undefined, { args: ["--report", report], cwd: home, env: { ...process.env, HOME: home, CLAUDE_CODE_SESSION_ID: "s1" } });
+  writeFileSync(
+    report,
+    [
+      "# Process review: o/r#7, a title",
+      "Project: r",
+      "Workstream: a1 · merged 2026-12-02",
+      "",
+      "## Causes",
+      "1. **The design review has no check for where a rule runs** (40% of the cost; first time)",
+      "   What churned: six passes",
+      "   Fix: the ui skill's design review asks where each rule runs; saves ~3 passes",
+      "2. **A gate turned down a rename** (5%; first time)",
+      "   Fix: drop the rule",
+      "",
+      "## Not explained",
+      "1. **not a cause** here",
+      "   Fix: nothing",
+    ].join("\n"),
+  );
+  const ran = capture();
+  assert.equal(ran.status, 0, ran.stderr);
+  const signals = readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  assert.match(ran.stdout, new RegExp(`^captured 2 cost signals \\(${signals.map((s) => s.id).join(", ")}\\) in `));
+  assert.deepEqual(
+    signals.map(({ id, at, ...rest }) => rest),
+    [
+      { session: "s1", project: "r", source: "review", kind: "cost", said: "", proposed: "the ui skill's design review asks where each rule runs; saves ~3 passes", note: `The design review has no check for where a rule runs (process review of o/r#7, cause 1: ${report})` },
+      { session: "s1", project: "r", source: "review", kind: "cost", said: "", proposed: "drop the rule", note: `A gate turned down a rename (process review of o/r#7, cause 2: ${report})` },
+    ],
+  );
+  writeFileSync(report, "# Process review: o/r#7, a title\n\n## Causes\n1. **x**\n");
+  const bad = capture();
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^capture: the report needs a Project: line /);
+  assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 2);
 });
 
 // user-words.mjs gives a starting ux-reviewer the user's own words from
