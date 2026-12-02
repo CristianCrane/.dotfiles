@@ -76,7 +76,7 @@ Each is a reason the user gave when they overrode a call, written here once they
 ```
 capture ──> inbox ──> curator ──> the user's verdicts ──> log ──> applied by PR
 (pass, command,       (batch, every                (yes / no / edit;   (one commit
- lessons)              rules file in view)          fast path or        per change)
+ review)               rules file in view)          fast path or        per change)
                                                     weekly list)
 ```
 
@@ -90,14 +90,14 @@ Capture writes raw signals and decides nothing (D8). Three routes:
 
 - **The background pass** (step 2, not built yet): when a main session ends or compacts, a cheap fast model reads what's new and pulls out every candidate signal, wide net (D14, D15); at each session start, a catch-up for conversations that never ended cleanly. Main sessions only. It is its own script: `hooks/catch-up.mjs` is the dotfiles' fast-forward to `origin/main`, a different job.
 - **In the moment** (D16): `node ~/.claude/hooks/capture.mjs`, run by the main session when the user corrects it or either side flags something as important, as the main-session message says. `--help` gives its flags and its text's labelled lines.
-- **The `lessons` skill** (D20): at the end of each PR, the agent writes what the work cost, a signal per cost, with `capture.mjs --source lessons`, which also adds its line to the branch's lessons file (`- <cost> → inbox <id>`), the record the PR gate reads. It is agents' only route in: the pass reads main sessions only.
+- **The process review** (D33 to D40): once a workstream's PR merges, a fresh `process-reviewer` agent reads what happened in it (`usage.mjs --record`, the work's files, the PR, the inbox's signals about it, transcripts only at its churn points) and finds why it churned, down to a cause in the process a change could remove: a skill's line, a gate, a brief, an agent's setup, missing information or a tool, a rule that costs more than it catches included. Its report, under `~/.claude/process/reviews/`, ranks the causes by cost, each with its evidence and a fix (a drop included), and says whether an earlier report found it. `usage.mjs`'s prompt hook names to a main session, once a session, each merged PR whose report doesn't exist yet, from `process.json`'s `reviews.since`, and the main session starts a reviewer for each, two at a time; prune-merged keeps a merged worktree's `claude/` files in `~/.claude/process/work/<owner>-<name>/` for it. `capture.mjs --report <path>` then makes one signal per cause (`source: review`). It replaced the builders' own lessons (D20), which no gate waits for now: the `lessons` skill stays for a retro the user asks for.
 
 ### The inbox
 
 `~/.claude/process/inbox.jsonl`, local, never committed: its quotes can name clients (D13). It and memory (`~/.claude/projects`) have no backup: a sudden disk loss can cost up to a week of undecided signals, accepted for simplicity (D24, 2026-11-20); moving machines, the README says what to copy. One JSON object per line:
 
 ```
-{"id":"<8 hex>","at":"2026-11-19T21:30:00.000Z","session":"<session id>","project":"<repo or folder>","source":"capture|pass|lessons","kind":"correction|important|decision|retraction|repeat|frustration|cost","said":"<the user's words, quoted>","proposed":"<what Claude proposed or did>","note":"<one line of context>"}
+{"id":"<8 hex>","at":"2026-11-19T21:30:00.000Z","session":"<session id>","project":"<repo or folder>","source":"capture|pass|lessons|review","kind":"correction|important|decision|retraction|repeat|frustration|cost","said":"<the user's words, quoted>","proposed":"<what Claude proposed or did>","note":"<one line of context>"}
 ```
 
 The session is `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in every Bash command. The curator marks nothing in it; the log says which signals each entry decided, by their `id`. Beside the curator, the `ux-reviewer` reads the user's own words from it, those of the last 14 days for its repo, which `hooks/user-words.mjs` gives it at its start, locally, citing each by `id` and quoting none (L159).
@@ -119,6 +119,8 @@ A signal teaches a **lesson** only when all four hold:
 - **It's foundational:** it changes how work is approached, across many changes. A slip that cost one quick fix, a fact about one helper, or a snag (Form) is no lesson, even if it recurs. Few lessons, each heavy.
 
 **Prune** in the same change: a line the lesson replaces, contradicts or makes stale goes, as does a memory whose fact is now fixed or recorded elsewhere. Done when no two places hold one lesson.
+
+**A process review's causes** (D37) are decided right after the review, on the fast path below: the curator reads the report and its signals, and each fix it proposes reaches the user in the main session's next update as one yes/no; a minor one joins the weekly list.
 
 ### Verdicts
 
@@ -150,6 +152,8 @@ The user's judgement becomes the curator's, without one wrong call cascading (D1
 
 The main measure is learning (D2, D23): **repeats per week**, signals whose lesson the curator already logged, should fall. Health: signals captured, decided, the backlog, the oldest signal's age; zero captured is a failure, never quiet. After 8 weeks, if repeats aren't falling, the design is revisited. Size, tokens per PR and PR grades are guard rails.
 
+**Churn** (D38) says how much work is redone: per workstream, the share of its cost spent after the first review of its code, its late catches (found after the plan review) and its gate turn-downs, from `usage.mjs --record`'s `churn`; `--week` prints them per week. Its starting point, the week to 2026-12-02: a median 41% after the first review, 66% at stakes (refunds 2a, empire-cleaning #599: 57%; dotfiles #74: 65%). It should fall, as should a cause found again after its fix landed; after 8 weeks without a fall, the process review is revisited. Its first five reports (`process.json`'s `reviews.trial`) are a trial: the prompt hook then stops listing, and the user gets their costs with a proposed per-review limit before it runs on every workstream.
+
 The whole layer costs under 3% of the plan's week (D25), measured weekly (`node ~/.claude/hooks/usage.mjs`); over it, it trims itself and says so.
 
 ### The off switch
@@ -158,4 +162,4 @@ The whole layer costs under 3% of the plan's week (D25), measured weekly (`node 
 
 ### Build order
 
-D26. **Step 1** (built): this policy and its decision record, the inbox and `capture.mjs`, the curator, the `lessons` skill cut to noticing, the reviewer's guidance check, the off switch, the log's format; the first curator run reads the last 30 days of main sessions (D21). Its signals came from a one-off pass, run while building step 1: a cheap model over the user's own messages in each top-level transcript (`type` user, not `isMeta`, `origin.kind` human, as lib's userMessages reads them), each with Claude's turn before it, agents' transcripts left out; step 2's pass replaces it. The curator reads signals, never transcripts (D8). **Step 2**: the background pass and the size measure. **Step 3**: the weekly review with its list, the verdict log's tracking, the learning and health numbers, the cost cap, graduation.
+D26. **Step 1** (built): this policy and its decision record, the inbox and `capture.mjs`, the curator, the `lessons` skill cut to noticing, the reviewer's guidance check, the off switch, the log's format; the first curator run reads the last 30 days of main sessions (D21). Its signals came from a one-off pass, run while building step 1: a cheap model over the user's own messages in each top-level transcript (`type` user, not `isMeta`, `origin.kind` human, as lib's userMessages reads them), each with Claude's turn before it, agents' transcripts left out; step 2's pass replaces it. The curator reads signals, never transcripts (D8). **Step 2**: the background pass and the size measure. **Step 3**: the weekly review with its list, the verdict log's tracking, the learning and health numbers, the cost cap, graduation. **Step 4** (2026-12-02): the process review (D33 to D40), in its five-run trial.
