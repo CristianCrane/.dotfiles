@@ -33,13 +33,10 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { context, hook, jsonLines, unread } from "./lib.mjs";
-import { contextOf, counted, reads, single, tokensOf } from "./steps.mjs";
+import { agentTranscript, contextOf, counted, reads, single, tokensOf } from "./steps.mjs";
 
 const COOLDOWN = 10;
 const STATE = join(tmpdir(), "claude-reads");
-
-// the agent's transcript beside its session's: <session>/subagents/agent-<id>.jsonl
-const transcriptOf = ({ transcript_path, agent_id }) => join(transcript_path.replace(/\.jsonl$/, ""), "subagents", `agent-${agent_id}.jsonl`);
 
 // the last `want` steps of a transcript, oldest first, each its message id,
 // its calls' ids and its context's size; read from the end, a bigger tail each
@@ -62,7 +59,7 @@ const lastSteps = (transcript, want) => {
 
 hook((input) => {
   if (!input.agent_id || !input.transcript_path || !reads({ name: input.tool_name, input: input.tool_input })) return;
-  const steps = lastSteps(transcriptOf(input), COOLDOWN + 2);
+  const steps = lastSteps(agentTranscript(input.transcript_path, input.agent_id), COOLDOWN + 2);
   // the steps before this call's own; not written yet, its step is unknown
   const own = steps.findIndex((step) => step.calls.some((call) => call.id === input.tool_use_id));
   if (own < 0) return;

@@ -37,7 +37,7 @@
 //   its characters over CHARS_PER_TOKEN, at most the context's growth.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { dirOf, has, jsonLines, masked, positional } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
 import { reviewFiles } from "./lib.mjs";
@@ -210,6 +210,17 @@ const nameOf = (path, cwd) => {
 const textOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "");
 
 export const STAGES = ["survey", "plan review", "build", "review", "PR"];
+
+// the stage at `at`: the one started last by then, by its start's time
+// (`starts` as profileOf gives it, a stage to its start); before any, the survey
+export const stageOf = (starts, at) =>
+  Object.entries(starts)
+    .sort((a, b) => a[1] - b[1])
+    .filter(([, from]) => from <= at)
+    .at(-1)?.[0] ?? "survey";
+
+// an agent's transcript, beside its session's: <session>/subagents/agent-<id>.jsonl
+export const agentTranscript = (sessionTranscript, agent) => join(sessionTranscript.replace(/\.jsonl$/, ""), "subagents", `agent-${agent}.jsonl`);
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
 
 // the stage a call starts, given the stages already started
@@ -362,7 +373,7 @@ export const profileOf = (rows, cost) => {
     }
     bump(kinds, step.kind).held += step.output;
     const toolMs = Math.max(0, ...step.calls.map((call) => call.ms ?? 0));
-    const stage = [...started].filter(([, at]) => at <= step.at).at(-1)?.[0] ?? "survey";
+    const stage = stageOf(Object.fromEntries(started), step.at);
     for (const into of [bump(kinds, step.kind), bump(stages, stage), total]) {
       into.steps++;
       into.modelMs += step.modelMs;

@@ -125,7 +125,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, hook, jsonLines, lines, unread } from "./lib.mjs";
-import { contextOf, counted, profileOfFile, STAGES, tokensOf } from "./steps.mjs";
+import { contextOf, counted, profileOfFile, stageOf, STAGES, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
@@ -400,13 +400,11 @@ const breakdown = (id, { agents, steps, loads }) => {
   const all = root.cost + profiled.reduce((sum, agent) => sum + steps.get(agent).cost, 0);
   const share = (n, of = all) => `${of ? Math.round((100 * n) / of) : 0}%`;
   // the tree's cost by the root's stages, each agent below in the stage it began in
-  const starts = Object.entries(root.starts).sort((a, b) => a[1] - b[1]);
-  const stageOf = (at) => starts.filter(([, from]) => from <= at).at(-1)?.[0] ?? "survey";
   const stages = Object.fromEntries(STAGES.map((stage) => [stage, root.stages[stage]?.cost ?? 0]));
   const types = new Map();
   for (const agent of profiled) {
     const { from, cost } = steps.get(agent);
-    stages[stageOf(from)] += cost;
+    stages[stageOf(root.starts, from)] += cost;
     const type = agents.get(agent)?.type || "agent";
     const sum = types.get(type) ?? { n: 0, cost: 0, rows: [] };
     sum.n++;
