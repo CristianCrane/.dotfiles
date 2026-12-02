@@ -130,7 +130,7 @@
           },
           {
             "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --due",
+            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --due >/dev/null",
             "timeout": 120,
             "async": true
           }

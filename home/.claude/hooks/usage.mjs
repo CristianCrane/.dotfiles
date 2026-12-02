@@ -82,11 +82,11 @@
 // By hand:
 //
 //   node ~/.claude/hooks/usage.mjs --agent <id>             one workstream's What happened (`summary`), its Tokens line (its share of each window), then where it went (`breakdown`)
-//   node ~/.claude/hooks/usage.mjs --record <id>            what one workstream did, item by item, as JSON for a process review (`recordOf`)
+//   node ~/.claude/hooks/usage.mjs --record <id>[,<id>…]    what one workstream did, item by item, as JSON for a process review (`recordOf`); a change built in phases, each phase's, with the churn across them
 //   node ~/.claude/hooks/usage.mjs [--since <YYYY-MM-DD>]   each workstream and main session since then, in token counts and weighted (default: today)
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
 //   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
-//   node ~/.claude/hooks/usage.mjs --due                    the merged PRs due a process review, refreshed unless fresh (`refreshDue`, below; also an async UserPromptSubmit entry)
+//   node ~/.claude/hooks/usage.mjs --due                    the merged PRs due a process review, refreshed unless fresh (`refreshDue`, below; also an async UserPromptSubmit entry, its output dropped)
 //
 // A workstream is an agent with every agent it started in turn (its
 // change-reviewers, say).
@@ -131,7 +131,7 @@ import { availableParallelism, homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { context, flagsOf, githubRepo, hook, jsonLines, lines, lock, unread } from "./lib.mjs";
+import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, lock, projectOf, unread } from "./lib.mjs";
 import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
@@ -519,8 +519,8 @@ const found = (findings) => (findings ? (findings.ids.length ? plural(findings.i
 // item a review or agent joined to that agent's own cost (`childCost`)
 // and findings. For a process review to read (`--record`); times as ISO
 // strings. Null when `id` has no steps row.
-const recordOf = (id, { agents, steps }) => {
-  if (!steps.has(id)) return null;
+const recordOf = (ids, { agents, steps }) => {
+  if (!ids.length || !ids.every((id) => steps.has(id))) return null;
   const iso = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, ["at", "from", "to", "retried"].includes(key) && typeof value === "number" ? new Date(value).toISOString() : value]));
   const one = (agent) => {
     const row = steps.get(agent);
@@ -533,42 +533,55 @@ const recordOf = (id, { agents, steps }) => {
       : null;
     return { agent, type, description, parent, ...iso({ from: row.from, to: row.to }), cost: row.cost, ...(row.findings && { findings: row.findings }), happened };
   };
-  const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
-  return { ...one(id), churn: churnOf(id, { agents, steps }), below: below.map(one) };
+  const tree = (id) => ({ ...one(id), below: [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent)).map(one) });
+  const churn = churnOf(ids, { agents, steps });
+  if (ids.length > 1) return { churn, phases: ids.map(tree) };
+  const { below, ...root } = tree(ids[0]);
+  return { ...root, churn, below };
 };
 
 // How much of a workstream went on churn (the process review's measure,
-// the dotfiles' docs/process.md, Measures), from `id`'s steps row and the
-// agents below it, or null for a row recorded before `happened` was a list:
+// the dotfiles' docs/process.md, Measures), from the steps rows of `ids`
+// (a change built in phases has one top agent per phase: the change
+// skill, Phases) and the agents below each, or null when one was recorded
+// before `happened` was a list:
 // - `after`: the share of its cost spent from its first look at the diff
-//   (a review of the built work) on: the agent's own work and commits from
-//   then, and each agent below that started then. Null with no such look
+//   (a review of the built work, in any phase) on: each top agent's own
+//   work and commits from then, and each agent below that started then.
+//   Null with no such look
 // - `lateCatches`: the finding ids its commits answer (lib's FIXES; a
 //   plan's findings are fixed on the survey, not by a commit), and its
 //   commits that answer CI or follow a failed check
 // - `turnedDown`: its own turn-downs and its agents'
 // - `atStakes`: whether a critical-reviewer looked, for the weekly split
-const churnOf = (id, { agents, steps }) => {
-  const root = steps.get(id);
-  if (!Array.isArray(root?.happened)) return null;
-  const under = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
-  const below = under.map((agent) => steps.get(agent));
-  const all = root.cost + sumOf(below, "cost");
-  const items = root.happened;
-  const first = items.find((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look));
-  const at = first && new Date(first.at).getTime();
-  // when the agent started each agent below it, by the one of its own it went through
-  const started = new Map(items.filter((item) => item.agent).map((item) => [item.agent, new Date(item.at).getTime()]));
-  const startedAt = (agent) => {
-    const up = lineage(agents, agent);
-    return started.get(up[up.indexOf(id) - 1]) ?? new Date(steps.get(agent).from).getTime();
-  };
+const churnOf = (ids, { agents, steps }) => {
+  const roots = ids.map((id) => steps.get(id));
+  if (!roots.length || !roots.every((root) => Array.isArray(root?.happened))) return null;
+  const time = (at) => new Date(at).getTime();
+  const items = roots.flatMap((root) => root.happened);
+  const first = items.filter((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look)).sort((a, b) => time(a.at) - time(b.at))[0];
+  const at = first && time(first.at);
+  let all = 0;
+  let after = 0;
+  const turns = [];
+  for (const [i, id] of ids.entries()) {
+    const root = roots[i];
+    const under = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.has(agent));
+    // when the agent started each agent below it, by the one of its own it went through
+    const started = new Map(root.happened.filter((item) => item.agent).map((item) => [item.agent, time(item.at)]));
+    const startedAt = (agent) => {
+      const up = lineage(agents, agent);
+      return started.get(up[up.indexOf(id) - 1]) ?? time(steps.get(agent).from);
+    };
+    all += root.cost + sumOf(under.map((agent) => steps.get(agent)), "cost");
+    if (first) after += sumOf(root.happened.filter((item) => time(item.at) >= at), "cost") + sumOf(under.filter((agent) => startedAt(agent) >= at).map((agent) => steps.get(agent)), "cost");
+    turns.push(...[root, ...under.map((agent) => steps.get(agent))].flatMap((row) => (Array.isArray(row.happened) ? row.happened : [])).filter((item) => item.what === "turned down"));
+  }
   const commits = items.filter((item) => item.what === "commit");
   const answered = new Set(commits.flatMap((item) => item.answers.filter((answer) => answer !== "CI")));
-  const turns = [root, ...below].flatMap((row) => (Array.isArray(row.happened) ? row.happened : [])).filter((item) => item.what === "turned down");
   return {
     cost: all,
-    after: first ? (sumOf(items.filter((item) => new Date(item.at).getTime() >= at), "cost") + sumOf(under.filter((agent) => startedAt(agent) >= at).map((agent) => steps.get(agent)), "cost")) / (all || 1) : null,
+    after: first ? after / (all || 1) : null,
     lateCatches: answered.size + commits.filter((item) => item.ciRed || item.answers.includes("CI")).length,
     turnedDown: turns.length,
     atStakes: items.some((item) => item.what === "review" && item.reviewer === "critical-reviewer"),
@@ -813,16 +826,20 @@ const stamp = (date) => new Date(date).toLocaleString("sv").slice(0, 16);
 
 const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFixed(1)}%` : "-");
 
-// The week's churn rows (churnOf), over the workstreams that opened a PR
-// and last stopped in `period`: the median share of cost from the first
-// look at the diff on (all, and those at stakes), and the late catches and
-// turn-downs per workstream. Their baseline is refunds 2a's, 57% after
-// (a043b1935273a4453, 2026-12-02)
+// The week's churn rows (churnOf), over the PRs whose opening agent last
+// stopped in `period`, each with all its phases (phasesOf): the median share
+// of cost from the first look at the diff on (all, and those at stakes),
+// and the late catches and turn-downs per workstream. Their starting point
+// is in docs/process.md, Measures
 const churnCells = (period, book) => {
   const inside = within(period);
-  const churns = [...book.steps.values()]
-    .filter((row) => inside(row) && Array.isArray(row.happened) && row.happened.some((item) => item.what === "pr" && item.action === "create"))
-    .map((row) => churnOf(row.agent, book));
+  const opened = new Map();
+  for (const row of book.steps.values())
+    if (inside(row) && Array.isArray(row.happened))
+      for (const item of row.happened) if (item.what === "pr" && item.action === "create" && item.repo && item.number) opened.set(`${item.repo}#${item.number}`, item);
+  const churns = [...opened.values()]
+    .map(({ repo, number }) => churnOf(phasesOf(repo, number, prOf(repo, number)?.shas ?? [], book), book))
+    .filter(Boolean);
   const median = (list) => {
     const sorted = list.filter((n) => n !== null).sort((a, b) => a - b);
     return sorted.length ? `${Math.round(100 * sorted[Math.floor(sorted.length / 2)])}%` : "-";
@@ -1032,7 +1049,8 @@ const processSettings = () => {
 const reportOf = (repo, number) => join(REVIEWS, `${repo.replace("/", "-")}-${number}.md`);
 
 // the git dirs (common) of the checkouts the ledger's sessions and agents
-// ran in, and the dotfiles', by the repo (owner/name) their origin names
+// ran in, and the dotfiles', each with its project (lib's projectOf, as
+// capture.mjs files a signal), by the repo (owner/name) their origin names
 const checkouts = (book) => {
   const byRepo = new Map();
   const cwds = new Set([...book.sessions.values(), ...book.agents.values()].map((row) => row.cwd).filter(Boolean));
@@ -1041,12 +1059,12 @@ const checkouts = (book) => {
   for (const cwd of cwds) {
     if (!existsSync(cwd)) continue;
     try {
-      const common = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      const common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
       if (seen.has(common)) continue;
       seen.add(common);
-      const url = execFileSync("git", ["-C", cwd, "config", "--get", "remote.origin.url"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      const repo = githubRepo(url);
-      if (repo) byRepo.set(`${repo.owner}/${repo.name}`, [...(byRepo.get(`${repo.owner}/${repo.name}`) ?? []), common]);
+      const repo = githubOrigin(cwd);
+      const key = repo && `${repo.owner}/${repo.name}`;
+      if (key) byRepo.set(key, [...(byRepo.get(key) ?? []), { common, project: projectOf(cwd) }]);
     } catch {}
   }
   return byRepo;
@@ -1055,23 +1073,42 @@ const checkouts = (book) => {
 // the folder holding a branch's change files (its survey-<branch>.md): the
 // worktree's entry while it stands, the main checkout's own, or the copy
 // prune-merged kept
-const filesOf = (repo, branch, commons) => {
+const filesOf = (repo, branch, places) => {
   const kept = join(homedir(), ".claude/process/work", repo.replace("/", "-"));
-  const places = [kept];
-  for (const common of commons) {
-    places.push(join(common, "claude"));
+  const dirs = [kept];
+  for (const { common } of places) {
+    dirs.push(join(common, "claude"));
     const trees = join(common, "worktrees");
-    if (existsSync(trees)) places.push(...readdirSync(trees).map((name) => join(trees, name, "claude")));
+    if (existsSync(trees)) dirs.push(...readdirSync(trees).map((name) => join(trees, name, "claude")));
   }
-  return places.find((dir) => existsSync(join(dir, `survey-${branch}.md`))) ?? null;
+  return dirs.find((dir) => existsSync(join(dir, `survey-${branch}.md`))) ?? null;
 };
 
-// the agent at the top of the workstream that opened `repo`#`number`
-const openerOf = (repo, number, { agents, steps }) => {
-  for (const row of steps.values())
-    if (Array.isArray(row.happened) && row.happened.some((item) => item.what === "pr" && item.action === "create" && item.repo === repo && item.number === number))
-      return lineage(agents, row.agent).at(-1);
-  return null;
+// a PR's head branch and its commits' shas, or null when gh can't say
+const prOf = (repo, number) => {
+  try {
+    const { headRefName, commits } = JSON.parse(
+      execFileSync("gh", ["pr", "view", String(number), "-R", repo, "--json", "headRefName,commits"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }),
+    );
+    return { branch: headRefName ?? null, shas: (commits ?? []).map((commit) => commit.oid) };
+  } catch {
+    return null;
+  }
+};
+
+// the workstreams that built `repo`#`number`, oldest first: the top agent
+// of each tree that made one of its commits (`shas`, the PR's; each phase
+// of a change can be a fresh agent: the change skill, Phases), and of the
+// tree that opened it. Empty when no agent opened it (a main session, or
+// by hand): none of the ledger's rows says what such a PR's work was
+const phasesOf = (repo, number, shas, { agents, steps }) => {
+  const rows = [...steps.values()].filter((row) => Array.isArray(row.happened));
+  const top = (row) => lineage(agents, row.agent).at(-1);
+  const opener = rows.find((row) => row.happened.some((item) => item.what === "pr" && item.action === "create" && item.repo === repo && item.number === number));
+  if (!opener) return [];
+  const made = (item) => item.what === "commit" && item.sha?.length >= 7 && shas.some((sha) => sha.startsWith(item.sha));
+  const tops = new Set([top(opener), ...rows.filter((row) => row.happened.some(made)).map(top)]);
+  return [...tops].filter((id) => steps.has(id)).sort((a, b) => new Date(steps.get(a).from) - new Date(steps.get(b).from));
 };
 
 // what one process-reviewer run cost: its own and its agents' weighted tokens
@@ -1097,22 +1134,19 @@ const refreshDue = () => {
     if (!trial || reports.length < trial.of) {
       const merged = mergedPRs(new Date(`${settings.since}T00:00`), Date.now() + 60_000);
       if (merged.why) return cached;
-      const commons = checkouts(book);
+      const places = checkouts(book);
       for (const pr of merged.list) {
         const report = reportOf(pr.repo, pr.number);
-        const agent = !existsSync(report) && openerOf(pr.repo, pr.number, book);
-        if (!agent) continue;
-        let branch = null;
-        try {
-          branch = JSON.parse(execFileSync("gh", ["pr", "view", String(pr.number), "-R", pr.repo, "--json", "headRefName"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 })).headRefName;
-        } catch {}
-        const common = (commons.get(pr.repo) ?? [])[0];
+        // gh only for a PR an agent opened: no other has a record to read
+        if (existsSync(report) || !phasesOf(pr.repo, pr.number, [], book).length) continue;
+        const { branch = null, shas = [] } = prOf(pr.repo, pr.number) ?? {};
+        const here = places.get(pr.repo) ?? [];
         due.push({
           ...pr,
-          agent,
+          agents: phasesOf(pr.repo, pr.number, shas, book),
           branch,
-          project: common ? basename(dirname(common)) : pr.repo.split("/")[1],
-          files: branch && filesOf(pr.repo, branch, commons.get(pr.repo) ?? []),
+          project: here[0]?.project ?? pr.repo.split("/")[1],
+          files: branch && filesOf(pr.repo, branch, here),
           report,
         });
       }
@@ -1128,7 +1162,7 @@ const refreshDue = () => {
 
 // a due PR as the main session briefs its reviewer with it
 const dueLine = (pr) =>
-  `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: workstream agent ${pr.agent}, project ${pr.project}, ` +
+  `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: ${pr.agents.length > 1 ? `its ${pr.agents.length} phases' agents ${pr.agents.join(",")}` : `workstream agent ${pr.agents[0]}`}, project ${pr.project}, ` +
   `its change files ${pr.files ?? `not found (branch ${pr.branch ?? "unknown"})`}, report to ${pr.report}`;
 
 // At a main session's prompt (not a task notification), each due PR not
@@ -1198,7 +1232,7 @@ const restep = (ids) => {
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
 };
 
-const RUNS = "[--agent <id>] [--record <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
+const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
 const { values: flags, positionals } = flagsOf("usage", RUNS, {
   options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" } },
   allowPositionals: true,
@@ -1218,8 +1252,8 @@ else if (flags.due) {
 } else if (flags.status) status();
 else if (flags.restep) console.log(restep(positionals));
 else if (flags.record) {
-  const record = recordOf(flags.record, ledger());
-  console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record}.`);
+  const record = recordOf(flags.record.split(","), ledger());
+  console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record.split(",").join(" or ")}.`);
   if (!record) process.exitCode = 1;
 }
 else if (flags.agent) {

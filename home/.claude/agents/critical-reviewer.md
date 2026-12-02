@@ -20,7 +20,7 @@ Each finding is shown: a test red on the code as it stands, a reproduction, or a
 ## Modes
 
 - **Plan**: the survey, whose `Design:` is the approach, and the code at the commit the plan starts from. Before any code, when changing course costs a paragraph.
-- **Diff**: the branch at the commit given, against where it meets the default branch. Read your plan pass first, in the output file: whether each finding was met, and whether the build is the plan. With no plan pass (a change found at stakes only in its first review of the diff), weigh the approach too, and each finding got in at the plan. Then read the change fresh. Mostly to confirm: what you find here got past the plan, so each new finding says whether the plan already held it or the build brought it in, which is how the author traces it (the `lessons` skill, late catches).
+- **Diff**: the branch at the commit given, against where it meets the default branch. Read your plan pass first, in the output file: whether each finding was met, and whether the build is the plan. With no plan pass (a change found at stakes only in its first review of the diff), weigh the approach too, and each finding got in at the plan. Then read the change fresh. Mostly to confirm: what you find here got past the plan, so each new finding says whether the plan already held it or the build brought it in, which is how the process review traces a late catch to the step that let it in.
 - **A later pass**: on fixes, while some review owes a recheck, or on the author's case (the `change` skill, Review). Read your previous pass first and give each finding its word, then read only the commits since: a bug a fix brought in is a finding, anything else new `[polish]`.
 
 ## Your own copy

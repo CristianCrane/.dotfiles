@@ -69,7 +69,7 @@ Grilled with the user on 2026-12-02, each answer a yes to the recommendation (th
 - **D39 A hook names what's due:** merged PRs whose workstream has no review, in every repo with agent work; the main session starts a reviewer for each, at most two at a time.
 - **D40 Builders write no lessons,** and the PR gate waits for no lessons file (supersedes D20). The `lessons` skill stays for a retro the user asks for, or before clearing a session.
 
-Calls made while building it, each the user's to change: the reviewer runs on Opus at high effort, as the curator does; the hook names a due PR once per main session rather than at each message, since every task notification is a prompt too and a list repeated there is reread at every later turn; a review's files are copied at prune to `~/.claude/process/work/` rather than written there from the start, which would move where every gate looks for them.
+Calls made while building it, each the user's to change: the reviewer runs on Opus at high effort, as the curator does; the hook names a due PR once per main session rather than at each message, since every task notification is a prompt too and a list repeated there is reread at every later turn; a review's files are copied at prune to `~/.claude/process/work/` rather than written there from the start, which would move where every gate looks for them; a PR no agent opened (a main session's, or one made by hand) is not listed, as no record holds its work.
 
 ## Calls made while building step 1
 

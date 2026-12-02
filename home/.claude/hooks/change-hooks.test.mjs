@@ -3260,7 +3260,7 @@ describe("usage", () => {
     assert.deepEqual(cells["context compacted, median"], ["270k", "-"]);
     assert.deepEqual(cells["merged PRs"], ["3", "3"]);
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
-    // no agent here opened a PR, so the churn rows have nothing to measure (the record's test checks churnOf)
+    // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
     assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
     assert.deepEqual(cells["cost after the first review, median"], ["-", "-"]);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
@@ -3279,6 +3279,53 @@ describe("usage", () => {
     assert.equal(failing.status, 0, failing.stderr);
     assert.match(failing.stdout, /^Merged PRs: gh couldn't say: not logged in$/m);
     assert.match(failing.stdout, /^weighted per merged PR {2,}- {2,}-$/m);
+  });
+
+  // round 1 F9, F13: a PR built in phases is one workstream, measured across its phases' agents
+  test("--week: the churn rows, of each PR an agent opened, across the phases that made its commits", () => {
+    const { gh, home } = scratch();
+    // churn: o/a#7 in two phases, p1 (with its reviewer r1) then p2, which opened it; o/a#9 one agent with no review
+    const t = (minute) => Date.now() - (60 - minute) * 60_000;
+    const rows = [
+      { kind: "agent", at: now, session: "s1", agent: "p1", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "r1", parent: "p1", type: "change-reviewer" },
+      { kind: "agent", at: now, session: "s1", agent: "p2", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "q1", parent: null, type: "builder" },
+      { kind: "steps", at: now, session: "s1", agent: "p1", from: t(0), to: t(30), cost: 180, happened: [
+        { what: "work", at: t(0), cost: 100 },
+        { what: "commit", at: t(10), sha: "aaaaaaa", answers: [], cost: 50 },
+        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1" },
+        { what: "review", at: t(21), reviewer: "critical-reviewer", look: "diff", round: 1 },
+        { what: "commit", at: t(30), sha: "aaaaaab", answers: ["F2", "U1"], cost: 30 },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(25), cost: 40, happened: [] },
+      { kind: "steps", at: now, session: "s1", agent: "p2", from: t(40), to: t(50), cost: 30, happened: [
+        { what: "commit", at: t(40), sha: "bbbbbbb", answers: ["CI"], cost: 20 },
+        { what: "commit", at: t(45), sha: "bbbbbbc", answers: [], ciRed: true, cost: 10 },
+        { what: "pr", at: t(50), action: "create", number: 7, repo: "o/a" },
+        { what: "turned down", at: t(50), about: "x" },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "q1", from: t(0), to: t(5), cost: 100, happened: [{ what: "work", at: t(0), cost: 100 }, { what: "pr", at: t(5), action: "create", number: 9, repo: "o/a" }] },
+    ];
+    mkdirSync(join(home, ".claude/usage"), { recursive: true });
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const prs = `'[{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/b"}}]'`;
+    const week = gh(`if [ "$1" = search ]; then echo ${prs}; elif [ "$3" = 7 ]; then echo '{"commits":[{"oid":"aaaaaaa0"},{"oid":"aaaaaab0"},{"oid":"bbbbbbb0"},{"oid":"bbbbbbc0"}]}'; else echo '{"commits":[]}'; fi`);
+    const ran = week(["--week", "--since", day(-6)]);
+    assert.equal(ran.status, 0, ran.stderr);
+    const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
+    // o/a#7 as one: of p1 180, r1 40 and p2 30, from round 1 on p1's last commit 30, r1 40 and all of p2's 30,
+    // 100 of 250 (p2 alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check
+    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
+    assert.deepEqual(cells["cost after the first review, median"], ["40%", "-"]);
+    assert.deepEqual(cells["the same at stakes"], ["40%", "-"]);
+    assert.deepEqual(cells["late catches per workstream"], ["2.0", "-"]);
+    assert.deepEqual(cells["turn-downs per workstream"], ["0.5", "-"]);
+    // the record takes the phases together, each its own tree, the churn across them
+    const record = JSON.parse(week(["--record", "p1,p2"]).stdout);
+    assert.deepEqual(record.churn, { cost: 250, after: 0.4, lateCatches: 4, turnedDown: 1, atStakes: true });
+    assert.deepEqual(record.phases.map((one) => [one.agent, one.below.map((below) => below.agent)]), [["p1", ["r1"]], ["p2", []]]);
+    assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
   // usage.mjs and the modules it imports in a dotfiles-shaped tree, whose
@@ -3342,16 +3389,23 @@ describe("usage", () => {
       ledger,
       [
         { kind: "session", at, session: "s1", cwd: repo },
+        // the change in two phases (the change skill, Phases): b0 built it, b1's agent opened the PR
+        { kind: "agent", at, session: "s1", agent: "b0", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: [] }] },
         { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b1", from: Date.now() - 30_000, cost: 1, happened: [] },
         { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
         { kind: "steps", at, session: "s1", agent: "b2", happened: [{ what: "pr", at: Date.now(), action: "create", number: 7, repo: "o/r" }] },
+        // another agent's commit on another PR is no phase of this one
+        { kind: "agent", at, session: "s1", agent: "c1", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "c1", from: Date.now() - 90_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 90_000, sha: "fff9999", answers: [] }] },
       ]
         .map((row) => JSON.stringify(row) + "\n")
         .join(""),
     );
     const { bin, log } = fakeCommand(
       "gh",
-      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"2026-12-02T10:00:00Z"},{"repository":{"nameWithOwner":"o/r"},"number":8,"title":"none","closedAt":"2026-12-02T11:00:00Z"}]'; else echo '{"headRefName":"b7"}'; fi`,
+      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"2026-12-02T10:00:00Z"},{"repository":{"nameWithOwner":"o/r"},"number":8,"title":"none","closedAt":"2026-12-02T11:00:00Z"}]'; else echo '{"headRefName":"b7","commits":[{"oid":"abc1234000000000000000000000000000000000"}]}'; fi`,
     );
     const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
     const usage = (args, input) =>
@@ -3365,18 +3419,27 @@ describe("usage", () => {
     assert.equal(prompt(), ""); // nothing refreshed yet
     const due = JSON.parse(usage(["--due"]).stdout);
     assert.deepEqual(due.due, [
-      { repo: "o/r", number: 7, title: "T", closedAt: "2026-12-02T10:00:00Z", agent: "b1", branch: "b7", project: basename(repo), files: join(repo, ".git/worktrees/wt7/claude"), report },
+      { repo: "o/r", number: 7, title: "T", closedAt: "2026-12-02T10:00:00Z", agents: ["b0", "b1"], branch: "b7", project: basename(repo), files: join(repo, ".git/worktrees/wt7/claude"), report },
     ]);
     assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at 2026-12-0\dT\d\d:00:00Z\.\./m);
+    // gh is asked about #7 alone: no agent opened #8, so no record holds its work
+    assert.deepEqual(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")), ["pr view 7 -R o/r --json headRefName,commits"]);
     // fresh for 10 minutes: no second ask of gh
     const asked = readFileSync(log, "utf8");
     usage(["--due"]);
     assert.equal(readFileSync(log, "utf8"), asked);
+    // round 1 F12: settings.json runs --due async, and Claude Code reads an async hook's stdout that starts
+    // with "{" as its answer, so the entry drops the JSON --due prints
+    const entries = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8")).hooks.UserPromptSubmit.flatMap((one) => one.hooks);
+    const entry = entries.find((one) => one.command.includes("usage.mjs\" --due"));
+    assert.equal(entry.async, true);
+    const ran = spawnSync("sh", ["-c", entry.command.replace("$HOME/.claude/hooks/usage.mjs", join(tree, "home/.claude/hooks/usage.mjs"))], { encoding: "utf8", env });
+    assert.deepEqual([ran.status, ran.stdout], [0, ""], ran.stderr);
     // an agent, and a task notification, hear nothing; a main session once
     assert.equal(prompt({ agent_id: "x" }), "");
     assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
     const said = prompt();
-    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: workstream agent b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
     assert.equal(prompt(), "");
     assert.match(prompt({ session_id: "s10" }), /o\/r#7/);
     // off: silent
@@ -3397,7 +3460,7 @@ describe("usage", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
