@@ -850,10 +850,17 @@ const restep = (ids) => {
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
 };
 
-const { values: flags, positionals } = flagsOf("usage", "[--agent <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]", {
+const RUNS = "[--agent <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]";
+const { values: flags, positionals } = flagsOf("usage", RUNS, {
   options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" } },
   allowPositionals: true,
 });
+// only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
+// a forgotten --since) is turned down as flagsOf turns down a typo
+if (positionals.length && !flags.restep) {
+  console.error(`usage: only --restep takes ids, not ${positionals.join(" ")}\nUsage: node ~/.claude/hooks/usage.mjs ${RUNS}`);
+  process.exit(1);
+}
 
 const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: finished, PostToolUse: finished };
 if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));

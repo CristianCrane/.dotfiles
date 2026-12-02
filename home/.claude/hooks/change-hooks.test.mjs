@@ -3200,6 +3200,12 @@ describe("usage", () => {
     assert.equal(typo.status, 1);
     assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
+    // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
+    const stray = run(["--week", "2026-11-10"]);
+    assert.equal(stray.status, 1);
+    assert.equal(stray.stdout, "");
+    assert.match(stray.stderr, /^usage: only --restep takes ids, not 2026-11-10\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\]/);
+    assert.equal(run(["--agent", "a1", "a2"]).status, 1);
   });
 });
 
