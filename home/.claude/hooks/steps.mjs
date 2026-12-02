@@ -39,7 +39,7 @@
 //   review passes, ci fixes, and lessons are all 'what happened'
 //   datapoints"). Each item has `what`, `at` and the `stage` it fell in
 //   (stage "PR" is after the PR opened), and its own fields:
-//   - commit: each `git commit` a command ran (commitsOf): `subject`, and
+//   - commit: each `git commit` a command ran (commitsOf): `subject`, `amend`, and
 //     `sha` where its output shows one; `answers` (the finding ids or CI
 //     its subject names, lib's FIXES), `ciRed` when CI's last check failed
 //   - work: the agent's own steps no commit holds, one item per stretch
@@ -405,10 +405,11 @@ const ciResult = (call) => {
 // the commits a command made, in order, each with its `subject` (its
 // `-m`, or the first line of the heredoc a `-F -` or `-m "$(cat <<EOF`
 // reads) and `sha` where its output shows one: git's `[branch sha]
-// subject` line for each, or with `-q` the `<sha> …` line a `git log -1`
-// or `rev-parse` after prints, the last one's (and its subject, when the
-// log prints one: `--oneline`, `%s`). A hook that stops a commit
-// (Prettier's check) leaves the last one unmade, whatever sha a log prints.
+// subject` line for each, or with `-q` the `<sha> …` lines a `git log`
+// or `rev-parse` after prints, newest first, one to each commit from the
+// last (and its subject, when the log prints one: `--oneline`, `%s`);
+// `amend` for an --amend. A hook that stops a commit (Prettier's check)
+// leaves the last one unmade, whatever sha a log prints.
 const STOPPED = /Code style issues found|hook exited with code|hook failed/;
 const commitsOf = (call, hidden) => {
   const command = String(call.input?.command ?? "");
@@ -418,14 +419,13 @@ const commitsOf = (call, hidden) => {
     const own = command.slice(start, at[i + 1]);
     const heredoc = /\s(?:-F\s*-|-m\s*"\$\(cat)[^\n]*<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/.exec(own);
     const subject = heredoc ? heredoc[1] : /\s-m\s*(?:(["'])(.*?)(?:\n|\1)|([^\s"'$;&|]+))/s.exec(own)?.slice(2).find(Boolean);
-    return { subject: subject || null };
+    return { subject: subject || null, ...(/\s--amend\b/.test(own) && { amend: true }) };
   });
   const lines = [...text.matchAll(/^\[[^\]\n]* ([0-9a-f]{7,40})\] (.+)$/gm)];
-  if (lines.length) return lines.map(([, sha, subject]) => ({ sha, subject }));
+  if (lines.length) return lines.map(([, sha, subject], i) => ({ sha, subject, ...(made[i]?.amend && { amend: true }) }));
   if (STOPPED.test(text)) made.pop();
-  const [, sha, rest] = /^([0-9a-f]{7,40})\b ?(.*)$/m.exec(text) ?? [];
-  const last = made.at(-1);
-  if (sha && last) Object.assign(last, { sha }, /--oneline|%s/.test(command) && rest && { subject: rest });
+  const logged = [...text.matchAll(/^([0-9a-f]{7,40})\b ?(.*)$/gm)].slice(0, made.length);
+  logged.forEach(([, sha, rest], k) => Object.assign(made[made.length - 1 - k], { sha }, /--oneline|%s/.test(command) && rest && { subject: rest }));
   return made;
 };
 // the findings or CI a commit's subject says it answers (lib's FIXES)

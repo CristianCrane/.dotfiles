@@ -3612,8 +3612,8 @@ describe("steps", () => {
         // round 1, two fixes in one call (-q: the log names the last), round 2
         ...step("m12", 12, 100, [agent("doc-curator", "Mode: per-PR")]),
         ...step("m13", 13, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md"), agent("ux-reviewer", "output /r/.git/claude/ux-review-x.md")]),
-        ...step("m14", 14, 100, [bash("git -C /r commit -q -m 'Fix: x (F1)' && git -C /r commit -q -F - <<'EOF'\nFix: y (F2 U1)\n\nbody\nEOF\ngit -C /r log --oneline -1")]),
-        said("m14-0", 14, "2222222 Fix: y (F2 U1)"),
+        ...step("m14", 14, 100, [bash("git -C /r commit -q -m 'Fix: x (F1)' && git -C /r commit -q -F - <<'EOF'\nFix: y (F2 U1)\n\nbody\nEOF\ngit -C /r log --oneline -2")]),
+        said("m14-0", 14, "2222222 Fix: y (F2 U1)\n1111110 Fix: x (F1)"),
         // one a hook stopped, whose rev-parse prints a commit another agent
         // made, and one whose log prints this one's last (a pipe hid the
         // hook's words): no commit either
@@ -3641,7 +3641,7 @@ describe("steps", () => {
         // CI fails, a commit while it's red, then a background watch passes 6 minutes on
         ...step("m21", 23, 100, [bash("gh pr checks 7 --watch")]),
         failed("m21-0", 23, "Exit code 1\nchecks\tfail\t2m\thttps://x"),
-        ...step("m22", 24, 100, [bash("git commit -m 'Fix: the docs check (CI)'")]),
+        ...step("m22", 24, 100, [bash("git commit --amend -m 'Fix: the docs check (CI)'")]),
         said("m22-0", 24, "[x 3333333] Fix: the docs check (CI)"),
         ...step("m23", 25, 100, [bash("timeout 230 gh pr checks 7 --watch")]),
         said("m23-0", 25, "Command running in background with ID: b1.", { backgroundTaskId: "b1" }),
@@ -3679,7 +3679,7 @@ describe("steps", () => {
       [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],
       [13, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 1 }],
       [13, "review", "review", { reviewer: "ux-reviewer", look: "shots", round: 1 }],
-      [14, "commit", "review", { subject: "Fix: x (F1)", answers: ["F1"] }],
+      [14, "commit", "review", { sha: "1111110", subject: "Fix: x (F1)", answers: ["F1"] }],
       [14, "commit", "review", { sha: "2222222", subject: "Fix: y (F2 U1)", answers: ["F2", "U1"] }],
       [14, "work", "review", {}],
       [15, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 2 }],
@@ -3691,7 +3691,7 @@ describe("steps", () => {
       [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
       [22, "pr", "PR", { action: "create", number: 7 }],
       [23, "ci", "PR", { result: "failed" }],
-      [24, "commit", "PR", { sha: "3333333", subject: "Fix: the docs check (CI)", answers: ["CI"], ciRed: true }],
+      [24, "commit", "PR", { sha: "3333333", subject: "Fix: the docs check (CI)", amend: true, answers: ["CI"], ciRed: true }],
       [25, "ci", "PR", { result: "passed" }],
       [25, "work", "PR", {}],
       [25, "wait", "PR", { on: "CI" }],
