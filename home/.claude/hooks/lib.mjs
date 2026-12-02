@@ -423,6 +423,13 @@ const survey = (cwd, key) => {
 // the reviewers' files beside a survey, each absolute path in `text` (a
 // prompt, a file_path) with its kind: the one list of them, for agent-gate,
 // survey-gate and steps.mjs
+// the review files each reviewer writes, by reviewFiles' kinds: agent-gate
+// reads a reviewer's passes from them, steps.mjs findingsOf its findings
+export const REVIEW_KINDS = {
+  "change-reviewer": ["review", "plan-review"],
+  "ux-reviewer": ["ux-review", "ux-review-design"],
+  "critical-reviewer": ["critical-review"],
+};
 export const reviewFiles = (text) =>
   [...String(text ?? "").matchAll(/(\/[^\s`'"),]*\/claude\/(plan-review|review|ux-review-design|ux-review|critical-review)-[^\s`'"),/]+\.md)\b/g)].map(([, path, kind]) => ({ path, kind }));
 
@@ -741,8 +748,10 @@ export const stillHead = (cwd, sha) => {
 // alone, as a fix names its ids there ("Fix: … (U4)") and new work can
 // cite findings in passing in its body: empire-cleaning #593's 120976a1,
 // 17 files of new work after round 1, cited F7, F9 and F10 there and got
-// no review. A bare CI is a subject's topic ("Change: CI's Docs check …")
-export const unreadSince = (cwd, sha, fixes = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/) => {
+// no review. A bare CI is a subject's topic ("Change: CI's Docs check …").
+// FIXES is what a subject names it fixes (steps.mjs reads a commit's answers by it)
+export const FIXES = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/;
+export const unreadSince = (cwd, sha, fixes = FIXES) => {
   const { on, own } = ownSince(cwd, sha);
   return own
     .map((one) => one.sha)

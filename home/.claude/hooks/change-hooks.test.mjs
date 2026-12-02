@@ -50,7 +50,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2598,8 +2598,8 @@ describe("usage", () => {
     mkdirSync(join(project, "s1/subagents"), { recursive: true });
     const run = (args, input, options) => runHook("usage", input, { args, env: { ...process.env, HOME: home }, ...options });
     const ledger = () => lines(readFileSync(join(home, ".claude/usage/ledger.jsonl"), "utf8")).map((line) => JSON.parse(line));
-    // --agent's first line; the breakdown after it has a test of its own
-    const tokensOf = (id) => run(["--agent", id]).stdout.split("\n")[0];
+    // --agent's Tokens line; the summary before it and the breakdown after it have tests of their own
+    const tokensOf = (id) => run(["--agent", id]).stdout.split("\n").find((line) => line.startsWith("Tokens: "));
     // an agent's transcript and meta.json, and its stop
     const agent = (id, entries, meta, type = "general-purpose") => {
       const transcript = join(project, `s1/subagents/agent-${id}.jsonl`);
@@ -2723,11 +2723,11 @@ describe("usage", () => {
     return ran;
   };
 
-  test("--agent: the Tokens line, then where it went by stage, agent and kind, with the load at its stops", () => {
+  test("--agent: after what happened, the Tokens line, then where it went by stage, agent and kind, with the load at its stops", () => {
     const { run } = tree();
     const ran = run(["--agent", "a1"]);
     assert.equal(ran.status, 0, ran.stderr);
-    const [tokens, ...where] = ran.stdout.trimEnd().split("\n");
+    const [tokens, ...where] = ran.stdout.trimEnd().split("\n").slice(3);
     assert.match(tokens, /^Tokens: .*\(this agent and the 2 it started\)/);
     assert.equal(where[0], "Where it went (this agent and the 3 below it; weighted tokens, as usage.mjs's header says):");
     assert.match(where[1], new RegExp(`^- Time: 29m start to end: the model 1m, tools 0s, waiting 0s, 0 compactions 0s\\. Machine load [\\d.]+ on average, [\\d.]+ at most, on ${availableParallelism()} cores \\(3 stops sampled\\)\\.$`));
@@ -2778,6 +2778,171 @@ describe("usage", () => {
     );
   });
 
+  // a row recorded before a change to how steps.mjs reads the calls is read
+  // again, only where its transcript is still on disk and the agent has
+  // stopped, and only its stages move (plan review F6)
+  test("--restep: a finished agent's stages read again from its transcript, the rest of its row as recorded", () => {
+    const { run, agent, ledger, home } = scratch();
+    const refused = (id, minute) => ({ type: "user", timestamp: minutes(minute), message: { content: [{ type: "tool_result", tool_use_id: `${id}-0`, is_error: true, content: "PreToolUse:Bash hook error: The change review isn't ready" }] } });
+    agent(
+      "a1",
+      [
+        stepped("m1", -30, 100_000, ["Agent", { subagent_type: "change-reviewer", prompt: "output /r/.git/claude/plan-review-x.md" }]),
+        stepped("m2", -20, 100_000, ["Edit", { file_path: "/repo/x.ts" }]),
+        stepped("m3", -10, 100_000, ["Agent", { subagent_type: "change-reviewer", prompt: "output /r/.git/claude/review-x.md" }]),
+        stepped("m4", -5, 100_000, ["Bash", { command: "gh pr create --draft --body-file /r/.git/claude/pr-body-x.md" }]),
+        refused("m4", -5),
+        stepped("m5", -1, 100_000),
+      ],
+      { description: "Fix issue 1", spawnDepth: 1 },
+      "builder",
+    );
+    const recorded = ledger().find((row) => row.kind === "steps");
+    // as the stage rules before 2026-12-02 recorded it: the refused create started PR
+    const old = { ...recorded, starts: { ...recorded.starts, PR: Date.parse(minutes(-5)) }, stages: { ...recorded.stages, review: { cost: 5000 }, PR: { cost: 10000 } }, docs: { "kept.md": { chars: 1 } } };
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), JSON.stringify(old) + "\n" + JSON.stringify({ kind: "steps", at: now, session: "s9", agent: "gone", cost: 1 }) + "\n");
+    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 20%, PR 40%\.$/m);
+    const ran = run(["--restep"]);
+    assert.equal(ran.stdout, "Re-stepped 1 agent; 0 unchanged, 1 with no steps row or no transcript on disk, 0 still running.\n", ran.stderr);
+    assert.deepEqual(ledger().at(-1), { ...old, starts: recorded.starts, stages: recorded.stages });
+    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 60%\.$/m);
+    assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 1 unchanged, 0 with no steps row or no transcript on disk, 0 still running.\n");
+    // its transcript went on past its last row: its next stop writes a fresh one
+    appendFileSync(join(home, ".claude/projects/p/s1/subagents/agent-a1.jsonl"), JSON.stringify(stepped("m6", 5, 100_000)) + "\n");
+    assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 0 unchanged, 0 with no steps row or no transcript on disk, 1 still running.\n");
+  });
+
+  const happenedHead = (id) => `What happened (its own activities and the agents it ran, the costliest first; \`--record ${id}\` gives each one):`;
+
+  // the user, 2026-12-02, of a043b1935273a4453's summary: "lets change the
+  // 'cost' line into a summary line in the exact format you provided"; then
+  // "before pr and after pr is useful metadata but it is not 'what
+  // happened', it is *when* it happened": a bullet per activity, the
+  // costliest first, and `--record` the items a process review reads
+  test("--agent: what happened, a bullet per activity, the costliest first, before the Tokens line; --record, each item", () => {
+    const { run, agent, ledger, home } = scratch();
+    const refused = (id, minute, content) => ({ type: "user", timestamp: minutes(minute), message: { content: [{ type: "tool_result", tool_use_id: `${id}-0`, is_error: true, content }] } });
+    const layout = "PreToolUse:Bash hook error: The PR body (/r/b.md) isn't in the shape the `change` skill's PR body step gives: no Change.";
+    const sent = (type, output) => ["Agent", { subagent_type: type, prompt: output && `output /r/.git/claude/${output}` }];
+    // one below it, refused twice for a command that writes, whose
+    // review file names its round and two findings
+    const review = join(home, "r/.git/claude/review-x.md");
+    mkdirSync(dirname(review), { recursive: true });
+    writeFileSync(review, "# Change review: x @ 1234567, round 1\n\n## Findings\n\n- F1 one\n- F2 two\n\n## Gaps\n\n- F9 not one\n");
+    agent(
+      "r1",
+      [
+        { type: "user", timestamp: minutes(-39.5), message: { content: `round 1, output ${review}` } },
+        stepped("r1a", -39, 1000, ["Bash", { command: "pnpm format" }]),
+        refused("r1a", -39, "PreToolUse:Bash hook error: The change-reviewer runs only commands that read."),
+        stepped("r1b", -38, 1000, ["Bash", { command: "pnpm lint --fix" }]),
+        refused("r1b", -38, "PreToolUse:Bash hook error: The change-reviewer runs only commands that read."),
+      ],
+      { description: "Round 1", spawnDepth: 2, parentAgentId: "a1" },
+      "change-reviewer",
+    );
+    const commit = (id, minute) => stepped(id, minute, 1000, ["Bash", { command: `git commit -m "${id}"` }]);
+    agent(
+      "a1",
+      [
+        stepped("m1", -60, 1000, sent("fork")),
+        stepped("m2", -58, 1000, ["Write", { file_path: "/tmp/claude-1000/x/agents/b/n.md" }]),
+        refused("m2", -58, "PreToolUse:Write hook error: /tmp/claude-1000/x/agents/b/n.md is in the scratchpad, outside this agent's own scratch folder."),
+        stepped("m3", -55, 1000, sent("change-reviewer", "plan-review-x.md")),
+        stepped("m4", -50, 1000, sent("ux-reviewer", "ux-review-design-x.md")),
+        stepped("m5", -45, 1000, ["Edit", { file_path: "/r/x.ts" }]),
+        commit("m6", -44),
+        stepped("m7", -40, 1000, sent("doc-curator")),
+        stepped("m8", -39, 1000, sent("change-reviewer", "review-x.md")),
+        { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
+        stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
+        commit("m10", -30),
+        stepped("m11", -25, 1000, sent("change-reviewer", "review-x.md")),
+        stepped("m12", -24, 1000, sent("critical-reviewer", "critical-review-x.md")),
+        commit("m13", -20),
+        stepped("m14", -15, 1000, sent("change-reviewer", "review-x.md")),
+        stepped("m15", -12, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
+        refused("m15", -12, layout),
+        stepped("m16", -10, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
+        refused("m16", -10, layout),
+        // the coordinator's word ends a 6-minute wait, which the retries don't count as lost
+        { type: "user", timestamp: minutes(-4), message: { content: "The coordinator sent a message while you were working: go on" } },
+        stepped("m17", -3, 1000, ["Bash", { command: "gh pr create --draft --body-file /r/b.md" }]),
+        stepped("m18", -1, 1000),
+      ],
+      { description: "Fix issue 1", spawnDepth: 1 },
+      "builder",
+    );
+    const ran = run(["--agent", "a1"]);
+    assert.equal(ran.status, 0, ran.stderr);
+    const [head, ...rest] = ran.stdout.split("\n");
+    assert.equal(head, happenedHead("a1"));
+    assert.deepEqual(rest.slice(0, 10), [
+      "- **3 commits:** 45% of the cost and 12m in the work they hold.",
+      "- **Work no commit holds:** 45% of the cost, 13m, most of it in review (15%) and survey (10%).",
+      "- **8 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 1 doc writer run (docs), 2 critical reviews (round 1; recheck 1).",
+      "- **Other agents:** 1 fork of itself.",
+      // to each retry, less the wait on the coordinator between
+      "- **Turned down 3 times:** the PR body's layout twice (retried after 3m, 1m); a write outside its scratch folder once, never retried.",
+      "- **Waited once:** 6m on a message.",
+      "- **1 message mid-task:** from the coordinator.",
+      "- **The PR:** opened.",
+      "- **Its agents were turned down twice:** a command that writes twice, never retried.",
+      rest[9],
+    ]);
+    assert.match(rest[9], /^Tokens: /);
+    // the record: each agent's items, a review joined to its agent's cost and findings
+    const record = JSON.parse(run(["--record", "a1"]).stdout);
+    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "below"]);
+    assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
+    const round1 = record.happened.find((item) => item.agent === "r1");
+    assert.deepEqual(
+      { ...round1, at: undefined, stage: undefined, ms: undefined },
+      { what: "review", at: undefined, reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: undefined, stage: undefined, childCost: record.below[0].cost, findings: { file: "review-x.md", label: "round 1", sha: "1234567", ids: ["F1", "F2"], toRecheck: null } },
+    );
+    assert.equal(round1.stage, "review");
+    assert.match(round1.at, /^\d{4}-\d\d-\d\dT/);
+    // each step's cost sits in one commit or work item
+    assert.equal(record.happened.reduce((sum, item) => sum + (item.cost ?? 0), 0), record.cost);
+    const missing = run(["--record", "nobody"]);
+    assert.equal(missing.status, 1);
+    // a row recorded before what happened was kept: the Tokens line leads, as before
+    const { happened, ...before } = ledger().findLast((row) => row.kind === "steps" && row.agent === "a1");
+    assert.ok(happened);
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), JSON.stringify(before) + "\n");
+    assert.match(run(["--agent", "a1"]).stdout, /^Tokens: /);
+  });
+
+  // a20f979392e9d9fc0's checks, 2026-12-01: gh's --watch and an awk print
+  // `<name>: pass`, a cut leaves the result last on its line; a043's
+  // background watch ran beside its foreground polls, counted once
+  test("--agent: CI's results as gh, awk and cut print them, and its time watched counted once", () => {
+    const { run, agent } = scratch();
+    const done = (id, minute, content, toolUseResult) => ({ type: "user", timestamp: minutes(minute), ...(toolUseResult && { toolUseResult }), message: { content: [{ type: "tool_result", tool_use_id: `${id}-0`, content }] } });
+    const ci = (id, minute, command) => stepped(id, minute, 1000, ["Bash", { command }]);
+    agent(
+      "c1",
+      [
+        ci("m1", -30, "timeout 230 gh pr checks 7 --watch"),
+        done("m1", -30, "Command running in background with ID: b1.", { backgroundTaskId: "b1" }),
+        ci("m2", -28, "gh pr checks 7 | awk -F'\\t' '{print $1\": \"$2}'"),
+        done("m2", -24, "Web end-to-end tests (6/6): pending"),
+        ci("m3", -22, "gh pr checks 7 | cut -f2 | sort | uniq -c"),
+        done("m3", -21, "      1 All checks\tfail"),
+        { type: "attachment", timestamp: minutes(-20), attachment: { type: "queued_command", prompt: "<task-notification>\n<tool-use-id>m1-0</tool-use-id>\n<status>completed</status>\n</task-notification>" } },
+        ci("m4", -10, "gh pr checks 7 --watch | tail -3"),
+        done("m4", -9, "All checks: pass\nAnalyze (actions): pass"),
+        stepped("m5", -8, 1000),
+      ],
+      { description: "Fix CI", spawnDepth: 1 },
+      "builder",
+    );
+    const ran = run(["--agent", "c1"]);
+    assert.equal(ran.status, 0, ran.stderr);
+    // the background watch passed as it ended; 10m from it, the polls inside it, then 1m
+    assert.ok(ran.stdout.includes("\n- **CI checked 4 times:** 2 passed, 1 pending, 1 failed, 11m watching.\n"), ran.stdout);
+  });
+
   // a finished agent's report reaches the main session by itself: a
   // background agent's on its notification, a foreground one's on its
   // call's return (plan review F5)
@@ -2790,10 +2955,16 @@ describe("usage", () => {
     };
     const notified = said({ hook_event_name: "UserPromptSubmit", prompt: "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>" });
     assert.equal(notified.hookEventName, "UserPromptSubmit");
-    assert.match(notified.additionalContext, /^Agent a1 finished \(Fix issue 1\)\. Measured by the usage\.mjs hook from its ledger, for the update \(nothing to run\):\nTokens: .*\nWhere it went \(this agent and the 3 below it/);
+    // its summary alone, in place of the Tokens line (the user, 2026-12-02;
+    // plan review F12): the rest stays with --agent
+    assert.equal(
+      notified.additionalContext,
+      "Agent a1 finished (Fix issue 1). Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n" +
+        `${happenedHead("a1")}\n- **Its work:** 45% of the cost, 1m, most of it in review (18%) and survey (9%).\n- **2 review passes:** 2 code reviews (plan; round 1).`,
+    );
     const returned = said({ hook_event_name: "PostToolUse", tool_name: "Agent", tool_response: { status: "completed", agentId: "r2", content: [] } });
     assert.equal(returned.hookEventName, "PostToolUse");
-    assert.match(returned.additionalContext, /^Agent r2 finished \(Round 1 review\)\. Measured by the usage\.mjs hook from its ledger, for the update \(nothing to run\):\nTokens: .*\nWhere it went \(this agent;/);
+    assert.equal(returned.additionalContext, `Agent r2 finished (Round 1 review). Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n${happenedHead("r2")}\n- **Its work:** 100% of the cost, 0s, all of it in survey.`);
     for (const input of [
       // in an agent: its reviewers' reports would sit in its context
       { hook_event_name: "PostToolUse", agent_id: "a1", tool_name: "Agent", tool_response: { status: "completed", agentId: "r2" } },
@@ -2905,7 +3076,7 @@ describe("usage", () => {
   });
 
   test("--agent: with no window to go by, the Tokens line sums the agent and every agent below it, and only them", () => {
-    const { run, agent } = scratch();
+    const { run, agent, tokensOf } = scratch();
     agent("a1", said("m1", 1_000_000), { description: "Fix issue 1", spawnDepth: 1 });
     agent("r1", said("m2", 2_000_000), { description: "Round 1 review", spawnDepth: 2, parentAgentId: "a1" });
     agent("x1", said("m3", 3_000_000), { description: "Explore", spawnDepth: 3, parentAgentId: "r1" });
@@ -2920,7 +3091,7 @@ describe("usage", () => {
     const ran = run(["--agent", "a1"]);
     assert.equal(ran.status, 0, ran.stderr);
     assert.equal(
-      ran.stdout.split("\n")[0],
+      tokensOf("a1"),
       "Tokens: 6.0M cache read, 30 cache write, 15 output, 3 input over 3 turns (this agent and the 2 it started); " +
         "no reading of the week yet; no reading of this 5-hour window yet; " +
         "not counted: up to 2 progress summaries Claude Code forked while it ran",
@@ -3085,8 +3256,14 @@ describe("usage", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--week\] \[--since <YYYY-MM-DD>\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
+    // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
+    const stray = run(["--week", "2026-11-10"]);
+    assert.equal(stray.status, 1);
+    assert.equal(stray.stdout, "");
+    assert.match(stray.stderr, /^usage: only --restep takes ids, not 2026-11-10\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\]/);
+    assert.equal(run(["--agent", "a1", "a2"]).status, 1);
   });
 });
 
@@ -3324,7 +3501,6 @@ describe("steps", () => {
       Object.fromEntries(Object.entries(profile.stages).map(([stage, group]) => [stage, group.steps])),
       { survey: 3, "plan review": 3, build: 1, review: 1, PR: 2 },
     );
-    assert.deepEqual(profile.agents, { "change-reviewer": 1, "critical-reviewer": 1 });
     // m1 and m2 each read one thing; m10 reads two in one step
     assert.equal(profile.singleReads, 2);
   });
@@ -3356,6 +3532,268 @@ describe("steps", () => {
     );
     assert.deepEqual(Object.keys(fixes.starts), ["plan review", "review"]);
     assert.equal(fixes.stages.review.steps, 3);
+  });
+
+  // a043b1935273a4453 (2026-12-01): its first `gh pr create` was refused by
+  // the review gate, and every recheck and fix after it read as PR; a scan
+  // of every agent's transcript found each boundary below starting the same way
+  test("profileOf: a stage starts only on a call that ran and means it", () => {
+    const refused = (id, minute) => ({
+      type: "user",
+      timestamp: at(minute),
+      message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "PreToolUse:Bash hook error: not ready" }] },
+    });
+    const home = homedir();
+    const plan = "/r/.git/claude/plan-review-x.md";
+    const starts = (rows) => Object.fromEntries(Object.entries(steps.profileOf(rows, cost).starts).map(([stage, from]) => [stage, new Date(from).getUTCMinutes()]));
+    assert.deepEqual(
+      starts([
+        // a reviewer agent-gate refused, then the one that ran
+        ...step("m1", 1, 100, [["Agent", { subagent_type: "change-reviewer", prompt: "plan" }]]),
+        refused("m1-0", 1),
+        ...step("m2", 2, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan, output ${plan}` }]]),
+        result("m2-0", 2),
+        // a design pass before the build, and the path map's
+        ...step("m3", 3, 100, [["Agent", { subagent_type: "ux-reviewer", prompt: "paths, output /r/.git/claude/ux-review-paths-x.md" }]]),
+        // notes outside the git dir, and an edit Claude Code refused: no build
+        ...step("m4", 4, 100, [["Write", { file_path: `${home}/.claude/process/doc-inbox/r.md` }]]),
+        ...step("m5", 5, 100, [["Edit", { file_path: `${home}/.claude/projects/-r/memory/MEMORY.md` }]]),
+        ...step("m6", 6, 100, [["Edit", { file_path: "/r/x.ts" }]]),
+        refused("m6-0", 6),
+        ...step("m7", 7, 100, [["Edit", { file_path: "/r/x.ts" }]]),
+        // a redone survey's plan pass, and a design pass once building: still build
+        ...step("m8", 8, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan again, output ${plan}` }]]),
+        ...step("m9", 9, 100, [["Agent", { subagent_type: "ux-reviewer", prompt: "design, output /r/.git/claude/ux-review-design-x.md" }]]),
+        // the per-PR doc-curator opens the first look
+        ...step("m10", 10, 100, [["Agent", { subagent_type: "doc-curator", prompt: "Mode: per-PR" }]]),
+        // round 1 names the plan review too
+        ...step("m11", 11, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `round 1, plan review ${plan}, output /r/.git/claude/review-x.md` }]]),
+        // a command that only mentions gh pr create, one the gate refused, and the one that ran
+        ...step("m12", 12, 100, [["Bash", { command: "node - <<'EOF'\nconst s = 'gh pr create --draft';\nEOF" }]]),
+        ...step("m13", 13, 100, [["Bash", { command: 'git commit -m "the gate takes gh pr create"' }]]),
+        ...step("m14", 14, 100, [["Bash", { command: "cd /r && gh pr create --draft --body-file b" }]]),
+        refused("m14-0", 14),
+        ...step("m15", 15, 100, [["Bash", { command: "cd /r && gh pr create --draft --body-file b" }]]),
+        result("m15-0", 15),
+      ]),
+      { "plan review": 2, "design review": 3, build: 7, review: 10, PR: 15 },
+    );
+    // a docs-only change: notes in the git dir, no build, and its curator starts review
+    assert.deepEqual(
+      starts([
+        ...step("m1", 1, 100, [["Agent", { subagent_type: "change-reviewer", prompt: `plan, output ${plan}` }]]),
+        ...step("m2", 2, 100, [["Write", { file_path: "/r/.git/claude/doc-notes-x.md" }]]),
+        ...step("m3", 3, 100, [["Agent", { subagent_type: "doc-curator", prompt: "Mode: per-PR" }]]),
+        ...step("m4", 4, 100, [["Edit", { file_path: "/r/docs/x.md" }]]),
+      ]),
+      { "plan review": 1, review: 3 },
+    );
+  });
+
+  // Claude Code's own refusals, as its results word them (2026-11 transcripts)
+  const HARNESS = [
+    "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Action]",
+    "Permission for this command was denied by a built-in Claude Code safety check, not by the user.",
+    "The user doesn't want to proceed with this tool use. The tool use was rejected",
+    "<tool_use_error>This agent is isolated in the worktree /w/.claude/worktrees/agent-x</tool_use_error>",
+    "<tool_use_error>Blocked: sleep 60 followed by: tail -5 /tmp/x</tool_use_error>",
+    "<tool_use_error>Subagents should return findings as text, not write report files.</tool_use_error>",
+  ];
+
+  // the user, 2026-12-02: "whats also very important to keep track of is the
+  // summary you gave 'what actually happened'"; a043b1935273a4453's 8
+  // critical reviews, counted by hand, held 2 that agent-gate refused. Then:
+  // "the later review passes, ci fixes, and lessons are all 'what happened'
+  // datapoints, so they should be explicitly called out": a list of
+  // activities, the stage each fell in a field of its own
+  test("profileOf: what happened, each activity an item in time order with the stage it fell in", () => {
+    const failed = (id, minute, content) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true, content }] } });
+    const said = (id, minute, content, toolUseResult) => ({ type: "user", timestamp: at(minute), ...(toolUseResult && { toolUseResult }), message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+    const queued = (minute, prompt) => ({ type: "attachment", timestamp: at(minute), attachment: { type: "queued_command", prompt } });
+    const hook = (text) => `PreToolUse:Bash hook error: ${text}`;
+    const layout = hook("The PR body (/r/.git/claude/pr-body-x.md) isn't in the shape the \`change\` skill's PR body step gives: no Change.");
+    const agent = (type, prompt) => ["Agent", { subagent_type: type, prompt }];
+    const bash = (command) => ["Bash", { command }];
+    const { happened, cost: spent, stages } = steps.profileOf(
+      [
+        ...step("m1", 1, 100, [agent("Explore", "find x")]),
+        said("m1-0", 1, "found", { agentId: "e1" }),
+        ...step("m1b", 1, 100, [["Skill", { skill: "change" }]]),
+        ...step("m2", 2, 100, [["Write", { file_path: "/tmp/claude-1000/x/agents/b/n.md" }]]),
+        failed("m2-0", 2, "PreToolUse:Write hook error: /tmp/claude-1000/x/agents/b/n.md is in the scratchpad, outside this agent's own scratch folder, /tmp/claude-1000/x/agents/a."),
+        // a reviewer agent-gate refused (bare), then the one that ran: one each, the first retried
+        ...step("m3", 3, 100, [agent("critical-reviewer", "plan")]),
+        failed("m3-0", 3, "The critical-reviewer's prompt names no output path."),
+        ...step("m4", 4, 100, [agent("change-reviewer", "output /r/.git/claude/plan-review-x.md"), agent("critical-reviewer", "output /r/.git/claude/critical-review-x.md")]),
+        ...step("m5", 5, 100, [agent("ux-reviewer", "output /r/.git/claude/ux-review-paths-x.md")]),
+        ...step("m6", 6, 100, [agent("ux-reviewer", "output /r/.git/claude/ux-review-design-x.md")]),
+        ...step("m7", 7, 100, [["Edit", { file_path: "/r/x.ts" }]]),
+        // a commit git names, a message that mentions one, a slip and auto mode's no
+        ...step("m8", 8, 100, [bash('cd /r && git add -A && git commit -m "Change: x"')]),
+        said("m8-0", 8, "[x 1111111] Change: x\n 1 file changed"),
+        ...step("m9", 9, 100, [bash("echo 'then git commit'")]),
+        ...step("m10", 10, 100, [["Edit", { file_path: "/r/y.ts" }]]),
+        failed("m10-0", 10, "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>"),
+        ...step("m11", 11, 100, [bash("git push --force")]),
+        failed("m11-0", 11, HARNESS[0]),
+        // the quick tests, one run failing
+        ...step("m11b", 11, 100, [bash("cd /r && pnpm test:change x.spec.ts")]),
+        failed("m11b-0", 11, "Exit code 1\n1 failed"),
+        // a run piped to tail exits 0 whatever it found: vitest's count says (a043, 2026-12-01T21:03:25Z)
+        ...step("m11c", 11, 100, [bash("cd /r && pnpm test:change 2>&1 | tail -5")]),
+        said("m11c-0", 11, " Tests  2 failed | 5 passed (7)"),
+        // round 1, two fixes in one call (-q: the log names the last), round 2
+        ...step("m12", 12, 100, [agent("doc-curator", "Mode: per-PR")]),
+        ...step("m13", 13, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md"), agent("ux-reviewer", "output /r/.git/claude/ux-review-x.md")]),
+        ...step("m14", 14, 100, [bash("git -C /r commit -q -m 'Fix: x (F1)' && git -C /r commit -q -F - <<'EOF'\nFix: y (F2 U1)\n\nbody\nEOF\ngit -C /r log --oneline -2")]),
+        said("m14-0", 14, "2222222 Fix: y (F2 U1)\n1111110 Fix: x (F1)"),
+        // one a hook stopped, whose rev-parse prints a commit another agent
+        // made, and one whose log prints this one's last (a pipe hid the
+        // hook's words): no commit either
+        ...step("m14b", 14, 100, [bash("git -C /r commit -q -m 'Fix: z'; git -C /r rev-parse HEAD")]),
+        said("m14b-0", 14, "[warn] Code style issues found in the above file.\n4444444abcdef"),
+        ...step("m14c", 14, 100, [bash("git -C /r commit -q -m 'Fix: z' 2>&1 | tail -1; git -C /r log --oneline -1")]),
+        said("m14c-0", 14, "2222222abcdef Fix: y (F2 U1)"),
+        ...step("m15", 15, 100, [agent("change-reviewer", "output /r/.git/claude/review-x.md")]),
+        ...step("m16", 16, 100, [agent("critical-reviewer", "output /r/.git/claude/critical-review-x.md")]),
+        // the body's layout twice, and a gate's words no phrase knows: its first sentence, paths cut
+        ...step("m17", 17, 100, [bash("gh pr create --draft --body-file b")]),
+        failed("m17-0", 17, layout),
+        ...step("m18", 20, 100, [bash("gh pr create --draft --body-file b")]),
+        failed("m18-0", 20, layout),
+        ...step("m19", 21, 100, [bash("rm /r/x")]),
+        failed("m19-0", 21, hook("A new gate keeps /r/x.md. Ask first.")),
+        // and a long first sentence cut at a word, never inside one
+        ...step("m19b", 21, 100, [bash("rm /r/y")]),
+        failed("m19b-0", 21, hook("Another gate holds this one back while its review (it read 6701f421, no commit on the branch since) waits. Ask.")),
+        // or, with no word to cut at, at 80 characters (round 1 F18)
+        ...step("m19c", 21, 100, [bash("rm /r/z")]),
+        failed("m19c-0", 21, hook(`Held:${"0123456789".repeat(10)}. Ask.`)),
+        ...step("m20", 22, 100, [bash("gh pr create --draft --body-file b")]),
+        said("m20-0", 22, "https://github.com/o/r/pull/7"),
+        // a poll for a run, then the checks through cut, in an outage (a043, 2026-12-02T17:53:51Z)
+        ...step("m20b", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; gh pr checks 7 | cut -f1,2")]),
+        said("m20b-0", 22, "no checks reported on the 'x' branch"),
+        // a poll for a run alone, GitHub's status after it (2026-12-02T18:05:47Z)
+        ...step("m20c", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; curl -s https://www.githubstatus.com/api/v2/components.json | node status.mjs")]),
+        said("m20c-0", 22, "Actions major_outage"),
+        // or an incident it's working on (a043, 2026-12-02T18:13:36Z)
+        ...step("m20d", 22, 100, [bash("timeout 230 bash -c 'until [ -n \"$(gh run list --limit 1 --json status -q \".[].status\")\" ]; do sleep 20; done'; curl -s https://www.githubstatus.com/api/v2/incidents/unresolved.json | node status.mjs")]),
+        said("m20d-0", 22, "Incident with Webhooks and Actions investigating We are adding capacity"),
+        // CI fails, a commit while it's red, then a background watch passes 6 minutes on
+        ...step("m21", 23, 100, [bash("gh pr checks 7 --watch")]),
+        failed("m21-0", 23, "Exit code 1\nchecks\tfail\t2m\thttps://x"),
+        ...step("m22", 24, 100, [bash("git commit --amend -m 'Fix: the docs check (CI)'")]),
+        said("m22-0", 24, "[x 3333333] Fix: the docs check (CI)"),
+        ...step("m23", 25, 100, [bash("timeout 230 gh pr checks 7 --watch")]),
+        said("m23-0", 25, "Command running in background with ID: b1.", { backgroundTaskId: "b1" }),
+        queued(31, "<task-notification>\n<tool-use-id>m23-0</tool-use-id>\n<status>completed</status>\n<summary>watch (exit code 0)</summary>\n</task-notification>"),
+        // a message from its caller, twice (queued, then put in): one
+        queued(32, "The coordinator sent a message while you were working:\nopen it as ready"),
+        { type: "user", timestamp: at(32), message: { content: "The coordinator sent a message while you were working:\nopen it as ready" } },
+        // the user's own, in the harness's words
+        { type: "user", timestamp: at(32.5), message: { content: "The user sent a new message while you were working:\nstop" } },
+        // a skill's text is no message
+        { type: "user", timestamp: at(32), message: { content: [{ type: "text", text: "Base directory for this skill: /x" }] } },
+        ...step("m24", 33, 100, [bash("node ~/.claude/hooks/capture.mjs --kind cost <<'EOF'\nx\nEOF")]),
+        said("m24-0", 33, "captured cost signal abc123"),
+        ...step("m25", 34, 100, [bash("gh pr ready 7")]),
+      ],
+      cost,
+    );
+    const minute = (ms) => (ms - Date.parse(at(0))) / 60000;
+    const fields = ({ what, at: when, stage, from, to, cost: _, ms: __, steps: ___, kinds, ...rest }) => [minute(when), what, stage, rest];
+    assert.deepEqual(happened.map(fields), [
+      [1, "agent", "survey", { type: "Explore", agent: "e1" }],
+      [1, "skill", "survey", { name: "change" }],
+      [1, "work", "survey", {}],
+      [2, "turned down", "survey", { about: "a write outside its scratch folder", tool: "Write" }],
+      [3, "turned down", "survey", { about: "a review briefed with no output path", tool: "Agent", retried: Date.parse(at(4)) }],
+      [4, "review", "plan review", { reviewer: "change-reviewer", look: "plan" }],
+      [4, "review", "plan review", { reviewer: "critical-reviewer", look: "plan" }],
+      [4, "work", "plan review", {}],
+      [5, "review", "design review", { reviewer: "ux-reviewer", look: "paths" }],
+      [5, "work", "design review", {}],
+      [6, "review", "design review", { reviewer: "ux-reviewer", look: "design" }],
+      [8, "commit", "build", { sha: "1111111", subject: "Change: x", answers: [] }],
+      [9, "work", "build", {}],
+      [10, "slip", "build", { tool: "Edit", about: "File has not been read yet." }],
+      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash" }],
+      [11, "tests", "build", { passed: false }],
+      [11, "tests", "build", { passed: false }],
+      [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],
+      [13, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 1 }],
+      [13, "review", "review", { reviewer: "ux-reviewer", look: "shots", round: 1 }],
+      [14, "commit", "review", { sha: "1111110", subject: "Fix: x (F1)", answers: ["F1"] }],
+      [14, "commit", "review", { sha: "2222222", subject: "Fix: y (F2 U1)", answers: ["F2", "U1"] }],
+      [14, "work", "review", {}],
+      [15, "review", "review", { reviewer: "change-reviewer", look: "diff", round: 2 }],
+      [16, "review", "review", { reviewer: "critical-reviewer", look: "diff", round: 2 }],
+      [17, "turned down", "review", { about: "the PR body's layout", tool: "Bash", retried: Date.parse(at(22)) }],
+      [20, "turned down", "review", { about: "the PR body's layout", tool: "Bash", retried: Date.parse(at(22)) }],
+      [21, "turned down", "review", { about: "A new gate keeps ….", tool: "Bash" }],
+      [21, "turned down", "review", { about: "Another gate holds this one back while its review (it read 6701f421, no commit …", tool: "Bash" }],
+      [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
+      [22, "pr", "PR", { action: "create", number: 7 }],
+      [22, "ci", "PR", { result: "unavailable" }],
+      [22, "ci", "PR", { result: "unavailable" }],
+      [22, "ci", "PR", { result: "unavailable" }],
+      [23, "ci", "PR", { result: "failed" }],
+      [24, "commit", "PR", { sha: "3333333", subject: "Fix: the docs check (CI)", amend: true, answers: ["CI"], ciRed: true }],
+      [25, "ci", "PR", { result: "passed" }],
+      [25, "work", "PR", {}],
+      [25, "wait", "PR", { on: "CI" }],
+      [32, "message", "PR", { sender: "coordinator" }],
+      [32.5, "message", "PR", { sender: "user" }],
+      [33, "lesson", "PR", { kind: "cost", id: "abc123" }],
+      [34, "pr", "PR", { action: "ready", number: 7 }],
+    ]);
+    // each step's cost sits in exactly one commit or work item, and the stages agree
+    const held = happened.filter((item) => item.cost !== undefined);
+    assert.deepEqual([...new Set(held.map((item) => item.what))].sort(), ["commit", "work"]);
+    assert.equal(held.reduce((sum, item) => sum + item.cost, 0), spent);
+    for (const [stage, { cost: of }] of Object.entries(stages)) assert.equal(held.filter((item) => item.stage === stage).reduce((sum, item) => sum + item.cost, 0), of, stage);
+    // the background watch's time runs to its notification, the wait's from its call
+    const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
+    assert.equal(watch.ms, 6 * 60000);
+    assert.equal(happened.find((item) => item.what === "wait").ms, 6 * 60000);
+  });
+
+  // recheck 2 F29: a round's brief names the other reviews too, which may
+  // be written after this one's; and a path map's findings are P<n>
+  test("findingsOf: the findings in the newest review file of a kind its type writes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "findings-"));
+    const file = (name, head, ids) => {
+      const path = join(dir, "claude", name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `# ${head}\n\n## Findings\n\n${ids.map((id) => `- ${id} x`).join("\n")}\n`);
+      return path;
+    };
+    const brief = (paths) => {
+      const transcript = join(dir, `t${paths.length}.jsonl`);
+      writeFileSync(transcript, JSON.stringify({ type: "user", timestamp: new Date(Date.now() - 60000).toISOString(), message: { content: paths.map((one) => `read ${one}`).join("\n") } }) + "\n");
+      return transcript;
+    };
+    const review = file("review-x.md", "Change review: x @ 1234567, round 1", ["F1"]);
+    const critical = file("critical-review-x.md", "Critical review: x @ 1234567, diff", ["C1", "C2"]);
+    const paths = file("ux-review-paths-x.md", "UX review: x, paths", ["P1", "P2"]);
+    const round = brief([review, critical]);
+    assert.deepEqual(steps.findingsOf(round, "change-reviewer").ids, ["F1"]);
+    assert.deepEqual(steps.findingsOf(round, "critical-reviewer").ids, ["C1", "C2"]);
+    assert.deepEqual(steps.findingsOf(brief([paths]), "ux-reviewer").ids, ["P1", "P2"]);
+    assert.equal(steps.findingsOf(round, "doc-curator"), null);
+  });
+
+  // plan review F11: the phrases copy the gates' words, so a gate reworded
+  // turns this red instead of its turn-downs losing their names
+  test("TURNED_DOWN: each phrase is a hook's words as its source has them, or Claude Code's own", () => {
+    const sources = readdirSync(HOOKS)
+      .filter((name) => name.endsWith(".mjs") && name !== "steps.mjs" && !name.includes(".test."))
+      .map((name) => readFileSync(join(HOOKS, name), "utf8").replaceAll("\\`", "`"));
+    const bare = HARNESS.map((text) => text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, ""));
+    for (const [phrase, words] of steps.TURNED_DOWN) assert.ok([...sources, ...bare].some((text) => phrase.test(text)), `${words}: ${phrase}`);
+    // and each of Claude Code's has a phrase of its own
+    for (const text of bare) assert.equal(steps.TURNED_DOWN.filter(([phrase]) => phrase.test(text)).length, 1, text);
   });
 });
 

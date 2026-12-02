@@ -30,13 +30,8 @@
 // session's folder, not the change's checkout.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { branchOf, checkoutOf, deny, hook, passOf, processBatch, reviewFiles, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
-const KINDS = {
-  "change-reviewer": ["review", "plan-review"],
-  "ux-reviewer": ["ux-review", "ux-review-design"],
-  "critical-reviewer": ["critical-review"],
-};
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
 // round 1, and a design's pass is its own
@@ -49,10 +44,10 @@ const RULE = "after the first look a reviewer comes back only to read fixes its 
 
 // why this reviewer's pass isn't worth running, if it isn't
 const pastCap = (type, prompt) => {
-  const outputs = reviewFiles(prompt).filter((one) => KINDS[type].includes(one.kind));
+  const outputs = reviewFiles(prompt).filter((one) => REVIEW_KINDS[type].includes(one.kind));
   // the change-reviewer's prompt names the plan review too, in a round
   const out = outputs.find((one) => one.kind === "review") ?? outputs[0];
-  if (!out) return `The ${type}'s prompt names no output path (${KINDS[type].map((kind) => `${kind}-…`).join(" or ")} beside the survey, absolute): name it, as the \`change\` skill says, so this gate can read its passes.`;
+  if (!out) return `The ${type}'s prompt names no output path (${REVIEW_KINDS[type].map((kind) => `${kind}-…`).join(" or ")} beside the survey, absolute): name it, as the \`change\` skill says, so this gate can read its passes.`;
   const pass = passOf(out.path);
   if (!pass) return;
   if (out.kind === "plan-review") {
@@ -89,7 +84,7 @@ const pastCap = (type, prompt) => {
 
 hook((input) => {
   const type = input.tool_input?.subagent_type;
-  if (KINDS[type]) {
+  if (REVIEW_KINDS[type]) {
     const why = pastCap(type, input.tool_input?.prompt);
     if (why) return deny(why);
   }
