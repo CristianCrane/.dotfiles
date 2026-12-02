@@ -1,6 +1,6 @@
 // Where one agent's time and tokens went, step by step, from its
 // transcript: usage.mjs records it at each of the agent's stops and puts an
-// agent's tree of them together after its Tokens line; reads.mjs uses
+// agent's tree of them together after its summary and Tokens line; reads.mjs uses
 // `reads` to see a builder's reads go one per step.
 //
 // A step is one assistant message (one message spans several transcript
@@ -34,6 +34,13 @@
 //   starts nothing, so a `gh pr create` the review gate turns down leaves
 //   the agent in review (a043b1935273a4453, 2026-12-01: 2 hours of
 //   rechecks read as PR).
+// - What happened (`happened`), by the stage its calls ran in: the agents
+//   that ran by type (a ux-reviewer by what it read: path map, design or
+//   shots), `git commit`s run as a command, review rounds (round agents
+//   sent with no commit between), and each turn-down, a call refused
+//   before it ran (a hook's refusal, Claude Code's own: HARNESS), by what
+//   it was about (TURNED_DOWN), with how many and its first and last time.
+//   A refused call is counted only as a turn-down.
 // - A single read is a step whose one call reads (`reads`): the change
 //   skill asks for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
@@ -45,9 +52,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { dirOf, has, jsonLines, masked, positional, prStep } from "./lib.mjs";
+import { BOUNDARY, dirOf, has, jsonLines, masked, positional, prStep, reviewFiles } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
-import { reviewFiles } from "./lib.mjs";
 
 const GAP = 5 * 60 * 1000;
 
@@ -235,6 +241,12 @@ const PR_CREATE = prStep("create");
 const NOTES = [".claude/process/", ".claude/projects/"].map((folder) => join(homedir(), folder));
 const note = (path) => NOTES.some((folder) => String(path).startsWith(folder));
 
+// what a ux-reviewer reads, by the output its prompt names: the path map,
+// the design, or after-shots (lib's reviewFiles reads a paths pass as
+// `ux-review`, which agent-gate's kinds rely on)
+const uxPass = (outputs) =>
+  outputs.some((one) => /\/ux-review-paths-[^/]*$/.test(one.path)) ? "paths" : outputs.some((one) => one.kind === "ux-review-design") ? "design" : "shots";
+
 // the stage a call starts, given the stages already started (a call that
 // failed starts none: profileOf leaves it out)
 const stageAt = ({ name, input }, started) => {
@@ -254,10 +266,67 @@ const stageAt = ({ name, input }, started) => {
   // brief names a review- one too, caught above)
   if (REVIEWERS.includes(type)) return started.has("build") && !outputs.some((one) => one.kind === "plan-review") ? "review" : "plan review";
   // a design pass that runs once the build has begun stays build: stages start once, in order
-  const design = outputs.some((one) => one.kind === "ux-review-design" || /\/ux-review-paths-[^/]*$/.test(one.path));
-  if (type === "ux-reviewer" && design && !started.has("build") && !started.has("review")) return "design review";
+  if (type === "ux-reviewer" && uxPass(outputs) !== "shots" && !started.has("build") && !started.has("review")) return "design review";
   if (TOOLS.edits.includes(name) && started.has("plan review") && !own(input?.file_path) && !note(input?.file_path)) return "build";
   if (name === "Bash" && masked(String(input?.command ?? "")).search(PR_CREATE) >= 0) return "PR";
+};
+
+// `git commit` run as a command (not a message or a script that mentions
+// it), in the masked text, as prStep reads `gh pr`
+const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
+// an agent a round of review sends (the change skill's Review)
+const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
+
+// What a turn-down was about, in a few plain words, by a phrase of the
+// gate's own message (each gate words its own, through lib's deny; a test
+// finds each phrase in a hook's source, or in Claude Code's wording). A message none of these
+// matches is named by its first sentence, paths cut, so a gate reworded
+// later still reads as its own words.
+export const TURNED_DOWN = [
+  [/isn't in the shape the `change` skill's PR body step/, "the PR body's layout"],
+  [/PR body's Change section .*doesn't (?:close|answer) every finding/s, "the PR body not closing every finding"],
+  [/Write the PR body for \S+ to/, "opening the PR without its body file"],
+  [/change review for \S+ isn't ready/, "opening the PR before its code review was ready"],
+  [/PR body has \*\*Before \/ after:\*\*, so .* needs its UX review/s, "opening the PR before the screenshots' review"],
+  [/prompt names no output path/, "a review briefed with no output path"],
+  [/holds the plan pass, which runs once/, "a second plan pass of the critical review"],
+  [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
+  [/is owed a recheck/, "a recheck no fix was owed"],
+  [/outside this agent's own scratch folder/, "a write outside its scratch folder"],
+  [/`pgrep -f`\/`pkill -f` match/, "a `pgrep -f` or `pkill -f`"],
+  [/gh pr ready`, with no number, as one command/, "how it ran `gh pr ready`"],
+  [/is a doc .*only the doc-curator/s, "an edit to a doc only the doc writer edits"],
+  [/there is no survey for/, "an edit before the survey"],
+  [/has no plan review/, "an edit before the plan review"],
+  [/runs only commands that read/, "a command that writes"],
+  [/isn't one\. Put anything else you'd note in that file itself/, "a reviewer's write outside its own file"],
+  // Claude Code's own (HARNESS)
+  [/denied by the Claude Code auto mode classifier/, "a call auto mode blocked"],
+  [/denied by a built-in Claude Code safety check/, "a command Claude Code's safety check blocked"],
+  [/^The user doesn't want to proceed/, "a call the user said no to"],
+  [/^This agent is isolated in the worktree/, "a call outside its isolated worktree"],
+  [/^Blocked: sleep \d+ followed by/, "a sleep before a command"],
+  [/^Subagents should return findings as text/, "a report file an agent wrote"],
+];
+const turnedDown = (text) =>
+  TURNED_DOWN.find(([phrase]) => phrase.test(text))?.[1] ??
+  text
+    .replace(/\/[^\s`'",;)]*[^\s`'",;).:!?]/g, "…")
+    .split(/(?<=[.:!?])\s/)[0]
+    .slice(0, 80);
+// Claude Code's own refusals of a call before it ran: its auto mode, its
+// safety check, the user's no, an agent's isolated worktree, its sleep
+// guard, a subagent's report file. Its other errors ("File has not been
+// read yet", a string not found, an exit code) are slips, not turn-downs.
+const HARNESS = /^(?:Permission for this (?:action|command) was denied|The user doesn't want to proceed|This agent is isolated in the worktree|Blocked: sleep \d+ followed by|Subagents should return findings as text)/;
+// what a turn-down said: a hook's refusal (Claude Code puts "<event>:<tool>
+// hook error:" before it; agent-gate's, on an Agent call, comes bare), or
+// one of Claude Code's own
+const refusal = (call, text) => {
+  const hook = text.match(/^\w+:\w* hook error: ([\s\S]*)/);
+  if (hook) return hook[1];
+  const bare = text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, "");
+  return HARNESS.test(bare) || call.name === "Agent" ? bare : undefined;
 };
 
 const group = () => ({ steps: 0, calls: 0, modelMs: 0, toolMs: 0, cost: 0, held: 0 });
@@ -267,8 +336,8 @@ const whole = (groups) => Object.fromEntries(Object.entries(groups).map(([key, n
 
 // One agent's profile from its transcript's rows: its span, steps, time,
 // cost (by `cost`, a function of a message's token counts), single reads,
-// by kind of step and by stage, its stages' starts, and the agents it
-// started by type.
+// by kind of step and by stage, its stages' starts, and what its calls did
+// by stage (`happened`).
 export const profileOf = (rows, cost) => {
   const steps = [];
   const byId = new Map();
@@ -300,6 +369,7 @@ export const profileOf = (rows, cost) => {
         call.failed = part.is_error === true;
         const text = textOf(part.content);
         call.chars = text.length;
+        if (call.failed) call.refused = refusal(call, text);
         // a search is counted by its result's lines (`docsFound`), summed by name
         if (!searches(call)) continue;
         const shares = {};
@@ -343,7 +413,12 @@ export const profileOf = (rows, cost) => {
   const kinds = {};
   const stages = {};
   const started = new Map();
-  const agents = {};
+  // what its calls did, by the stage they ran in: agents and commits that
+  // ran, review rounds (agents a round sends, with no commit between), and
+  // turn-downs by what they were about
+  const happened = {};
+  let current = "survey";
+  let committed = true;
   let origin = {};
   // the characters each doc's results put in the context, held as origin is
   let held = {};
@@ -354,11 +429,32 @@ export const profileOf = (rows, cost) => {
     step.kind = step.calls[0]?.kind ?? "replies";
     if (single(step)) singleReads++;
     for (const call of step.calls) {
-      const stage = !call.failed && stageAt(call, started);
-      if (stage && !started.has(stage)) started.set(stage, call.at);
-      if (call.name === "Agent") {
-        const type = call.input?.subagent_type ?? "general-purpose";
-        agents[type] = (agents[type] ?? 0) + 1;
+      const starts = !call.failed && stageAt(call, started);
+      if (starts && !started.has(starts)) {
+        started.set(starts, call.at);
+        current = starts;
+        committed = true;
+      }
+      const type = call.name === "Agent" ? (call.input?.subagent_type ?? "general-purpose") : undefined;
+      const did = (happened[current] ??= { agents: {}, commits: 0, rounds: 0, turnedDown: {} });
+      if (call.refused !== undefined) {
+        const about = (did.turnedDown[turnedDown(call.refused)] ??= { n: 0, from: call.at, to: call.at });
+        about.n++;
+        about.to = call.at;
+      }
+      if (call.failed) continue;
+      if (type) {
+        const pass = type === "ux-reviewer" ? uxPass(reviewFiles(call.input?.prompt)) : "shots";
+        const look = pass === "shots" ? "" : ` ${pass}`;
+        did.agents[type + look] = (did.agents[type + look] ?? 0) + 1;
+        if (ROUND.includes(type) && committed) {
+          did.rounds++;
+          committed = false;
+        }
+      }
+      if (call.name === "Bash" && COMMIT.test(masked(String(call.input?.command ?? "")))) {
+        did.commits++;
+        committed = true;
       }
     }
     // what the context holds, by the kind of step that put it there; the
@@ -423,7 +519,7 @@ export const profileOf = (rows, cost) => {
     kinds: whole(kinds),
     stages: whole(stages),
     starts: Object.fromEntries(started),
-    agents,
+    happened,
     docs: whole(docs),
   };
 };

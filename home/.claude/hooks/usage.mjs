@@ -46,9 +46,9 @@
 // transcript), and reads the whole transcript again for its steps row.
 //
 // From UserPromptSubmit and PostToolUse on Agent (`--hook` too), in a main
-// session only, it brings a finished agent's Tokens line and where its
-// time and tokens went into the main session's context, so the update to
-// the user carries them with nobody asking (~40 ms on every prompt and
+// session only, it brings a finished agent's "What happened" (`summary`)
+// into the main session's context, so the update to the user carries it
+// with nobody asking (~40 ms on every prompt and
 // every Agent return, node's start most of it; on every task notification,
 // a background shell's too, the ledger's parse as well, ~0.22 s for a
 // 15 MB ledger; medians of 7 at a load of 0.2 to 0.5 on 12 cores,
@@ -77,9 +77,10 @@
 //
 // By hand:
 //
-//   node ~/.claude/hooks/usage.mjs --agent <id>             one workstream's Tokens line: its share of each window; then where it went (`breakdown`)
+//   node ~/.claude/hooks/usage.mjs --agent <id>             one workstream's What happened (`summary`), its Tokens line (its share of each window), then where it went (`breakdown`)
 //   node ~/.claude/hooks/usage.mjs [--since <YYYY-MM-DD>]   each workstream and main session since then, in token counts and weighted (default: today)
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
+//   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
 //
 // A workstream is an agent with every agent it started in turn (its
 // change-reviewers, say).
@@ -119,13 +120,13 @@
 //   agents have them, so a workstream reads low beside a main session.
 // - A window that began before the ledger's first row (2026-11-09) reads
 //   high: the tokens before it are in the used % only.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, hook, jsonLines, lines, unread } from "./lib.mjs";
-import { contextOf, counted, profileOfFile, stageOf, STAGES, tokensOf } from "./steps.mjs";
+import { agentTranscript, contextOf, counted, profileOfFile, stageOf, STAGES, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
@@ -386,7 +387,7 @@ const docsTogether = (rows) => {
 // what the context held, as the breakdown names it (steps.mjs's `held`)
 const carried = (kind) => (kind === "start" ? "its start" : kind === "compaction summaries" ? kind : `what ${{ reading: "reads", replies: "its replies" }[kind] ?? kind} brought in`);
 
-// Where a workstream went, after its Tokens line: the agent `id` and every
+// Where a workstream went, after its summary and Tokens line: the agent `id` and every
 // agent below it, each by its latest steps row (steps.mjs says what each
 // number is). An agent below with no steps row (stopped before they were
 // recorded, or its profile failed: an error row) is named; null when `id`
@@ -455,18 +456,80 @@ const breakdown = (id, { agents, steps, loads }) => {
     .join("\n");
 };
 
-// a workstream's Tokens line and where it went; null with no tokens of it
-const report = (id, book = ledger()) => {
-  const line = tokensLine(id, book);
-  return line && [line, breakdown(id, book)].filter(Boolean).join("\n");
+// an agent a workstream ran, as the user names it, one and more
+const DOING = {
+  "change-reviewer": ["code review", "code reviews"],
+  "critical-reviewer": ["critical review", "critical reviews"],
+  "ux-reviewer": ["read of the screenshots", "reads of the screenshots"],
+  "ux-reviewer design": ["read of the design", "reads of the design"],
+  "ux-reviewer paths": ["read of the path map", "reads of the path map"],
+  "doc-curator": ["doc writer run", "doc writer runs"],
+  fork: ["fork of itself", "forks of itself"],
+  "web-fetch": ["web page read", "web page reads"],
+  Explore: ["search agent", "search agents"],
+};
+const doing = (key, n) => `${n} ${(DOING[key] ?? [`${key} agent`, `${key} agents`])[n === 1 ? 0 : 1]}`;
+const times = (n) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+// turn-downs by what they were about, the most first, each with the time
+// from its first to its last
+const turned = (abouts) =>
+  Object.entries(abouts)
+    .sort((a, b) => b[1].n - a[1].n || a[1].from - b[1].from)
+    .map(([about, { n, from, to }]) => `${about} ${times(n)}${n > 1 ? ` over ${duration(to - from)}` : ""}`)
+    .join(", ");
+
+// What a workstream did, stage by stage, from its own steps row's
+// `happened` (steps.mjs): the agents it ran in the user's words, its review
+// rounds and commits, each gate turn-down by what it was about, and the
+// agents below's turn-downs together; null for a row recorded before it
+// was kept (`--restep` adds it while the transcript is on disk).
+const summary = (id, { agents, steps }) => {
+  const happened = steps.get(id)?.happened;
+  if (!happened) return null;
+  const bullets = [];
+  for (const stage of STAGES.filter((stage) => happened[stage])) {
+    const { agents: ran, commits, rounds, turnedDown } = happened[stage];
+    const review = stage === "review" && rounds;
+    const lead = review ? `Round 1${rounds > 1 ? ` and ${plural(rounds - 1, "round")} of rechecks` : ""}` : stage[0].toUpperCase() + stage.slice(1);
+    const parts = Object.entries(ran)
+      .sort((a, b) => b[1] - a[1])
+      .map(([key, n]) => doing(key, n));
+    if (commits) parts.push(review ? `${plural(commits, "fix commit")} between them` : plural(commits, "commit"));
+    if (parts.length) bullets.push(`- **${lead}:** ${parts.join(", ")}.`);
+    const refused = Object.values(turnedDown).reduce((sum, about) => sum + about.n, 0);
+    const kinds = Object.keys(turnedDown).length;
+    if (kinds) bullets.push(`- **Turned down${kinds > 1 ? ` ${times(refused)}` : ""} in ${stage === "PR" ? "the PR" : stage}:** ${turned(turnedDown)}.`);
+  }
+  const below = [...agents.keys()].filter((agent) => agent !== id && lineage(agents, agent).includes(id) && steps.get(agent)?.happened);
+  const theirs = {};
+  for (const agent of below)
+    for (const { turnedDown } of Object.values(steps.get(agent).happened))
+      for (const [about, { n, from, to }] of Object.entries(turnedDown)) {
+        const sum = (theirs[about] ??= { n: 0, from, to });
+        sum.n += n;
+        sum.from = Math.min(sum.from, from);
+        sum.to = Math.max(sum.to, to);
+      }
+  const refused = Object.values(theirs).reduce((sum, about) => sum + about.n, 0);
+  if (refused) bullets.push(`- **Its agents were turned down${Object.keys(theirs).length > 1 ? ` ${times(refused)}` : ""}:** ${turned(theirs)}.`);
+  return ["What happened (its own calls by stage; an agent or commit counted once it ran, a turn-down apart):", ...(bullets.length ? bullets : ["- Nothing it ran: no agent, commit or turn-down."])].join("\n");
 };
 
-// For the main session, each finished agent's report: a background one's
+// a workstream's summary, Tokens line and where it went; null with no tokens of it
+const report = (id, book = ledger()) => {
+  const line = tokensLine(id, book);
+  return line && [summary(id, book), line, breakdown(id, book)].filter(Boolean).join("\n");
+};
+
+// For the main session, each finished agent's summary, which the user asked
+// for in place of its Tokens line (2026-12-02; the Tokens line for a row
+// recorded before the summary was kept): a background one's
 // when its notification comes (UserPromptSubmit, a `<task-notification>`
 // naming its `<task-id>`, which lands after its last stop's row), a
 // foreground one's when its call returns (PostToolUse on Agent, `completed`
 // with its agentId). Never in an agent: its own reviewers' reports would
-// sit in its context, reread at every later step.
+// sit in its context, reread at every later step. The Tokens line and the
+// breakdown stay with `--agent`, by hand.
 const finished = (input) => {
   if (input.agent_id) return;
   const event = input.hook_event_name;
@@ -483,7 +546,7 @@ const finished = (input) => {
   const book = ledger();
   const reports = ids
     .map((id) => {
-      const text = report(id, book);
+      const text = tokensLine(id, book) && (summary(id, book) ?? tokensLine(id, book));
       const { description, type } = book.agents.get(id) ?? {};
       return text && `Agent ${id} finished${description ? ` (${description})` : type ? ` (${type})` : ""}. Measured by the usage.mjs hook from its ledger, for the update (nothing to run):\n${text}`;
     })
@@ -750,13 +813,52 @@ const reviewDue = (input) => {
   );
 };
 
-const { values: flags } = flagsOf("usage", "[--agent <id>] [--week] [--since <YYYY-MM-DD>]", {
-  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, week: { type: "boolean" }, since: { type: "string" } },
+// Each agent's latest steps row again from its transcript, where it's
+// still on disk: a copy of the row with only what a change to steps.mjs's
+// reading of the calls moves (`starts`, `stages`, `happened`), appended so
+// it stands. The rest stays as recorded, so `--week` reads the same: its
+// time (`at`), cost and docs counting. An agent whose transcript went on
+// past its row is still running, and its next stop writes a fresh one.
+const RESTEPPED = ["starts", "stages", "happened"];
+const restep = (ids) => {
+  const { steps } = ledger();
+  const projects = join(homedir(), ".claude/projects");
+  const folders = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
+  const tally = { moved: 0, same: 0, gone: 0, running: 0 };
+  const rows = [];
+  for (const id of ids.length ? ids : [...steps.keys()]) {
+    const row = steps.get(id);
+    const transcript = row && folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), id)).find(existsSync);
+    if (!transcript) {
+      tally.gone++;
+      continue;
+    }
+    const profile = profileOfFile(transcript, (tokens) => cost({ ...tokens, agent: id }));
+    if (profile.to > Date.parse(row.at)) {
+      tally.running++;
+      continue;
+    }
+    const again = Object.fromEntries(RESTEPPED.map((key) => [key, profile[key]]));
+    if (RESTEPPED.every((key) => JSON.stringify(row[key]) === JSON.stringify(again[key]))) {
+      tally.same++;
+      continue;
+    }
+    rows.push({ ...row, ...again });
+    tally.moved++;
+  }
+  if (rows.length) append(rows);
+  return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
+};
+
+const { values: flags, positionals } = flagsOf("usage", "[--agent <id>] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]]", {
+  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" } },
+  allowPositionals: true,
 });
 
 const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: finished, PostToolUse: finished };
 if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
 else if (flags.status) status();
+else if (flags.restep) console.log(restep(positionals));
 else if (flags.agent) {
   const text = report(flags.agent);
   console.log(text ?? `No usage recorded for agent ${flags.agent}.`);
