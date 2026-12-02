@@ -242,7 +242,7 @@ const record = (input) => {
 // steps row, every stop's row with a load, each message id's first row,
 // each compaction's, and the forks and errors (a row that can't be read
 // is one)
-const ledger = () => {
+export const ledger = () => {
   const agents = new Map();
   const sessions = new Map();
   const steps = new Map();
@@ -305,7 +305,7 @@ const windowsNow = () => {
 
 // what a message cost, in input tokens; a row with no split (recorded
 // before it) is weighed by who wrote it, as the header says
-const cost = (row) =>
+export const cost = (row) =>
   COUNTS.reduce((sum, count) => sum + row[count] * WEIGHTS[count], 0) +
   (row.cacheWrite1h ?? (row.agent ? 0 : row.cacheWrite)) * (WEIGHTS.cacheWrite1h - WEIGHTS.cacheWrite);
 
@@ -1272,15 +1272,20 @@ const reviewsDue = (input) => {
 // file a later pass has since replaced. An agent whose transcript went on
 // past its row is still running, and its next stop writes a fresh one.
 const RESTEPPED = ["starts", "happened"];
-const restep = (ids) => {
-  const { steps } = ledger();
+// an agent's transcript from its ledger row, in whichever project folder
+// holds its session; undefined once it's gone from disk
+export const transcriptOf = (row) => {
   const projects = join(homedir(), ".claude/projects");
   const folders = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
+  return folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), row.agent)).find(existsSync);
+};
+const restep = (ids) => {
+  const { steps } = ledger();
   const tally = { moved: 0, same: 0, gone: 0, running: 0 };
   const rows = [];
   for (const id of ids.length ? ids : [...steps.keys()]) {
     const row = steps.get(id);
-    const transcript = row && folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), id)).find(existsSync);
+    const transcript = row && transcriptOf(row);
     if (!transcript) {
       tally.gone++;
       continue;
@@ -1302,40 +1307,44 @@ const restep = (ids) => {
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;
 };
 
-const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due] [--cap]";
-const { values: flags, positionals } = flagsOf("usage", RUNS, {
-  options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" }, cap: { type: "boolean" } },
-  allowPositionals: true,
-});
-// only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
-// a forgotten --since) is turned down as flagsOf turns down a typo
-if (positionals.length && !flags.restep) {
-  console.error(`usage: only --restep takes ids, not ${positionals.join(" ")}\nUsage: node ~/.claude/hooks/usage.mjs ${RUNS}`);
-  process.exit(1);
-}
+// the CLI, when run rather than imported (repeats.mjs reads the ledger,
+// cost and transcripts through its exports)
+if (import.meta.main) {
+  const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due] [--cap]";
+  const { values: flags, positionals } = flagsOf("usage", RUNS, {
+    options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" }, cap: { type: "boolean" } },
+    allowPositionals: true,
+  });
+  // only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
+  // a forgotten --since) is turned down as flagsOf turns down a typo
+  if (positionals.length && !flags.restep) {
+    console.error(`usage: only --restep takes ids, not ${positionals.join(" ")}\nUsage: node ~/.claude/hooks/usage.mjs ${RUNS}`);
+    process.exit(1);
+  }
 
-const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: (input) => finished(input) ?? reviewsDue(input), PostToolUse: finished };
-if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
-else if (flags.cap) hook(overCap);
-else if (flags.due) {
-  const now = refreshDue();
-  console.log(now ? JSON.stringify(now, null, 1) : "Nothing due: the process layer is off, docs/process.json has no reviews.since, or gh couldn't say.");
-} else if (flags.status) status();
-else if (flags.restep) console.log(restep(positionals));
-else if (flags.record) {
-  const record = recordOf(flags.record.split(","), ledger());
-  console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record.split(",").join(" or ")}.`);
-  if (!record) process.exitCode = 1;
-}
-else if (flags.agent) {
-  const text = report(flags.agent);
-  console.log(text ?? `No usage recorded for agent ${flags.agent}.`);
-  if (!text) process.exitCode = 1;
-} else {
-  // the week defaults to the 7 days before today, the table to today
-  const day = flags.since ?? later(new Date(), flags.week ? -7 : 0).toLocaleDateString("sv");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(new Date(`${day}T00:00`).getTime())) {
-    console.error(`usage: --since takes a day, YYYY-MM-DD, not ${day}`);
-    process.exitCode = 1;
-  } else console.log(flags.week ? week(day) : table(day));
+  const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: (input) => finished(input) ?? reviewsDue(input), PostToolUse: finished };
+  if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
+  else if (flags.cap) hook(overCap);
+  else if (flags.due) {
+    const now = refreshDue();
+    console.log(now ? JSON.stringify(now, null, 1) : "Nothing due: the process layer is off, docs/process.json has no reviews.since, or gh couldn't say.");
+  } else if (flags.status) status();
+  else if (flags.restep) console.log(restep(positionals));
+  else if (flags.record) {
+    const record = recordOf(flags.record.split(","), ledger());
+    console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record.split(",").join(" or ")}.`);
+    if (!record) process.exitCode = 1;
+  }
+  else if (flags.agent) {
+    const text = report(flags.agent);
+    console.log(text ?? `No usage recorded for agent ${flags.agent}.`);
+    if (!text) process.exitCode = 1;
+  } else {
+    // the week defaults to the 7 days before today, the table to today
+    const day = flags.since ?? later(new Date(), flags.week ? -7 : 0).toLocaleDateString("sv");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(new Date(`${day}T00:00`).getTime())) {
+      console.error(`usage: --since takes a day, YYYY-MM-DD, not ${day}`);
+      process.exitCode = 1;
+    } else console.log(flags.week ? week(day) : table(day));
+  }
 }

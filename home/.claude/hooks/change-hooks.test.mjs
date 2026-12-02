@@ -57,6 +57,7 @@ import { fileURLToPath } from "node:url";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
+import { cost } from "./usage.mjs";
 
 const HOOKS = dirname(fileURLToPath(import.meta.url));
 const BRANCH = "feature";
@@ -3328,6 +3329,19 @@ describe("usage", () => {
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
+  // its CLI runs only as the main module (repeats.mjs imports it), and
+  // agents run it through ~/.claude/hooks, a symlink to the hooks folder,
+  // where a guard on argv[1] once ran nothing (.dotfiles#65)
+  test("the CLI runs through a symlinked hooks folder, and importing it runs nothing", () => {
+    const linked = join(scratchDir(), "hooks");
+    symlinkSync(HOOKS, linked);
+    const env = { ...process.env, HOME: scratchDir() };
+    const ran = spawnSync(process.execPath, [join(linked, "usage.mjs"), "--record", "nobody"], { encoding: "utf8", env });
+    assert.equal(ran.stdout, "No steps recorded for agent nobody.\n");
+    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(join(linked, "usage.mjs"))}).then((usage) => console.log(typeof usage.cost, typeof usage.ledger, typeof usage.transcriptOf))`], { encoding: "utf8", env });
+    assert.equal(imported.stdout, "function function function\n");
+  });
+
   // usage.mjs and the modules it imports in a dotfiles-shaped tree, whose
   // docs/token-review.md is the log the hook reads
   test("--hook at SessionStart: says once a week, at a main session's startup, that the review is due", () => {
@@ -3631,8 +3645,6 @@ describe("steps", () => {
     }));
   const result = (id, minute) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id }] } });
   const told = (minute) => ({ type: "user", timestamp: at(minute), message: { content: "<task-notification>" } });
-  // weighed as usage.mjs does, cache reads at 0.05 and output at 5
-  const cost = (t) => t.cacheRead * 0.05 + t.output * 5 + t.input + t.cacheWrite * 1.25;
 
   test("reads: the usage audit's rule, word for word", () => {
     for (const [name, input, read] of [

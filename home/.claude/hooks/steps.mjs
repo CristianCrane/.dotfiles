@@ -109,8 +109,8 @@ export const reads = ({ name, input }) => {
 // is `gh pr checks`, `gh run watch`, or an `until` loop polling `gh run
 // list|view`. A loop on a background task's output file (`tasks/<id>.output`)
 // is that task's kind (profileOf)
-const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
-const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b|\buntil\b[^\n]*\bgh\s+run\s+(list|view)\b/;
+export const TEST_RUN = /\b(vitest|playwright|test:change|test:quick|pr:shots|node\s+--test|pnpm\s+(-\S+\s+)*test)\b/;
+export const CI_RUN = /\bgh\s+(pr\s+checks|run\s+watch)\b|\buntil\b[^\n]*\bgh\s+run\s+(list|view)\b/;
 const BASH = [
   ["CI", new RegExp(String.raw`${CI_RUN.source}|\bgh\s+run\s+(view|list)\b`)],
   ["tests", new RegExp(String.raw`\buntil\b[\s\S]*\b(rc|RC)=|${TEST_RUN.source}`)],
@@ -308,7 +308,7 @@ const stageAt = ({ name, input }, started) => {
 
 // `git commit` run as a command (not a message or a script that mentions
 // it), in the masked text, as prStep reads `gh pr`
-const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
+export const COMMIT = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:\w+=\S*\s+)*git\s+(?:-[Cc]\s+\S+\s+)*commit\b`);
 // an agent a round of review sends (the change skill's Review)
 export const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 
@@ -478,10 +478,12 @@ const retryKey = (call) => {
   return call.name;
 };
 
-// One agent's profile from its transcript's rows: its span, steps, time,
-// cost (by `cost`, a function of a message's token counts), single reads,
-// by kind of step, its stages' starts, and what happened.
-export const profileOf = (rows, cost) => {
+// One agent's steps from its transcript's rows, each with its calls (their
+// kind, result, time, and what each read), weighed by `cost` (a function of
+// a message's token counts); with the moments between calls (waits,
+// messages, compactions) and the agent's span. profileOf reads it, and so
+// does repeats.mjs.
+export const callsOf = (rows, cost) => {
   const steps = [];
   const byId = new Map();
   const calls = new Map();
@@ -593,6 +595,14 @@ export const profileOf = (rows, cost) => {
         step.calls.push(call);
       }
   }
+  return { steps, moments, span };
+};
+
+// One agent's profile from its transcript's rows: its span, steps, time,
+// cost (by `cost`, a function of a message's token counts), single reads,
+// by kind of step, its stages' starts, and what happened.
+export const profileOf = (rows, cost) => {
+  const { steps, moments, span } = callsOf(rows, cost);
   const kinds = {};
   const started = new Map();
   const happened = [];
