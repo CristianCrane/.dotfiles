@@ -281,14 +281,14 @@ const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 // gate's own message (each gate words its own, through lib's deny; a test
 // finds each phrase in a hook's source, or in Claude Code's wording). A message none of these
 // matches is named by its first sentence, paths cut and a long one cut at
-// a word, so a gate reworded later still reads as its own words.
+// a word (at 80 characters with none to cut at), so a gate reworded later still reads as its own words.
 export const TURNED_DOWN = [
   [/isn't in the shape the `change` skill's PR body step/, "the PR body's layout"],
   [/PR body's Change section .*doesn't (?:close|answer) every finding/s, "the PR body not closing every finding"],
   [/Write the PR body for \S+ to/, "opening the PR without its body file"],
-  [/change review for \S+ isn't ready/, "opening the PR before its code review was ready"],
-  [/critical review \(.*?\) isn't ready/, "opening the PR before its critical review was ready"],
-  [/PR body has \*\*Before \/ after:\*\*, so .* needs its UX review/s, "opening the PR before the screenshots' review"],
+  [/change review for \S+ isn't ready/, "the PR before its code review was ready"],
+  [/critical review \(.*?\) isn't ready/, "the PR before its critical review was ready"],
+  [/PR body has \*\*Before \/ after:\*\*, so .* needs its UX review/s, "the PR before the screenshots' review was ready"],
   [/prompt names no output path/, "a review briefed with no output path"],
   [/holds the plan pass, which runs once/, "a second plan pass of the critical review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
@@ -314,7 +314,8 @@ const turnedDown = (text) =>
   text
     .replace(/\/[^\s`'",;)]*[^\s`'",;).:!?]/g, "…")
     .split(/(?<=[.:!?])\s/)[0]
-    .replace(/^(.{0,79}\S)\s.*$/s, (sentence, head) => (sentence.length > 80 ? `${head} …` : sentence));
+    .replace(/^(.{0,79}\S)\s.*$/s, (sentence, head) => (sentence.length > 80 ? `${head} …` : sentence))
+    .replace(/^(.{80}).+$/s, "$1 …");
 // Claude Code's own refusals of a call before it ran: its auto mode, its
 // safety check, the user's no, an agent's isolated worktree, its sleep
 // guard, a subagent's report file. Its other errors ("File has not been
