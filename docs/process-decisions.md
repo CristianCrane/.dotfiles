@@ -23,7 +23,7 @@ The user wants a layer that keeps using their feedback and the conclusions both 
 - **D8 Capture is separate from deciding:** capture writes raw signals (quote, what was proposed, what the user said, session, date) to one inbox; it decides nothing. Deciding happens in a batch, with the inbox, the policy and every rules file in view, so repeats show.
 - **D9 A curator agent type does the deciding:** a fresh view (not the session that made the mistake), reads everything, writes only its proposals and the log, high effort; the policy doc is its brief. It never edits rules itself: approved changes are applied by a normal agent through the change skill.
 - **D10 Speed:** a lesson the user explicitly agrees to make a rule is applied right then (through the curator's placement check, logged); the rest wait for the weekly review.
-- **D11 Form, least machinery first:** a rule line by default (global or repo by what it's about); a hook when the same rule is broken twice despite its line; a new skill when 3+ related rules or steps cluster on one kind of task; a new agent type only for a fresh view, limited tools, or its own model or effort; removed when stale or never needed. Thresholds tuned by the user's verdicts in the log.
+- **D11 Form, least machinery first** (superseded by D41): a rule line by default (global or repo by what it's about); a hook when the same rule is broken twice despite its line; a new skill when 3+ related rules or steps cluster on one kind of task; a new agent type only for a fresh view, limited tools, or its own model or effort; removed when stale or never needed. Thresholds tuned by the user's verdicts in the log.
 - **D12 Memory:** only temporary project state and facts about the user. Every lasting rule lives in a versioned file.
 
 ### Round 3
@@ -33,7 +33,7 @@ The user wants a layer that keeps using their feedback and the conclusions both 
 - **D16 In-the-moment capture:** a small command run when either side flags something or when Claude is corrected; the instruction lives in the main-session start message.
 - **D17 Fast path:** the curator picks where a user-agreed rule goes and shows it in one line ("→ global CLAUDE.md, Evidence") for the user's OK before it's applied.
 - **D18 Weekly batch:** a short numbered list in the session (what was seen, proposal, recommendation), answered in one line; the curator logs each verdict against its proposal.
-- **D20 The lessons skill keeps only noticing:** at the end of a PR the agent writes what the work cost to the inbox as raw signals, and places nothing; the curator owns placement for every signal. The PR gate stays, so every PR still reports. (It is agents' only channel into the inbox: the background pass reads main sessions only.)
+- **D20 The lessons skill keeps only noticing:** at the end of a PR the agent writes what the work cost to the inbox as raw signals, and places nothing; the curator owns placement for every signal. The PR gate stays, so every PR still reports. (It is agents' only channel into the inbox: the background pass reads main sessions only.) Superseded by D40 (2026-12-02).
 
 ### Q19: how the curator earns autonomy
 The user wants their judgement to become the curator's over time, without being the bottleneck, and without one wrong call cascading. What a rule says and where it lives matter equally.
@@ -58,6 +58,21 @@ The user wants their judgement to become the curator's over time, without being 
 - **D31 Written down:** `docs/process.md` in the dotfiles (policy, principles, design), with an ADR-style decision record beside it.
 - **D32 Repo docs go to the doc curator** (2026-11-26, .dotfiles#61 Q1, Q11): in a repo with a docs map (`docs/map.md`), its `docs/`, READMEs, `GLOSSARY.md` and ADRs are the `doc-curator`'s, which alone writes them, from notes. This layer keeps the CLAUDE.md files, skills, agents, memory and `process.md`, and forwards a lesson that teaches one of that repo's rules to its doc inbox. The dotfiles' own docs stay here. Supersedes D1's "repo docs it says to read first" for such a repo.
 
+### Round 6: the process review (2026-12-02)
+Grilled with the user on 2026-12-02, each answer a yes to the recommendation (the spec: `~/.claude/process/specs/process-review-2026-12-02.md`). The user: "what we are trying to build is true observability here to eventually automate improving our process", and "process improvement - not just fixing the stuff on face value, but looking at this data and sincerely thinking about why things are taking so much churn and how to streamline it."
+- **D33 A fresh process reviewer** replaces the builders' self-report: it writes causes to the inbox, the curator stays the one decider, and batch PRs land the fixes.
+- **D34 Once per workstream, after its PR merges,** (amended by D42) so the record is whole. It reads the record, the work's files, the PR, the inbox's signals about the work, and transcripts only at the churn points the record dates.
+- **D35 Why, down to the process:** churn grouped by cause and asked why until it reaches something a change could remove (a skill's line, a gate, a brief, an agent's setup, missing information, a tool), each with evidence, ranked by cost. A rule or gate that costs more than it catches is a cause, and dropping it a fix.
+- **D36 A report per workstream** under `~/.claude/process/reviews/`, and one inbox signal per cause pointing to it; each cause with its evidence, its fix, the saving against this workstream's cost, and whether an earlier report found it.
+- **D37 Decided right after:** the curator decides each review's causes then, and a fix reaches the user in the main session's next update as one yes/no; minor ones join the weekly list. Autonomy keeps D19d's bar.
+- **D38 Churn, measured weekly** (amended by D42): the share of cost after the first code review, late catches and gate turn-downs, against a starting point from past records, and how often a cause returns after its fix landed; no fall in 8 weeks, the design is revisited. Its cost counts in D25's 3%; the first five runs are measured, and the user gets their numbers with a proposed per-review limit before it runs on every workstream.
+- **D39 A hook names what's due** (amended by D42): merged PRs whose workstream has no review, in every repo with agent work; the main session starts a reviewer for each, at most two at a time.
+- **D40 Builders write no lessons,** and the PR gate waits for no lessons file (supersedes D20). The `lessons` skill stays for a retro the user asks for, or before clearing a session.
+- **D42 The most churned, within a budget** (2026-12-02; amends D34, D38's "every workstream" and D39): the week before had 46 merged PRs (31 empire-cleaning, 15 dotfiles), and a review of each, at ~0.2% of the week apiece, was up to ~9% against the layer's 3%. So the hook ranks the last 7 days' merged workstreams by the churn their record already measures (tokens after the first review, then late catches and turn-downs; no model), skips a clean one, and lists only as many as a weekly budget of 1.5% of the plan's week pays for at 0.2% a review (~7, less the reports written in the last 7 days); each reviewer has a cap of 150k weighted tokens (the trial's two fit: #74 137k, #599 67k), and its own hook tells it at the cap to write what it has. Each listed PR is named once, at the next message after it joins the list, then not again (a session runs for days, and a list said at every message is noise).
+- **D41 Environment engineering** (2026-12-02; supersedes D11's order): a fix makes the right thing automatic, not one more thing to remember: the environment first (a lint rule, a type, a test, a gate, a script where the job happens, a default, a hook), a line only for judgement nothing can automate. It's the spirit of every fix, from the curator, the process reviewer or any agent: "i want to ensure this is the spirit of any 'fix' we propose/implement (across any agent). were trying to incrase signal and reduce noise: for everyone."
+
+Calls made while building it, each the user's to change: the reviewer runs on Opus at high effort, as the curator does; the hook says nothing on a task notification, since its turn already carries an agent's report; the ranking weighs tokens after the first review first, as the cost a review could save, and the budget is a rolling 7 days; a review's files are copied at prune to `~/.claude/process/work/` rather than written there from the start, which would move where every gate looks for them; a PR no agent opened (a main session's, or one made by hand) is not listed, as no record holds its work.
+
 ## Calls made while building step 1
 
 Where the decisions were silent, step 1 took the simplest option. Each is the user's to change.
@@ -69,11 +84,11 @@ Where the decisions were silent, step 1 took the simplest option. Each is the us
 - **CI for the dotfiles** (D27's "CI is green"): `.github/workflows/hooks.yml` runs the hook tests on each PR. Making it a required check in the ruleset is the user's step.
 - **The curator writes the log's entries into its output** (under `~/.claude/process/curator/`, where reviewer-gate holds it), and the agent applying the batch commits them as the batch's first commit: the log is committed in the dotfiles, where every change rides a PR.
 - **Each signal has an `id`** (8 hex), which proposals and log entries cite.
-- **The lessons file is capture's output:** `capture.mjs --source lessons` adds each cost's line to it, so the PR gate reads one record, not a hand copy of the inbox.
+- **The lessons file was capture's output:** `capture.mjs --source lessons` added each cost's line to it, so the PR gate read one record, not a hand copy of the inbox. Gone with D40.
 
 ## Consequences
 
 - Placement moves from the session that learned something to the curator: lessons stop landing by the nearest file, and repeats become visible.
 - The user's time goes to one short list a week, and to the reasons they give when they override, which become principles.
 - Every route that changes guidance (the curator's batches, the user's own asks, any agent's PR) passes one check: the change reviewer against [process.md](process.md) (D30).
-- Until step 2's background pass, new signals come only from the in-the-moment command and the lessons step (the history run's came from a one-off pass: [process.md](process.md), Build order); a week with none captured is a failure to look into.
+- Until step 2's background pass, new signals come only from the in-the-moment command and the lessons step (from 2026-12-02, the process review) (the history run's came from a one-off pass: [process.md](process.md), Build order); a week with none captured is a failure to look into.

@@ -24,10 +24,15 @@
 //   and a local branch in origin's default branch; never the default branch
 //   nor one checked out. On origin only your own PR's branch, and only if
 //   it is still where it was fetched (a lease).
+// Before a worktree goes, the change skill's files in its git dir entry
+// (survey, reviews, PR body) are copied to ~/.claude/process/work/<owner>-
+// <name>/, where its process review reads them after the merge (the
+// dotfiles' docs/process.md, Capture). Each file's name carries its branch.
 // A branch with no PR, a PR closed unmerged, commits its merged PR lacks,
 // or (on origin) another author's PR is listed and kept: the user decides.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { flagsOf, git, githubRepo, hook, lines, lock, run, topOf } from "./lib.mjs";
 
@@ -148,14 +153,27 @@ const entryOf = (tree) => {
   }
 };
 
+// copies a worktree entry's change files to the repo's kept folder; again
+// on a rerun, so a killed run loses none
+const keepFiles = (entry, repo) => {
+  const from = entry && join(entry, "claude");
+  if (!from || !existsSync(from)) return;
+  const to = join(homedir(), ".claude/process/work", `${repo.owner}-${repo.name}`);
+  mkdirSync(to, { recursive: true });
+  for (const file of readdirSync(from, { withFileTypes: true }))
+    if (file.isFile()) copyFileSync(join(from, file.name), join(to, file.name));
+};
+
 // Removes a worktree in steps a kill can't leave half done: its folder
 // moves into `trash` (a rename) and is checked for changes once more there
 // (moved back if it has any, or into `held` if it can't go back), then its
 // own entry in the git dir goes (never another's, as `git worktree prune`
 // would take), and only then is the folder deleted. Across disks, `git
-// worktree remove` does it instead.
-const remove = (main, trash, held, wt) => {
+// worktree remove` does it instead. Its change files are kept first
+// (keepFiles), as either way takes the entry.
+const remove = (main, repo, trash, held, wt) => {
   const entry = entryOf(wt.path);
+  keepFiles(entry, repo);
   mkdirSync(trash, { recursive: true });
   const aside = join(trash, `${basename(wt.path)}-${Date.now()}`);
   try {
@@ -195,7 +213,7 @@ const ownEntry = (entry) => {
 // gone was checked, and is deleted; one whose own entry is still there
 // wasn't, so it's checked now, and goes, or moves into `held` (returned)
 // to be kept
-const sweep = (trash, held) => {
+const sweep = (repo, trash, held) => {
   if (!existsSync(trash)) return [];
   const kept = [];
   for (const name of readdirSync(trash)) {
@@ -208,6 +226,7 @@ const sweep = (trash, held) => {
         kept.push(join(held, name));
         continue;
       }
+      keepFiles(entry, repo);
       rmSync(entry, { recursive: true, force: true });
     }
     erase(left);
@@ -258,8 +277,8 @@ const prune = (cwd, dry) => {
   // moved aside and not yet checked
   if (!lock(locked)) return null;
   try {
-    const stuck = sweep(trash, held);
-    const done = judge(main, base, viewer, prs, false, (wt) => remove(main, trash, held, wt));
+    const stuck = sweep({ owner, name }, trash, held);
+    const done = judge(main, base, viewer, prs, false, (wt) => remove(main, { owner, name }, trash, held, wt));
     done.kept.push(
       ...stuck.map((path) => ({ where: relative(main, path), branch: null, why: "changes turned up as it was removed", stuck: true })),
     );

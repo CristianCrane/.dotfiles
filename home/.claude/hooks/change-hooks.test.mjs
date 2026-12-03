@@ -168,10 +168,10 @@ const write = (repo, kind, text) => {
 // a repo on BRANCH, one commit past main, with the change skill's files
 // given: `review` writes one of HEAD (a string: its findings, after the
 // header; `header` replaces the header's words after the sha), `ux` a UX
-// review (it may take HEAD's short sha), `lessons` and `body` their text
+// review (it may take HEAD's short sha), `body` its text
 // (`body` may take HEAD's full sha); `said`, a message the user typed, in
 // the session's transcript
-const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, lessons, body, said } = {}) => {
+const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, body, said } = {}) => {
   const repo = scratchDir();
   git(repo, "init", "-qb", "main");
   commit(repo, "a.txt", "a\n");
@@ -181,7 +181,6 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, les
   if (review)
     write(repo, "review", `# Change review: ${BRANCH} @ ${head}, ${header}\n${review === true ? "" : review}`);
   if (ux !== undefined) write(repo, "ux-review", typeof ux === "function" ? ux(head) : ux);
-  if (lessons !== undefined) write(repo, "lessons", lessons);
   if (typeof body === "function") body = body(git(repo, "rev-parse", "HEAD"));
   let transcript;
   if (said !== undefined) {
@@ -191,7 +190,6 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, les
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
 
-const ROUTED = "Signals for feature:\n- A cost → inbox 1a2b3c4d\n";
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -267,13 +265,13 @@ const docHeld = (rel, how) =>
 
 // each state: the hook it feeds, and how its scratch repo is built
 const STATES = {
-  ready: ["review-gate", () => scratchRepo({ review: true, lessons: ROUTED })],
-  noLessons: ["review-gate", () => scratchRepo({ review: true })],
+  ready: ["review-gate", () => scratchRepo({ review: true })],
   // the branch's doc notes: one the doc curator hasn't marked, or each marked
+  // (also the not-ready state the command-parsing rows below gate on)
   notesOpen: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
+      const state = scratchRepo({ review: true });
       write(state.repo, "doc-notes", NOTES_OPEN);
       return state;
     },
@@ -281,27 +279,18 @@ const STATES = {
   notesMarked: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
+      const state = scratchRepo({ review: true });
       write(state.repo, "doc-notes", NOTES_MARKED);
       return state;
     },
   ],
-  lessonNoArrow: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\n" })],
-  lessonsEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "" })],
-  lessonsNone: ["review-gate", () => scratchRepo({ review: true, lessons: "None: a one-line fix\n" })],
-  // bullets after None: are its reason, not costs; a bare None: says none
-  lessonsNoneAfter: ["review-gate", () => scratchRepo({ review: true, lessons: `${ROUTED}\nNone:\n- F1 a cost: one quick fix\n` })],
-  lessonsOnlyNone: ["review-gate", () => scratchRepo({ review: true, lessons: "None: none of the costs is a lesson\n- F1 a cost: one quick fix\n" })],
-  lessonsNoneEmpty: ["review-gate", () => scratchRepo({ review: true, lessons: "None:\n" })],
-  // a lesson with no → before None: (None: once let the whole file through)
-  lessonUnroutedNone: ["review-gate", () => scratchRepo({ review: true, lessons: "- A lesson\nNone: the rest\n" })],
   // a commit after the review's last pass that names no finding it fixes
   // (its message is its file's name)
   staleReview: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true, lessons: ROUTED });
-      commit(state.repo, "lessons.md", "a lesson\n");
+      const state = scratchRepo({ review: true });
+      commit(state.repo, "late.md", "late\n");
       return state;
     },
   ],
@@ -315,7 +304,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED });
+          const state = scratchRepo({ review: true });
           writeFileSync(join(state.repo, "c.txt"), "c\n");
           git(state.repo, "add", ".");
           git(state.repo, "commit", "-qm", message);
@@ -329,16 +318,16 @@ const STATES = {
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
   // which skipped every merge; main's commit names F9 here, so only the
   // merge can be what's listed)
-  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true, lessons: ROUTED }))],
-  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true, lessons: ROUTED }), { edit: "b2\n", message: "Change: c, F9" })],
+  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true }))],
+  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true }), { edit: "b2\n", message: "Change: c, F9" })],
   // ready, run from another repo's checkout (`cwd`, one with no review),
   // as an agent's shell starts in its session's folder: a leading cd is
   // where it runs (2026-11-26, the agents that stopped on "bare, as its own
   // command")
-  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true, lessons: ROUTED }), cwd: scratchRepo().repo })],
-  // ready to open as a draft: a review and a PR body, no lessons
+  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true }), cwd: scratchRepo().repo })],
+  // ready to open as a draft: a review and a PR body
   createDraft: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
-  noReview: ["review-gate", () => scratchRepo({ lessons: ROUTED, body: BODY })],
+  noReview: ["review-gate", () => scratchRepo({ body: BODY })],
   // a review with findings, and a PR body closing them in each form the
   // reviewer's template has: a fix, or the review's own word on it
   answered: [
@@ -391,7 +380,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED, body: (head) => prBody(head) });
+          const state = scratchRepo({ review: true, body: (head) => prBody(head) });
           write(state.repo, "survey", `Change: c.\nStakes: ${stakes}\n`);
           return state;
         },
@@ -412,7 +401,7 @@ const STATES = {
       uxMissing: [undefined, () => ""],
     }).map(([name, [ux, change, review = true]]) => [
       name,
-      ["review-gate", () => scratchRepo({ review, ux, lessons: ROUTED, body: (head) => prBody(head, `- New: nothing\n${change(head)}`, { before: BEFORE }) })],
+      ["review-gate", () => scratchRepo({ review, ux, body: (head) => prBody(head, `- New: nothing\n${change(head)}`, { before: BEFORE }) })],
     ]),
   ),
   // a change at stakes: the critical review's findings close in the body
@@ -429,7 +418,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true, lessons: ROUTED, body: (head) => prBody(head, `- New: nothing\n${change(head)}`) });
+          const state = scratchRepo({ review: true, body: (head) => prBody(head, `- New: nothing\n${change(head)}`) });
           write(state.repo, "critical-review", `# Critical review: feature @ ${git(state.repo, "rev-parse", "--short", "HEAD")}, diff, 1 to recheck\n## Findings\nC1. shown, sure: a\n`);
           return state;
         },
@@ -490,7 +479,7 @@ const STATES = {
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
     }).map(([name, [closing, said]]) => [
       name,
-      ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", lessons: ROUTED, said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
+      ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
     ]),
   ),
   // `filed in #<n>` closes a later pass's `[polish]` finding, and no other:
@@ -759,7 +748,7 @@ const STATES = {
 };
 
 const THROUGH = null;
-const NO_LESSONS = /can't leave draft before its lessons/;
+const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
 const NAMED = /^Run `cd <the PR's own checkout> && gh pr ready`, with no number, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
 const PROTOTYPE_BRANCH = "prototype-look";
@@ -783,22 +772,11 @@ const NAMING = ["12", "-R o/r 12", "-Ro/r", "-R=o/r 12", "--repo=o/r 12", "12 -R
 const REDIRECTS = ["2>&1", ">&2", "&>/dev/null", "<&0"];
 
 const CASES = [
-  ["noLessons", "gh pr ready", NO_LESSONS],
-  ["lessonNoArrow", "gh pr ready", /1 cost\(s\) that don't say where they went/],
-  ["lessonsEmpty", "gh pr ready", /lists none/],
   ["ready", "gh pr ready", THROUGH],
-  ["lessonsNone", "gh pr ready", THROUGH],
-  ["lessonsNoneAfter", "gh pr ready", THROUGH],
-  ["lessonsOnlyNone", "gh pr ready", THROUGH],
-  ["lessonsNoneAfter", "gh pr ready 12", NAMED],
-  ["lessonsOnlyNone", "gh pr ready 12", NAMED],
-  ["lessonsNoneEmpty", "gh pr ready", /lists none/],
-  ["notesOpen", "gh pr ready", /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/],
+  ["notesOpen", "gh pr ready", NOTES_UNWRITTEN],
   ["notesMarked", "gh pr ready", THROUGH],
   ["notesMarked", "gh pr ready 12", NAMED],
-  ["lessonUnroutedNone", "gh pr ready", /1 cost\(s\) that don't say where they went/],
-  ["lessonsNone", "gh pr ready 12", NAMED],
-  ["noLessons", "gh pr ready --undo", THROUGH],
+  ["notesOpen", "gh pr ready --undo", THROUGH],
   // after the review's last pass, each commit names the finding it fixes
   ["staleReview", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject \(`F<n>`, `C<n>`, `U<n>`, or `\(CI\)`; .* run the change-reviewer on HEAD/],
   ["citedInBody", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject/],
@@ -828,12 +806,12 @@ const CASES = [
   ]),
 
   ["createDraft", "gh pr create --draft --title t --body-file <body>", THROUGH],
-  ["createDraft", `gh pr create --title "skip --draft" --body-file <body>`, NO_LESSONS],
+  ["createDraft", `gh pr create --title "skip --draft" --body-file <body>`, THROUGH],
   ["createDraft", "gh pr create --draft --body-file <body> 2>&1 --head other", /--head other runs from feature's checkout/],
   // F9: the gate checked gh pr ready and returned, skipping create's checks (red at d582e4f)
   ["noReview", "gh pr create --draft --body-file <body> && gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["answered", "gh pr create --draft --body-file <body>", THROUGH],
-  ["answered", "gh pr create --body-file <body>", NO_LESSONS],
+  ["answered", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   // dotfiles#9: each says what's wrong with its line
   ["unanswered", "gh pr create --draft --body-file <body>", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
   ["unanswered", "gh pr create --draft --body-file <body>", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
@@ -873,9 +851,9 @@ const CASES = [
 
   // what runs before gh: a prefix or wrapper is gated, a mention isn't
   ...[`FOO="a b"`, `FOO='a b'`, "env", "command", "time", "nohup", "exec"].map((prefix) => [
-    "noLessons",
+    "notesOpen",
     `${prefix} gh pr ready`,
-    NO_LESSONS,
+    NOTES_UNWRITTEN,
   ]),
   // a shell keyword or `timeout <duration>` before gh runs it too (round 1's F7)
   ...[
@@ -887,25 +865,25 @@ const CASES = [
     "! gh pr ready",
     "{ gh pr ready; }",
     "timeout 60 gh pr ready",
-  ].map((command) => ["noLessons", command, NO_LESSONS]),
+  ].map((command) => ["notesOpen", command, NOTES_UNWRITTEN]),
   ["noReview", "if gh pr create --draft --body-file <body>; then echo ok; fi", /change review for feature isn't ready \(missing\)/],
-  ["noLessons", "echo env gh pr ready", THROUGH],
-  ["noLessons", `git commit -m "then gh pr ready"`, THROUGH],
+  ["notesOpen", "echo env gh pr ready", THROUGH],
+  ["notesOpen", `git commit -m "then gh pr ready"`, THROUGH],
   // lib's one command boundary: a redirect's & starts no command, a paren does
-  ["noLessons", "git push 2>&1 && gh pr ready", NO_LESSONS],
-  ["noLessons", "(gh pr ready)", NO_LESSONS],
+  ["notesOpen", "git push 2>&1 && gh pr ready", NOTES_UNWRITTEN],
+  ["notesOpen", "(gh pr ready)", NOTES_UNWRITTEN],
 
   // the body's shape (the change skill's PR body step)
   ["bodyMore", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyMore", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyMore", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
   ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
   ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyOneLink", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyOneLink", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
   ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
-  ["bodyRepoCase", "gh pr create --body-file <body>", NO_LESSONS],
+  ["bodyRepoCase", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
   ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
     state,
@@ -928,19 +906,20 @@ const CASES = [
   ["detached", "gh pr ready", THROUGH],
 
   ["headerRecheck", "gh pr create --draft --body-file <body>", THROUGH],
-  ["headerRecheck", "gh pr create --body-file <body>", NO_LESSONS],
+  ["headerRecheck", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["headerNoCount", "gh pr create --draft --body-file <body>", /its first line reads `# Change review: <branch> @ <short sha>, <round 1 \| recheck <n>>, <r> to recheck`/],
   // a draft opens with a fix owed its recheck; ready waits for it, or for
   // the user's ruling
   ["owesRecheck", "gh pr create --draft --body-file <body>", THROUGH],
   ["owesRecheck", "gh pr ready", /review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
+  ["owesRecheck", "gh pr create --body-file <body>", /review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
   ["owesRuled", "gh pr ready", THROUGH],
   ["owesRuled", "gh pr ready 12", NAMED],
   // the author's word alone, or the user's unquoted, isn't their ruling
   ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
-  ["filedPolish", "gh pr create --body-file <body>", NO_LESSONS],
+  ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["filedRecheck", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
   ["filedFirstLook", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
 
@@ -1344,6 +1323,22 @@ test("reviewer-gate: the curator writes only its output, and runs only readers",
   assert.match(run({ command: "pnpm test" }), /^The curator runs only commands that read: /);
 });
 
+// the process-reviewer, held as the curator is: its report under
+// ~/.claude/process/reviews, and commands that read (its record from
+// `node --permission`)
+test("reviewer-gate: the process-reviewer writes only its report, and runs only readers", () => {
+  const home = scratchDir();
+  const run = (tool_input) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "process-reviewer", tool_input }, { env: { ...process.env, HOME: home } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  assert.equal(run({ file_path: join(home, ".claude/process/reviews/o-r-7.md"), content: "x" }), "");
+  for (const path of [".claude/process/inbox.jsonl", ".claude/process/reviews", ".claude/process/curator/x.md"])
+    assert.match(run({ file_path: join(home, path), content: "x" }), /^The process-reviewer writes only its report: the path you were given, under .*\.claude\/process\/reviews\. /, path);
+  assert.equal(run({ command: "node --permission --allow-fs-read='*' ~/.claude/hooks/usage.mjs --record a1 | jq '.happened[] | select(.what == \"review\")'" }), "");
+  assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), /^The process-reviewer runs only commands that read: /);
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1455,6 +1450,50 @@ test("capture: one signal to the inbox, and nothing for a bad call", () => {
   assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 1);
 });
 
+// a process review's report goes in whole: one cost signal per cause, its
+// project the report's own; a report missing what it needs writes nothing
+test("capture --report: one signal per cause of a process review", () => {
+  const home = scratchDir();
+  const inbox = join(home, ".claude/process/inbox.jsonl");
+  const report = join(home, "o-r-7.md");
+  const capture = () => runHook("capture", undefined, { args: ["--report", report], cwd: home, env: { ...process.env, HOME: home, CLAUDE_CODE_SESSION_ID: "s1" } });
+  writeFileSync(
+    report,
+    [
+      "# Process review: o/r#7, a title",
+      "Project: r",
+      "Workstream: a1 · merged 2026-12-02",
+      "",
+      "## Causes",
+      "1. **The design review has no check for where a rule runs** (40% of the cost; first time)",
+      "   What churned: six passes",
+      "   Fix: the ui skill's design review asks where each rule runs; saves ~3 passes",
+      "2. **A gate turned down a rename** (5%; first time)",
+      "   Fix: drop the rule",
+      "",
+      "## Not explained",
+      "1. **not a cause** here",
+      "   Fix: nothing",
+    ].join("\n"),
+  );
+  const ran = capture();
+  assert.equal(ran.status, 0, ran.stderr);
+  const signals = readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  assert.match(ran.stdout, new RegExp(`^captured 2 cost signals \\(${signals.map((s) => s.id).join(", ")}\\) in `));
+  assert.deepEqual(
+    signals.map(({ id, at, ...rest }) => rest),
+    [
+      { session: "s1", project: "r", source: "review", kind: "cost", said: "", proposed: "the ui skill's design review asks where each rule runs; saves ~3 passes", note: `The design review has no check for where a rule runs (process review of o/r#7, cause 1: ${report})` },
+      { session: "s1", project: "r", source: "review", kind: "cost", said: "", proposed: "drop the rule", note: `A gate turned down a rename (process review of o/r#7, cause 2: ${report})` },
+    ],
+  );
+  writeFileSync(report, "# Process review: o/r#7, a title\n\n## Causes\n1. **x**\n");
+  const bad = capture();
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^capture: the report needs a Project: line /);
+  assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 2);
+});
+
 // user-words.mjs gives a starting ux-reviewer the user's own words from
 // the inbox: this project's, of the last 14 days, correction, decision or
 // important, `said` alone, in a file its context names; other agents, other
@@ -1487,20 +1526,6 @@ test("user-words: the user's recent words, said alone, for a ux-reviewer", () =>
   const file = join(root, "agents", AGENT, "user-words.txt");
   assert.match(said, new RegExp(`2 signals, their own words only\\): ${file}\\.`));
   assert.deepEqual(lines(readFileSync(file, "utf8")), [`a1 (${now.slice(0, 10)}, correction): said a1`, `a2 (${now.slice(0, 10)}, decision): two lines`]);
-});
-
-// from the lessons skill, capture also writes the cost's line to the
-// branch's lessons file, the record review-gate reads, so the file is the
-// command's output rather than a hand copy of the inbox
-test("capture: a lessons signal adds its line to the branch's lessons file", () => {
-  const home = scratchDir();
-  const { repo } = scratchRepo({ review: true });
-  const capture = (text) => runHook("capture", undefined, { args: ["--source", "lessons", "--kind", "cost"], input: text, cwd: repo, env: { ...process.env, HOME: home } });
-  for (const note of ["F1 a missed copy", "CI red:\n a lint"]) assert.equal(capture(`note: ${note}\n`).status, 0);
-  const ids = readFileSync(join(home, ".claude/process/inbox.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).id);
-  assert.equal(readFileSync(stateFile(repo, "lessons", BRANCH), "utf8"), `Signals for ${BRANCH}:\n- F1 a missed copy → inbox ${ids[0]}\n- CI red: a lint → inbox ${ids[1]}\n`);
-  const ran = runHook("review-gate", { tool_input: { command: "gh pr ready" }, cwd: repo, session_id: "s" });
-  assert.equal(ran.stdout.trim(), "", "the gate takes capture's file");
 });
 
 // on main, a checkout whose origin is on GitHub takes no edits: a change
@@ -1803,10 +1828,9 @@ test("dictated: a settings change the user typed out skips the reviews, and noth
   assert.match(editTo(setUp({ origin: { kind: "peer", from: "a1" }, isMeta: true }), deny("Skill(x:pr)")), /isn't in a message the user typed/);
   assert.match(editTo(setUp({ survey: `dictated: "${SAID}" .claude/settings.json\nPlan: none\n` }), deny("Skill(x:pr)")), /has no plan review/);
 
-  // committed, it needs no review to leave draft, only its lessons
+  // committed, it needs no review to leave draft
   writeFileSync(join(plain.repo, ".claude/settings.json"), json(deny("Skill(x:pr)")));
   git(plain.repo, "commit", "-qam", "deny");
-  write(plain.repo, "lessons", "None: dictated\n");
   assert.equal(run("review-gate", plain, { command: "gh pr ready" }), null, "a dictated change has no review to wait for");
   writeFileSync(join(plain.repo, ".claude/settings.json"), json({ ...deny("Skill(x:pr)"), env: { A: "1" } }));
   git(plain.repo, "commit", "-qam", "env");
@@ -2081,12 +2105,24 @@ describe("prune-merged", () => {
     }
   };
 
+  // HOME is a folder beside the checkout, where a worktree's change files
+  // are kept (kept())
   const prune = (bin, cwd, ...args) =>
     runHook("prune-merged", args.includes("--hook") ? { hook_event_name: "SessionStart", cwd, session_id: "s" } : undefined, {
       args,
       cwd,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, HOME: join(cwd, "../home"), PATH: `${bin}:${process.env.PATH}` },
     });
+  // a change file in a worktree's git dir entry, last written 7 hours ago
+  // (a newer one keeps the worktree as live), and where a prune keeps it
+  const changeFile = (main, tree, text) => {
+    const file = join(main, `.git/worktrees/${tree}/claude/survey-${tree}.md`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    const then = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    utimesSync(file, then, then);
+  };
+  const kept = (main, tree) => join(main, `../home/.claude/process/work/o-r/survey-${tree}.md`);
   const worktreeNames = (main) =>
     lines(git(main, "worktree", "list", "--porcelain"))
       .filter((line) => line.startsWith("worktree "))
@@ -2096,6 +2132,8 @@ describe("prune-merged", () => {
 
   test("by hand: removes merged work, and lists what it keeps and why", () => {
     const { main, bin } = scratch();
+    changeFile(main, "done", "Change: done\n");
+    changeFile(main, "live", "Change: live\n");
     const ran = prune(bin, main);
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /^Removed 2 worktrees:\n {2}\.\.\/done \(done, PR #1 merged\)\n {2}\.\.\/in-main \(detached, in origin\/main\)$/m);
@@ -2114,6 +2152,9 @@ describe("prune-merged", () => {
     assert.deepEqual(branches(main, "refs/heads/"), ["busy", "closed", "dirty", "fresh", "later", "live", "main", "mine", "proto"]);
     assert.deepEqual(remote(main), ["busy", "closed", "dirty", "fresh", "live", "main", "proto", "theirs"]);
     assert.ok(!existsSync(join(main, ".git/claude/pruned")) || !readdirSync(join(main, ".git/claude/pruned")).length);
+    // a removed worktree's change files are kept for its process review; a kept worktree's stay where they are
+    assert.equal(readFileSync(kept(main, "done"), "utf8"), "Change: done\n");
+    assert.ok(!existsSync(kept(main, "live")));
   });
 
   test("--dry-run: says what would go, and removes nothing", () => {
@@ -2264,6 +2305,22 @@ describe("prune-merged", () => {
     assert.deepEqual(readdirSync(trash), []);
     assert.ok(existsSync(join(main, ".git/claude/pruned-kept/done-2/notes.txt")));
     assert.ok(existsSync(join(main, ".git/worktrees/done")));
+  });
+
+  // a killed run's leftover whose entry stands, with no changes: its
+  // change files are kept as it goes
+  test("a killed run's leftover, checked now: its change files are kept", () => {
+    const { dir, main, bin } = scratch(["done"]);
+    age(main);
+    changeFile(main, "done", "Change: done\n");
+    const trash = join(main, ".git/claude/pruned");
+    mkdirSync(trash, { recursive: true });
+    renameSync(join(dir, "done"), join(trash, "done-2"));
+    const ran = prune(bin, main);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(readdirSync(trash), []);
+    assert.ok(!existsSync(join(main, ".git/worktrees/done")));
+    assert.equal(readFileSync(kept(main, "done"), "utf8"), "Change: done\n");
   });
 
   // round 2 F10: a leftover whose entry went, its name since given to a new
@@ -2723,7 +2780,7 @@ describe("usage", () => {
     return ran;
   };
 
-  test("--agent: after what happened, the Tokens line, then where it went by stage, agent and kind, with the load at its stops", () => {
+  test("--agent: after what happened, the Tokens line, then where it went by agent and kind, with the load at its stops", () => {
     const { run } = tree();
     const ran = run(["--agent", "a1"]);
     assert.equal(ran.status, 0, ran.stderr);
@@ -2731,9 +2788,7 @@ describe("usage", () => {
     assert.match(tokens, /^Tokens: .*\(this agent and the 2 it started\)/);
     assert.equal(where[0], "Where it went (this agent and the 3 below it; weighted tokens, as usage.mjs's header says):");
     assert.match(where[1], new RegExp(`^- Time: 29m start to end: the model 1m, tools 0s, waiting 0s, 0 compactions 0s\\. Machine load [\\d.]+ on average, [\\d.]+ at most, on ${availableParallelism()} cores \\(3 stops sampled\\)\\.$`));
-    // of 55k: survey 5k, plan review 5k + r1's 10k, build 5k, review 10k + r2's 20k
     assert.deepEqual(where.slice(2), [
-      "- By stage: survey 9%, plan review 27%, build 9%, review 55%.",
       "- By agent: itself 45% (5 steps), change-reviewer ×2 55%.",
       "- Its own steps by kind, share of its cost (steps): agents 40% (2), reading 20% (1), edits 20% (1), replies 20% (1).",
       "- Its cost by what it reread or wrote: its start 100%.",
@@ -2799,19 +2854,19 @@ describe("usage", () => {
     );
     const recorded = ledger().find((row) => row.kind === "steps");
     // as the stage rules before 2026-12-02 recorded it: the refused create started PR
-    const old = { ...recorded, starts: { ...recorded.starts, PR: Date.parse(minutes(-5)) }, stages: { ...recorded.stages, review: { cost: 5000 }, PR: { cost: 10000 } }, docs: { "kept.md": { chars: 1 } } };
+    const old = { ...recorded, starts: { ...recorded.starts, PR: Date.parse(minutes(-5)) }, docs: { "kept.md": { chars: 1 } } };
     appendFileSync(join(home, ".claude/usage/ledger.jsonl"), JSON.stringify(old) + "\n" + JSON.stringify({ kind: "steps", at: now, session: "s9", agent: "gone", cost: 1 }) + "\n");
-    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 20%, PR 40%\.$/m);
     const ran = run(["--restep"]);
     assert.equal(ran.stdout, "Re-stepped 1 agent; 0 unchanged, 1 with no steps row or no transcript on disk, 0 still running.\n", ran.stderr);
-    assert.deepEqual(ledger().at(-1), { ...old, starts: recorded.starts, stages: recorded.stages });
-    assert.match(run(["--agent", "a1"]).stdout, /^- By stage: plan review 20%, build 20%, review 60%\.$/m);
+    assert.deepEqual(ledger().at(-1), { ...old, starts: recorded.starts });
     assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 1 unchanged, 0 with no steps row or no transcript on disk, 0 still running.\n");
     // its transcript went on past its last row: its next stop writes a fresh one
     appendFileSync(join(home, ".claude/projects/p/s1/subagents/agent-a1.jsonl"), JSON.stringify(stepped("m6", 5, 100_000)) + "\n");
     assert.equal(run(["--restep", "a1"]).stdout, "Re-stepped 0 agents; 0 unchanged, 0 with no steps row or no transcript on disk, 1 still running.\n");
   });
 
+  // when a record's first look at the diff began
+  const round1At = (record) => record.happened.find((item) => item.what === "review" && item.look === "diff").at;
   const happenedHead = (id) => `What happened (its own activities and the agents it ran, the costliest first; \`--record ${id}\` gives each one):`;
 
   // the user, 2026-12-02, of a043b1935273a4453's summary: "lets change the
@@ -2857,6 +2912,8 @@ describe("usage", () => {
         { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
         stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m10", -30),
+        // a second curator run on the fix's note: one name twice reads "docs ×2"
+        stepped("m10b", -28, 1000, sent("doc-curator")),
         stepped("m11", -25, 1000, sent("change-reviewer", "review-x.md")),
         stepped("m12", -24, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m13", -20),
@@ -2878,9 +2935,9 @@ describe("usage", () => {
     const [head, ...rest] = ran.stdout.split("\n");
     assert.equal(head, happenedHead("a1"));
     assert.deepEqual(rest.slice(0, 10), [
-      "- **3 commits:** 45% of the cost and 12m in the work they hold.",
-      "- **Work no commit holds:** 45% of the cost, 13m, most of it in review (15%) and survey (10%).",
-      "- **8 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 1 doc writer run (docs), 2 critical reviews (round 1; recheck 1).",
+      "- **3 commits:** 48% of the cost and 17m in the work they hold.",
+      "- **Work no commit holds:** 43% of the cost, 13m, most of it in review (14%) and survey (10%).",
+      "- **9 review passes:** 10% of the cost: 4 code reviews (plan; round 1: 2 findings; recheck 1; recheck 2), 1 read of the design (design), 2 doc writer runs (docs ×2), 2 critical reviews (round 1; recheck 1).",
       "- **Other agents:** 1 fork of itself.",
       // to each retry, less the wait on the coordinator between
       "- **Turned down 3 times:** the PR body's layout twice (retried after 3m, 1m); a write outside its scratch folder once, never retried.",
@@ -2893,7 +2950,13 @@ describe("usage", () => {
     assert.match(rest[9], /^Tokens: /);
     // the record: each agent's items, a review joined to its agent's cost and findings
     const record = JSON.parse(run(["--record", "a1"]).stdout);
-    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "below"]);
+    assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "churn", "below"]);
+    // churn: from round 1 (m8, 39 minutes ago) on, its own work and commits and
+    // the agents it started then; no commit names a finding; its 3 turn-downs
+    // and its reviewer's 2
+    const total = record.cost + record.below.reduce((sum, one) => sum + one.cost, 0);
+    const later = record.happened.filter((item) => item.at >= round1At(record)).reduce((sum, item) => sum + (item.cost ?? 0), 0) + record.below[0].cost;
+    assert.deepEqual(record.churn, { cost: total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
     assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
     const round1 = record.happened.find((item) => item.agent === "r1");
     assert.deepEqual(
@@ -3197,6 +3260,9 @@ describe("usage", () => {
     assert.deepEqual(cells["context compacted, median"], ["270k", "-"]);
     assert.deepEqual(cells["merged PRs"], ["3", "3"]);
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
+    // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
+    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
+    assert.deepEqual(cells["cost after the first review, median"], ["-", "-"]);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
     assert.match(ran.stdout, /^ {2}main s1 repo {2,}250k {2,}45\.5%$/m);
     assert.match(ran.stdout, /^ {2}change-reviewer {2,}175k {2,}31\.8% {2,}1$/m);
@@ -3207,12 +3273,59 @@ describe("usage", () => {
     const from = new Date(`${day(-6)}T00:00`);
     const at = (date) => date.toISOString().replace(/\.\d+Z$/, "Z");
     const asked = lines(readFileSync(join(home, "bin", "gh-args"), "utf8"));
-    assert.equal(asked[0], `search prs --author=@me --merged-at ${at(from)}..${at(new Date(from.getTime() + 7 * 24 * 3600 * 1000 - 1000))} --limit 1000 --json repository`);
+    assert.equal(asked[0], `search prs --author=@me --merged-at ${at(from)}..${at(new Date(from.getTime() + 7 * 24 * 3600 * 1000 - 1000))} --limit 1000 --json repository,number,title,closedAt`);
     // gh failing says why, and the rest still prints
     const failing = gh("echo 'not logged in' >&2; exit 1")(["--week", "--since", day(-6)]);
     assert.equal(failing.status, 0, failing.stderr);
     assert.match(failing.stdout, /^Merged PRs: gh couldn't say: not logged in$/m);
     assert.match(failing.stdout, /^weighted per merged PR {2,}- {2,}-$/m);
+  });
+
+  // round 1 F9, F13: a PR built in phases is one workstream, measured across its phases' agents
+  test("--week: the churn rows, of each PR an agent opened, across the phases that made its commits", () => {
+    const { gh, home } = scratch();
+    // churn: o/a#7 in two phases, p1 (with its reviewer r1) then p2, which opened it; o/a#9 one agent with no review
+    const t = (minute) => Date.now() - (60 - minute) * 60_000;
+    const rows = [
+      { kind: "agent", at: now, session: "s1", agent: "p1", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "r1", parent: "p1", type: "change-reviewer" },
+      { kind: "agent", at: now, session: "s1", agent: "p2", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "q1", parent: null, type: "builder" },
+      { kind: "steps", at: now, session: "s1", agent: "p1", from: t(0), to: t(30), cost: 180, happened: [
+        { what: "work", at: t(0), cost: 100 },
+        { what: "commit", at: t(10), sha: "aaaaaaa", answers: [], cost: 50 },
+        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1" },
+        { what: "review", at: t(21), reviewer: "critical-reviewer", look: "diff", round: 1 },
+        { what: "commit", at: t(30), sha: "aaaaaab", answers: ["F2", "U1"], cost: 30 },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(25), cost: 40, happened: [] },
+      { kind: "steps", at: now, session: "s1", agent: "p2", from: t(40), to: t(50), cost: 30, happened: [
+        { what: "commit", at: t(40), sha: "bbbbbbb", answers: ["CI"], cost: 20 },
+        { what: "commit", at: t(45), sha: "bbbbbbc", answers: [], ciRed: true, cost: 10 },
+        { what: "pr", at: t(50), action: "create", number: 7, repo: "o/a" },
+        { what: "turned down", at: t(50), about: "x" },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "q1", from: t(0), to: t(5), cost: 100, happened: [{ what: "work", at: t(0), cost: 100 }, { what: "pr", at: t(5), action: "create", number: 9, repo: "o/a" }] },
+    ];
+    mkdirSync(join(home, ".claude/usage"), { recursive: true });
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const prs = `'[{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/b"}}]'`;
+    const week = gh(`if [ "$1" = search ]; then echo ${prs}; elif [ "$3" = 7 ]; then echo '{"commits":[{"oid":"aaaaaaa0"},{"oid":"aaaaaab0"},{"oid":"bbbbbbb0"},{"oid":"bbbbbbc0"}]}'; else echo '{"commits":[]}'; fi`);
+    const ran = week(["--week", "--since", day(-6)]);
+    assert.equal(ran.status, 0, ran.stderr);
+    const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
+    // o/a#7 as one: of p1 180, r1 40 and p2 30, from round 1 on p1's last commit 30, r1 40 and all of p2's 30,
+    // 100 of 250 (p2 alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check
+    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
+    assert.deepEqual(cells["cost after the first review, median"], ["40%", "-"]);
+    assert.deepEqual(cells["the same at stakes"], ["40%", "-"]);
+    assert.deepEqual(cells["late catches per workstream"], ["2.0", "-"]);
+    assert.deepEqual(cells["turn-downs per workstream"], ["0.5", "-"]);
+    // the record takes the phases together, each its own tree, the churn across them
+    const record = JSON.parse(week(["--record", "p1,p2"]).stdout);
+    assert.deepEqual(record.churn, { cost: 250, after: 0.4, lateCatches: 4, turnedDown: 1, atStakes: true });
+    assert.deepEqual(record.phases.map((one) => [one.agent, one.below.map((below) => below.agent)]), [["p1", ["r1"]], ["p2", []]]);
+    assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
   // usage.mjs and the modules it imports in a dotfiles-shaped tree, whose
@@ -3252,11 +3365,241 @@ describe("usage", () => {
     assert.match(said(start()), /^The weekly token review is due: .*token-review\.md has no entry yet\./);
   });
 
+  // the process review's due list: --due refreshes it from the ledger and
+  // gh (in a dotfiles-shaped tree, whose docs/process.json holds the trial),
+  // and the prompt hook names each due PR once, when it joins the list
+  test("--due and the prompt hook: a merged PR's workstream is named once, until its report", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    const settings = (value) => writeFileSync(join(tree, "docs/process.json"), JSON.stringify(value));
+    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    // a checkout of o/r with a worktree whose entry holds the branch's survey
+    const { repo } = scratchRepo();
+    git(repo, "remote", "add", "origin", "https://github.com/o/r");
+    git(repo, "worktree", "add", "-q", "-b", "b7", join(scratchDir(), "wt7"));
+    mkdirSync(join(repo, ".git/worktrees/wt7/claude"));
+    writeFileSync(join(repo, ".git/worktrees/wt7/claude/survey-b7.md"), "Change: x\n");
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    writeFileSync(
+      ledger,
+      [
+        { kind: "session", at, session: "s1", cwd: repo },
+        // the change in two phases (the change skill, Phases): b0 built it, b1's agent opened the PR
+        { kind: "agent", at, session: "s1", agent: "b0", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"] }] },
+        { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b1", from: Date.now() - 30_000, cost: 1, happened: [] },
+        { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "b2", happened: [{ what: "pr", at: Date.now(), action: "create", number: 7, repo: "o/r" }] },
+        // another agent's commit on another PR is no phase of this one
+        { kind: "agent", at, session: "s1", agent: "c1", parent: null, type: "builder", cwd: repo },
+        { kind: "steps", at, session: "s1", agent: "c1", from: Date.now() - 90_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 90_000, sha: "fff9999", answers: [] }] },
+      ]
+        .map((row) => JSON.stringify(row) + "\n")
+        .join(""),
+    );
+    const { bin, log } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"2026-12-02T10:00:00Z"},{"repository":{"nameWithOwner":"o/r"},"number":8,"title":"none","closedAt":"2026-12-02T11:00:00Z"}]'; else echo '{"headRefName":"b7","commits":[{"oid":"abc1234000000000000000000000000000000000"}]}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const usage = (args, input) =>
+      spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), ...args], { input: input && JSON.stringify(input), encoding: "utf8", env });
+    const prompt = (input = {}) => {
+      const ran = usage(["--hook"], { hook_event_name: "UserPromptSubmit", session_id: "s9", prompt: "hi", ...input });
+      return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "";
+    };
+    const reviews = join(home, ".claude/process/reviews");
+    const report = join(reviews, "o-r-7.md");
+    assert.equal(prompt(), ""); // nothing refreshed yet
+    const due = JSON.parse(usage(["--due"]).stdout);
+    assert.deepEqual(due.due, [
+      {
+        repo: "o/r",
+        number: 7,
+        title: "T",
+        closedAt: "2026-12-02T10:00:00Z",
+        agents: ["b0", "b1"],
+        branch: "b7",
+        project: basename(repo),
+        files: join(repo, ".git/worktrees/wt7/claude"),
+        report,
+        churn: { cost: 2, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
+      },
+    ]);
+    assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at \S+\.\./m);
+    // gh is asked about #7 alone: no agent opened #8, so no record holds its work
+    assert.deepEqual(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")), ["pr view 7 -R o/r --json headRefName,commits"]);
+    // fresh for 10 minutes: no second ask of gh
+    const asked = readFileSync(log, "utf8");
+    usage(["--due"]);
+    assert.equal(readFileSync(log, "utf8"), asked);
+    // round 1 F12: settings.json runs --due async, and Claude Code reads an async hook's stdout that starts
+    // with "{" as its answer, so the entry drops the JSON --due prints
+    const entries = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8")).hooks.UserPromptSubmit.flatMap((one) => one.hooks);
+    const entry = entries.find((one) => one.command.includes("usage.mjs\" --due"));
+    assert.equal(entry.async, true);
+    const ran = spawnSync("sh", ["-c", entry.command.replace("$HOME/.claude/hooks/usage.mjs", join(tree, "home/.claude/hooks/usage.mjs"))], { encoding: "utf8", env });
+    assert.deepEqual([ran.status, ran.stdout], [0, ""], ran.stderr);
+    // an agent, and a task notification, hear nothing; a main session once, when the PR joins the list
+    assert.equal(prompt({ agent_id: "x" }), "");
+    assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
+    const said = prompt();
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
+    // the user's call of 2026-12-02: the next message, in this session or another, hears nothing new
+    assert.equal(prompt(), "");
+    assert.equal(prompt({ session_id: "s10" }), "");
+    // a PR that joins the list later is named once, alone
+    const cache = JSON.parse(readFileSync(join(reviews, "due.json"), "utf8"));
+    writeFileSync(join(reviews, "due.json"), JSON.stringify({ ...cache, due: [...cache.due, { ...cache.due[0], number: 9, title: "U", report: join(reviews, "o-r-9.md") }] }));
+    const added = prompt({ session_id: "s10" });
+    assert.match(added, /^1 merged PR due a process review .*\n- o\/r#9, "U"/);
+    assert.doesNotMatch(added, /o\/r#7/);
+    assert.equal(prompt(), "");
+    writeFileSync(join(reviews, "due.json"), JSON.stringify(cache));
+    // off: silent
+    settings({ enabled: false, reviews: { since: "2026-12-01", trial: 2 } });
+    assert.equal(prompt({ session_id: "s11" }), "");
+    // two reports end the trial: listed no more, and its end said once, with the reviewers' costs
+    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    mkdirSync(reviews, { recursive: true });
+    writeFileSync(report, "# Process review\n");
+    writeFileSync(join(reviews, "o-r-6.md"), "# Process review\n");
+    rmSync(join(reviews, "due.json"));
+    assert.deepEqual(JSON.parse(usage(["--due"]).stdout).due, []);
+    assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user beside reviews\.cap \(0\)/);
+    assert.equal(prompt({ session_id: "s13" }), "");
+  });
+
+  // the user's call of 2026-12-02: the week's merged PRs, ranked by their churn, as many as the weekly budget pays for
+  test("--due: the most churned of the week's PRs, as many as the budget pays for, and no clean one", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    // reviews.since long past: the last 7 days bound the search
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    const now = Date.now();
+    // one PR per agent: its review, then work after it, a late catch or a turn-down
+    const work = (agent, number, cost, after, happened) => [
+      { kind: "agent", at, session: "s1", agent, parent: null, type: "builder" },
+      {
+        kind: "steps",
+        at,
+        session: "s1",
+        agent,
+        from: now - 60_000,
+        cost,
+        happened: [
+          { what: "review", at: now - 50_000, look: "round 1", cost: 0 },
+          { what: "commit", at: now - 40_000, sha: `${number}000000`, answers: [], cost: after },
+          ...happened,
+          { what: "pr", at: now - 30_000, action: "create", number, repo: "o/r" },
+        ],
+      },
+    ];
+    const rows = [
+      ...work("a7", 7, 100, 60, [{ what: "commit", at: now - 39_000, sha: "7111111", answers: ["F1"] }]),
+      ...work("a8", 8, 100, 20, [{ what: "commit", at: now - 39_000, sha: "8111111", answers: ["F2"] }]),
+      ...work("a9", 9, 100, 0, [{ what: "turned down", at: now - 39_000 }]),
+      // clean: nothing caught late, nothing turned down
+      ...work("a10", 10, 100, 90, []),
+    ];
+    writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const pr = (number) => `{"repository":{"nameWithOwner":"o/r"},"number":${number},"title":"P${number}","closedAt":"2026-12-02T10:00:00Z"}`;
+    const { bin, log } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[${[7, 8, 9, 10].map(pr).join(",")}]'; else echo '{"headRefName":"b","commits":[]}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const due = () => JSON.parse(spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--due"], { encoding: "utf8", env }).stdout);
+    const dueFile = join(home, ".claude/process/reviews/due.json");
+    // the budget: 1.5% of the week pays for two at 0.6%, less one review written this week (another PR's)
+    const reviews = join(home, ".claude/process/reviews");
+    mkdirSync(reviews, { recursive: true });
+    writeFileSync(join(reviews, "o-r-3.md"), "# Process review\n");
+    // one written 8 days ago counts against last week's
+    writeFileSync(join(reviews, "o-r-2.md"), "# Process review\n");
+    const old = new Date(now - 8 * 24 * 3600 * 1000);
+    utimesSync(join(reviews, "o-r-2.md"), old, old);
+    const first = due();
+    assert.deepEqual(first.due.map((one) => one.number), [7]);
+    assert.equal(first.unlisted, 2);
+    assert.deepEqual(first.budget, { done: 1, slots: 1 });
+    const from = readFileSync(log, "utf8").match(/--merged-at (\S+)\.\./)[1];
+    assert.ok(Math.abs(Date.parse(from) - (now - 7 * 24 * 3600 * 1000)) < 60_000, from);
+    // cheaper reviews pay for all three that churned, ranked by tokens after the first review, then catches and turn-downs; the clean one never
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.002 } }));
+    writeFileSync(dueFile, JSON.stringify({ ...first, at: new Date(0).toISOString() }));
+    const asked = lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length;
+    const second = due();
+    assert.deepEqual(second.due.map((one) => one.number), [7, 8, 9]);
+    assert.equal(second.unlisted, 0);
+    // each PR's branch and commits came from gh once
+    assert.equal(asked, 4);
+    assert.equal(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length, 4);
+    // round 3 F18: a PR already named holds its slot, so #7, more churned, waits rather than making two reviews of one slot
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    writeFileSync(join(reviews, "shown"), "o/r#8\n");
+    // round 3 F20: a PR outside the week leaves the cache
+    writeFileSync(dueFile, JSON.stringify({ ...second, at: new Date(0).toISOString(), prs: { ...second.prs, "o/r#1": { branch: "old", shas: [] } } }));
+    const third = due();
+    assert.deepEqual(third.due.map((one) => one.number), [8]);
+    assert.equal(third.unlisted, 2);
+    assert.deepEqual(Object.keys(third.prs).sort(), ["o/r#10", "o/r#7", "o/r#8", "o/r#9"]);
+    const heard = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--hook"], {
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", prompt: "hi" }),
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(heard.stdout, "");
+  });
+
+  // the per-review cap: the process-reviewer's own hook tells it once, past reviews.cap, to write its report
+  test("--cap: a process reviewer past its cap is told once to write its report", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-12-01", budget: 0.015, cap: 1000 } }));
+    const session = join(home, "s1.jsonl");
+    const transcript = join(home, "s1/subagents/agent-r1.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    const row = (id, input) => JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { id, model: "claude-opus-5-5", usage: { input_tokens: input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + "\n";
+    writeFileSync(transcript, row("m1", 600));
+    const env = { ...process.env, HOME: home };
+    const cap = () => {
+      const ran = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--cap"], {
+        input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: "s1", agent_id: "r1", agent_type: "process-reviewer", transcript_path: session, tool_name: "Read" }),
+        encoding: "utf8",
+        env,
+      });
+      return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "";
+    };
+    assert.equal(cap(), "");
+    appendFileSync(transcript, row("m2", 500));
+    assert.match(cap(), /^This review has spent 1k weighted tokens, past its cap of 1k .*write the report now/);
+    assert.equal(cap(), "");
+    // the agent's own frontmatter runs it, on every tool call
+    const front = readFileSync(join(HOOKS, "../agents/process-reviewer.md"), "utf8");
+    assert.match(front, /^hooks:\n  PostToolUse:\n    - hooks:\n        - type: command\n          command: node "\$HOME\/\.claude\/hooks\/usage\.mjs" --cap$/m);
+  });
+
   test("a flag it doesn't know runs nothing", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\] \[--cap\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
@@ -3498,7 +3841,7 @@ describe("steps", () => {
     const profile = steps.profileOf(rows, cost);
     assert.deepEqual(profile.starts, { "plan review": Date.parse(at(4)), build: Date.parse(at(7)), review: Date.parse(at(8)), PR: Date.parse(at(9)) });
     assert.deepEqual(
-      Object.fromEntries(Object.entries(profile.stages).map(([stage, group]) => [stage, group.steps])),
+      Object.fromEntries(Object.entries(Object.groupBy(profile.happened, (item) => item.stage)).map(([stage, items]) => [stage, items.reduce((sum, item) => sum + (item.steps ?? 0), 0)])),
       { survey: 3, "plan review": 3, build: 1, review: 1, PR: 2 },
     );
     // m1 and m2 each read one thing; m10 reads two in one step
@@ -3531,7 +3874,7 @@ describe("steps", () => {
       cost,
     );
     assert.deepEqual(Object.keys(fixes.starts), ["plan review", "review"]);
-    assert.equal(fixes.stages.review.steps, 3);
+    assert.equal(fixes.happened.filter((item) => item.stage === "review").reduce((sum, item) => sum + (item.steps ?? 0), 0), 3);
   });
 
   // a043b1935273a4453 (2026-12-01): its first `gh pr create` was refused by
@@ -3614,7 +3957,7 @@ describe("steps", () => {
     const layout = hook("The PR body (/r/.git/claude/pr-body-x.md) isn't in the shape the \`change\` skill's PR body step gives: no Change.");
     const agent = (type, prompt) => ["Agent", { subagent_type: type, prompt }];
     const bash = (command) => ["Bash", { command }];
-    const { happened, cost: spent, stages } = steps.profileOf(
+    const { happened, cost: spent } = steps.profileOf(
       [
         ...step("m1", 1, 100, [agent("Explore", "find x")]),
         said("m1-0", 1, "found", { agentId: "e1" }),
@@ -3734,7 +4077,7 @@ describe("steps", () => {
       [21, "turned down", "review", { about: "A new gate keeps ….", tool: "Bash" }],
       [21, "turned down", "review", { about: "Another gate holds this one back while its review (it read 6701f421, no commit …", tool: "Bash" }],
       [21, "turned down", "review", { about: `Held:${"0123456789".repeat(8).slice(0, 75)} …`, tool: "Bash" }],
-      [22, "pr", "PR", { action: "create", number: 7 }],
+      [22, "pr", "PR", { action: "create", number: 7, repo: "o/r" }],
       [22, "ci", "PR", { result: "unavailable" }],
       [22, "ci", "PR", { result: "unavailable" }],
       [22, "ci", "PR", { result: "unavailable" }],
@@ -3745,14 +4088,13 @@ describe("steps", () => {
       [25, "wait", "PR", { on: "CI" }],
       [32, "message", "PR", { sender: "coordinator" }],
       [32.5, "message", "PR", { sender: "user" }],
-      [33, "lesson", "PR", { kind: "cost", id: "abc123" }],
+      [33, "signal", "PR", { kind: "cost", id: "abc123" }],
       [34, "pr", "PR", { action: "ready", number: 7 }],
     ]);
-    // each step's cost sits in exactly one commit or work item, and the stages agree
+    // each step's cost sits in exactly one commit or work item
     const held = happened.filter((item) => item.cost !== undefined);
     assert.deepEqual([...new Set(held.map((item) => item.what))].sort(), ["commit", "work"]);
     assert.equal(held.reduce((sum, item) => sum + item.cost, 0), spent);
-    for (const [stage, { cost: of }] of Object.entries(stages)) assert.equal(held.filter((item) => item.stage === stage).reduce((sum, item) => sum + item.cost, 0), of, stage);
     // the background watch's time runs to its notification, the wait's from its call
     const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
     assert.equal(watch.ms, 6 * 60000);

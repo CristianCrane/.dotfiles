@@ -46,7 +46,7 @@
 //   - work: the agent's own steps no commit holds, one item per stretch
 //     of a stage. A commit or work item holds its steps' `cost`, `ms`,
 //     `steps` and steps by `kinds`, from the last commit or the stage's
-//     start: each step is in one, so they add up to `cost` and `stages`
+//     start: each step is in one, so they add up to `cost`
 //   - review: a round's agent (ROUND) that ran: `reviewer`, `look` (plan,
 //     diff, docs, or a ux-reviewer's paths, design or shots), `round` for
 //     a look at the work (round agents sent with no commit between are one
@@ -67,8 +67,10 @@
 //     or an agent's hand-back: `agent`; a message, by its `sender`)
 //   - message: a message mid-task: `sender` ("coordinator", "user"; none:
 //     its caller), no text
-//   - compaction: `ms`, `preTokens`; lesson: capture.mjs's `kind` and
-//     `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`, `number`
+//   - compaction: `ms`, `preTokens`; signal: a capture.mjs run's `kind`
+//     and `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`,
+//     `number`, and for a create the `repo` (owner/name) its URL names: an
+//     agent's cwd is its session's, not the PR's repo
 // - A single read is a step whose one call reads (`reads`): the change
 //   skill asks for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
@@ -256,11 +258,9 @@ const nameOf = (path, cwd) => {
 // what a tool result brought in, in characters: its text (an image's tokens aren't a doc's)
 const textOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "");
 
-export const STAGES = ["survey", "plan review", "design review", "build", "review", "PR"];
-
 // the stage at `at`: the one started last by then, by its start's time
 // (`starts` as profileOf gives it, a stage to its start); before any, the survey
-export const stageOf = (starts, at) =>
+const stageOf = (starts, at) =>
   Object.entries(starts)
     .sort((a, b) => a[1] - b[1])
     .filter(([, from]) => from <= at)
@@ -480,7 +480,7 @@ const retryKey = (call) => {
 
 // One agent's profile from its transcript's rows: its span, steps, time,
 // cost (by `cost`, a function of a message's token counts), single reads,
-// by kind of step and by stage, its stages' starts, and what happened.
+// by kind of step, its stages' starts, and what happened.
 export const profileOf = (rows, cost) => {
   const steps = [];
   const byId = new Map();
@@ -594,7 +594,6 @@ export const profileOf = (rows, cost) => {
       }
   }
   const kinds = {};
-  const stages = {};
   const started = new Map();
   const happened = [];
   // review rounds: round agents sent with no commit between
@@ -685,10 +684,11 @@ export const profileOf = (rows, cost) => {
         commit = { what: "commit", at, ...made, answers: answersOf(made.subject), ...(ciFailed && { ciRed: true }) };
         happened.push(commit);
       }
-      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "lesson", at, kind, id });
+      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "signal", at, kind, id });
       for (const [match, action] of hidden.matchAll(PR_STEPS)) {
-        const number = action === "create" ? /\/pull\/(\d+)/.exec(call.text ?? "")?.[1] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
-        happened.push({ what: "pr", at, action, number: number ? Number(number) : null });
+        const made = action === "create" ? /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(call.text ?? "") : null;
+        const number = action === "create" ? made?.[2] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
+        happened.push({ what: "pr", at, action, number: number ? Number(number) : null, ...(made && { repo: made[1] }) });
       }
     }
     // what the context holds, by the kind of step that put it there; the
@@ -729,12 +729,11 @@ export const profileOf = (rows, cost) => {
     bump(kinds, step.kind).held += step.output;
     const toolMs = Math.max(0, ...step.calls.map((call) => call.ms ?? 0));
     const stage = stageOf(Object.fromEntries(started), step.at);
-    for (const into of [bump(kinds, step.kind), bump(stages, stage), total]) {
+    for (const into of [bump(kinds, step.kind), total]) {
       into.steps++;
       into.modelMs += step.modelMs;
       into.cost += step.reread + step.output;
     }
-    bump(stages, stage).toolMs += toolMs;
     total.toolMs += toolMs;
     for (const call of step.calls) {
       const own = bump(kinds, call.kind);
@@ -763,7 +762,6 @@ export const profileOf = (rows, cost) => {
     cost: Math.round(spent),
     singleReads,
     kinds: whole(kinds),
-    stages: whole(stages),
     starts,
     happened: [...happened, ...moments].sort((a, b) => a.at - b.at),
     docs: whole(docs),

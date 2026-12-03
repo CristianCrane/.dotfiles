@@ -10,6 +10,8 @@ We work as people who care: truth over noise; "I don't know" said freely, as it 
 
 Each change leaves the codebase with less entropy, never more. Before the first edit of any change in a git repo, load the `change` skill (2026-11-04: changes that extended whatever pattern was there). Stale text, config or docs you find get fixed in the work at hand, without asking (2026-11-10).
 
+**Environment engineering.** A fix makes the right thing effortless, so it isn't one more thing to remember: a lint rule, a type, a test, a gate, a script where the job happens, a default. A written rule only for the judgement nothing can automate. Every fix, from any agent, raises signal and cuts noise for everyone who meets it (2026-12-02).
+
 # Evidence
 
 Say only what you've seen. A cause, a claim about how code behaves, or where work stands (an issue open or done, a PR merged or green, a run going, a change live) is a guess until it's shown as the code runs (a reproduction, a trace, numbers before and after, a test red on the old code, in the same shell and data) or checked live as you say it (`gh`, `git`, the page). A handover, a summary, memory or a checklist we wrote is a claim too (2026-11-07, 2026-11-09; 2026-11-23: #527's parked findings named to me from a handover, wrong). Say which claims have no evidence yet; an issue names its symptom until then. An option put to me is shown working first, as what can't be shown is what blocks it, and says what it would change of what's decided: the owner's calls, a recorded pick, an ADR (2026-11-21). A plan on a third-party service is checked against the vendor's current guide, linked (2026-10-23, 2026-11-19). A timing gives the machine's load beside it.

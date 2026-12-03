@@ -36,15 +36,15 @@ Each line of guidance holds four things, and a line missing one is a finding (D2
 
 ### Form
 
-Least machinery first (D11):
+The environment first (principle 4, D41):
 
-1. **A line**, by default: a principle with its reason (principle 3). The log's kind of call `rule line` names it.
-2. **A hook**, when the same rule is broken twice despite its line.
+1. **The environment**, by default: what makes the right thing automatic. In the repo, a lint rule, a type that makes the wrong state unwritable, a test that fails on the wrong thing; around the agents, a gate that works the answer out, a script at the step where the job happens, a default, a hook. Each says what it builds, where, and what it costs (the dotfiles' CLAUDE.md, on a new hook). The log's kind of call `environment` names it.
+2. **A line**, only for the judgement nothing can automate: a principle with its reason (principle 3). The log's kind of call `rule line` names it. A line broken again is a sign its rule wants the environment.
 3. **A skill**, when 3 or more related rules or steps cluster on one kind of task.
 4. **An agent type**, only for a fresh view, limited tools, its own model or effort, or a role's stance that every brief would otherwise restate: the `builder`, after builders briefed with a change list answered real findings away (empire-cleaning #527, #536, #538, 2026-11-23).
-5. **Removal**, when a line is stale or was never needed.
+5. **Removal**, when a line or any machinery is stale, was never needed, or costs more than it catches.
 
-A **snag** (a refused command, a gate that misreads, a missing tool) is no rule at all: it's fixed at its source (the config, the hook, the package), never written down as a workaround. A workaround line that must stay meanwhile names the issue that holds the fix ("until <issue>") and goes when it lands; one whose source isn't ours says so. Before calling a snag in how Claude Code behaves not ours, check what hooks can see and do (code.claude.com/docs/en/hooks.md: `agent_id`, `agent_type`, `updatedInput`, SubagentStart's context): a gate on them fixes it at the source. A miss the review should have caught is a line for the change reviewer (`home/.claude/agents/change-reviewer.md`).
+A **snag** (a refused command, a gate that misreads, a missing tool) is no rule at all: it's fixed at its source (the config, the hook, the package), never written down as a workaround. A workaround line that must stay meanwhile names the issue that holds the fix ("until <issue>") and goes when it lands; one whose source isn't ours says so. Before calling a snag in how Claude Code behaves not ours, check what hooks can see and do (code.claude.com/docs/en/hooks.md: `agent_id`, `agent_type`, `updatedInput`, SubagentStart's context): a gate on them fixes it at the source. A miss the review should have caught goes first to what would catch it without a reviewer remembering (a gate, a test, a check the reviewer runs), then to a line for the change reviewer (`home/.claude/agents/change-reviewer.md`).
 
 The user's verdicts tune these thresholds; a new threshold is a policy change.
 
@@ -70,13 +70,14 @@ Each is a reason the user gave when they overrode a call, written here once they
 1. **Scope comes from what a rule is about, not from where it has come up so far.** A rule first met in one repo is global when it is about something every repo meets. On 2026-11-19 the context audit moved the vendor-guide check (a third-party setup plan is checked against the vendor's own guide) and the mergeable check into empire-cleaning's CLAUDE.md (f4e8764b), because they had come up there; the user moved them back the same day (2f6d152a): the vendor-guide check is about any third-party service, so global, and the mergeable check is about a dotfiles hook (`pr-conflict.mjs`).
 2. **Background upkeep scales with activity, not with how many things exist.** A recurring sweep (of tests, or of guidance lines) picks its work by what changed since it last looked, under one budget that doesn't grow with the count, so a repo nobody touches costs nothing. On 2026-11-20 a weekly test sweep was proposed that rotated through a repo's whole suite; the user asked how it would hold a year on, ten projects later, and chose about 2 slices a week in all, picked by recent change across repos (the `test-sweep` skill).
 3. **A line is a guiding principle with its reason, written so the reader thinks it through, not a rule to obey.** A rule stifles the judgement this layer exists to grow, and a case can come up where it bends or breaks: its reason is what lets an agent tell that case apart, while an absolute with no reason breaks silently, or is obeyed where it shouldn't be. A hard rule is the last resort, kept for what has no grey area (the inbox is never committed, browsers run headless), with its harm beside it. The user's caution on the 2026-11-21 UX batch, when the screen audit the same day bent three of the ui skill's firm lines, and their words on 2026-11-23: "I honestly hate rules. They stifle critical thinking. I want to encourage guiding principles" (L165). Older lines get the same treatment when each is next touched, with no sweep through them all (principle 2).
+4. **A fix is environment engineering** (the global CLAUDE.md, Change): it makes the right thing automatic rather than one more thing for an agent to remember, and it's the spirit of every fix this layer or any agent proposes; Form gives the order. The user on 2026-12-02, naming what process honing is for: "were designing an environment for our agents where its completely effortless to do the right thing … a true fix is not something additional our agents need to remember", "so, things like: lint rules, type guards, etc" (signals 22e00e45, 50120445, d90f5603, ad47e539).
 
 ## Design
 
 ```
 capture ──> inbox ──> curator ──> the user's verdicts ──> log ──> applied by PR
 (pass, command,       (batch, every                (yes / no / edit;   (one commit
- lessons)              rules file in view)          fast path or        per change)
+ review)               rules file in view)          fast path or        per change)
                                                     weekly list)
 ```
 
@@ -90,14 +91,14 @@ Capture writes raw signals and decides nothing (D8). Three routes:
 
 - **The background pass** (step 2, not built yet): when a main session ends or compacts, a cheap fast model reads what's new and pulls out every candidate signal, wide net (D14, D15); at each session start, a catch-up for conversations that never ended cleanly. Main sessions only. It is its own script: `hooks/catch-up.mjs` is the dotfiles' fast-forward to `origin/main`, a different job.
 - **In the moment** (D16): `node ~/.claude/hooks/capture.mjs`, run by the main session when the user corrects it or either side flags something as important, as the main-session message says. `--help` gives its flags and its text's labelled lines.
-- **The `lessons` skill** (D20): at the end of each PR, the agent writes what the work cost, a signal per cost, with `capture.mjs --source lessons`, which also adds its line to the branch's lessons file (`- <cost> → inbox <id>`), the record the PR gate reads. It is agents' only route in: the pass reads main sessions only.
+- **The process review** (D33 to D42): once a workstream's PR merges and makes the week's cut, a fresh `process-reviewer` agent reads what happened in it (`usage.mjs --record`, the work's files, the PR, the inbox's signals about it, transcripts only at its churn points) and finds why it churned, down to a cause in the process a change could remove: a skill's line, a gate, a brief, an agent's setup, missing information or a tool, a rule that costs more than it catches included. Its report, under `~/.claude/process/reviews/`, ranks the causes by cost, each with its evidence and a fix (a drop included), and says whether an earlier report found it. Not every PR gets one (D42): of the PRs agents opened and merged in the last 7 days with no report yet, those with a late catch or a turn-down are ranked by the tokens spent after their first review, and only as many as `process.json`'s `reviews.budget` (1.5% of the plan's week) pays for at `reviews.each` (0.2% a review, in all), less the reports written in the last 7 days, are listed (~7); past `reviews.cap` (150k weighted tokens), the reviewer's own hook (`usage.mjs --cap`) tells it to write its report. `usage.mjs`'s prompt hook names each listed PR once, at the user's next message after it joins the list, then stays quiet, with the top agent of each phase that made its commits (the `change` skill, Phases; `--record` takes them together), and the main session starts a reviewer for each, two at a time; prune-merged keeps a merged worktree's `claude/` files in `~/.claude/process/work/<owner>-<name>/` for it. `capture.mjs --report <path>` then makes one signal per cause (`source: review`). It replaced the builders' own lessons (D20), which no gate waits for now: the `lessons` skill stays for a retro the user asks for.
 
 ### The inbox
 
 `~/.claude/process/inbox.jsonl`, local, never committed: its quotes can name clients (D13). It and memory (`~/.claude/projects`) have no backup: a sudden disk loss can cost up to a week of undecided signals, accepted for simplicity (D24, 2026-11-20); moving machines, the README says what to copy. One JSON object per line:
 
 ```
-{"id":"<8 hex>","at":"2026-11-19T21:30:00.000Z","session":"<session id>","project":"<repo or folder>","source":"capture|pass|lessons","kind":"correction|important|decision|retraction|repeat|frustration|cost","said":"<the user's words, quoted>","proposed":"<what Claude proposed or did>","note":"<one line of context>"}
+{"id":"<8 hex>","at":"2026-11-19T21:30:00.000Z","session":"<session id>","project":"<repo or folder>","source":"capture|pass|lessons|review","kind":"correction|important|decision|retraction|repeat|frustration|cost","said":"<the user's words, quoted>","proposed":"<what Claude proposed or did>","note":"<one line of context>"}
 ```
 
 The session is `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in every Bash command. The curator marks nothing in it; the log says which signals each entry decided, by their `id`. Beside the curator, the `ux-reviewer` reads the user's own words from it, those of the last 14 days for its repo, which `hooks/user-words.mjs` gives it at its start, locally, citing each by `id` and quoting none (L159).
@@ -108,7 +109,7 @@ The `curator` agent type (D9): a fresh view, never the session that made the mis
 
 - whether it teaches anything, and which signals are the same lesson (a **repeat**);
 - the rule that should have caught it, or "no rule" (D23);
-- the form and place (Form, Place, the principles), and the exact words; a lesson whose place is a doc of a repo with a docs map is a forward: a note, in the `change` skill's note shape, that the change applying the yes adds to that repo's doc inbox (`~/.claude/process/doc-inbox/<project>.md`), for the doc curator's weekly sweep to place;
+- the form and place (Form, Place, the principles), and the exact words, or for an environment fix what it builds, where, and what it costs; a lesson whose place is a doc of a repo with a docs map is a forward: a note, in the `change` skill's note shape, that the change applying the yes adds to that repo's doc inbox (`~/.claude/process/doc-inbox/<project>.md`), for the doc curator's weekly sweep to place;
 - what the change replaces or prunes.
 
 A signal teaches a **lesson** only when all four hold:
@@ -119,6 +120,8 @@ A signal teaches a **lesson** only when all four hold:
 - **It's foundational:** it changes how work is approached, across many changes. A slip that cost one quick fix, a fact about one helper, or a snag (Form) is no lesson, even if it recurs. Few lessons, each heavy.
 
 **Prune** in the same change: a line the lesson replaces, contradicts or makes stale goes, as does a memory whose fact is now fixed or recorded elsewhere. Done when no two places hold one lesson.
+
+**A process review's causes** (D37) are decided right after the review, on the fast path below: the curator reads the report and its signals, and each fix it proposes reaches the user in the main session's next update as one yes/no; a minor one joins the weekly list.
 
 ### Verdicts
 
@@ -150,12 +153,14 @@ The user's judgement becomes the curator's, without one wrong call cascading (D1
 
 The main measure is learning (D2, D23): **repeats per week**, signals whose lesson the curator already logged, should fall. Health: signals captured, decided, the backlog, the oldest signal's age; zero captured is a failure, never quiet. After 8 weeks, if repeats aren't falling, the design is revisited. Size, tokens per PR and PR grades are guard rails.
 
+**Churn** (D38) says how much work is redone: per workstream, the share of its cost spent after the first review of its code, its late catches (found after the plan review) and its gate turn-downs, from `usage.mjs --record`'s `churn`; `--week` prints them per week. Its starting point, `--week --since 2026-11-26`: two workstreams, 57% after the first review in refunds 2a (empire-cleaning #599, at stakes) and 65% in dotfiles #74, with 20.5 late catches and 32.5 turn-downs each. It should fall, as should a cause found again after its fix landed; after 8 weeks without a fall, the process review is revisited. Its first five reports (`process.json`'s `reviews.trial`) are a trial: the prompt hook then stops listing, and the user gets their costs beside `reviews.cap`.
+
 The whole layer costs under 3% of the plan's week (D25), measured weekly (`node ~/.claude/hooks/usage.mjs`); over it, it trims itself and says so.
 
 ### The off switch
 
-[process.json](process.json), beside this file: `"enabled": false` stops the background pass and the curator; the inbox stays, and capture keeps writing to it (D28). A kind of call freezes to "ask" with one `freeze` line in the log.
+[process.json](process.json), beside this file: `"enabled": false` stops the background pass, the curator and the process review's listing; the inbox stays, and capture keeps writing to it (D28). A kind of call freezes to "ask" with one `freeze` line in the log.
 
 ### Build order
 
-D26. **Step 1** (built): this policy and its decision record, the inbox and `capture.mjs`, the curator, the `lessons` skill cut to noticing, the reviewer's guidance check, the off switch, the log's format; the first curator run reads the last 30 days of main sessions (D21). Its signals came from a one-off pass, run while building step 1: a cheap model over the user's own messages in each top-level transcript (`type` user, not `isMeta`, `origin.kind` human, as lib's userMessages reads them), each with Claude's turn before it, agents' transcripts left out; step 2's pass replaces it. The curator reads signals, never transcripts (D8). **Step 2**: the background pass and the size measure. **Step 3**: the weekly review with its list, the verdict log's tracking, the learning and health numbers, the cost cap, graduation.
+D26. **Step 1** (built): this policy and its decision record, the inbox and `capture.mjs`, the curator, the `lessons` skill cut to noticing, the reviewer's guidance check, the off switch, the log's format; the first curator run reads the last 30 days of main sessions (D21). Its signals came from a one-off pass, run while building step 1: a cheap model over the user's own messages in each top-level transcript (`type` user, not `isMeta`, `origin.kind` human, as lib's userMessages reads them), each with Claude's turn before it, agents' transcripts left out; step 2's pass replaces it. The curator reads signals, never transcripts (D8). **Step 2**: the background pass and the size measure. **Step 3**: the weekly review with its list, the verdict log's tracking, the learning and health numbers, the cost cap, graduation. **Step 4** (2026-12-02): the process review (D33 to D40), in its five-run trial.

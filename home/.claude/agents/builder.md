@@ -24,4 +24,3 @@ As the global CLAUDE.md's "Writing for me" says:
 - what changed for the person on each screen, each with an after-shot's path
 - each review finding and how it closed; a turn-down with its reason and the reviewer's word on it
 - anything that's the user's call, with what each answer would do
-- the `lessons` skill's signal count

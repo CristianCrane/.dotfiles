@@ -12,9 +12,10 @@
 // review owes a fix its recheck (a header's `<r> to recheck` above 0, less
 // what the user ruled on), the change review has read every commit since
 // its last pass whose subject names no finding it fixes nor `(CI)` (lib's unreadSince),
-// the doc curator has marked every note in the branch's doc notes (in a
-// repo with a docs map: .dotfiles#61, docs.mjs), and the branch's lessons
-// file (the `lessons` skill) says where every cost went.
+// and the doc curator has marked every note in the branch's doc notes (in a
+// repo with a docs map: .dotfiles#61, docs.mjs). It once also waited for the
+// branch's lessons file; a process review of the merged work reads its
+// costs instead (the dotfiles' docs/process-decisions.md, D40).
 // The closing check is the backstop for the reviewer's last word (the
 // change skill, Review), not a rule of its own: in words alone, the
 // principle failed three times in two days, builders answering UX
@@ -97,23 +98,6 @@ const prototypeTurnDown = (branch, verb) =>
     `${branch} is a prototype branch: it skipped the survey and the reviews because it never merges, so it never becomes a PR. Build the pick on its own branch (not prototype-…) with the full flow, as the \`change\` skill's Prototype rule says.`,
     verb,
   );
-
-// why the branch's PR can't leave draft yet, if it can't: its lessons file
-// is missing, lists nothing, or has a cost that doesn't say where it went.
-// The costs are the bullets before the first line starting `None:`; its
-// reason follows, in any form
-const lessonsMissing = (cwd, work) => {
-  const file = stateFile(cwd, "lessons", work.key);
-  const how = `run the \`lessons\` skill (the \`change\` skill's Lessons step): its \`capture.mjs --source lessons\` writes each cost to ${file} with where it went (\`→ inbox <id>\`), or write \`None: <why>\` there when the work cost nothing`;
-  if (!existsSync(file)) return `${work.branch}'s PR can't leave draft before its lessons: ${how}.`;
-  const all = lines(readFileSync(file, "utf8"));
-  const split = all.findIndex((line) => /^none:/i.test(line.trim()));
-  const items = (split < 0 ? all : all.slice(0, split)).filter((line) => /^\s*-\s/.test(line));
-  const reasoned = split >= 0 && /\w/.test(all.slice(split).join(" ").replace(/^\s*none\W*/i, ""));
-  const unsaid = items.filter((line) => !/→\s*\S/.test(line));
-  if ((items.length === 0 && !reasoned) || unsaid.length)
-    return `The lessons file for ${work.branch} (${file}) ${items.length ? `has ${unsaid.length} cost(s) that don't say where they went` : "lists none"}: ${how}.`;
-};
 
 // why the branch's PR can't leave draft yet for its doc notes (the change
 // skill's Build): a note the doc curator hasn't marked `done: <sha>` or
@@ -373,8 +357,8 @@ const owedOf = (one, section, transcript) => {
 // `--draft`), beside its body's closings (unclosedAll), if it can't: a
 // review owes a fix its recheck, a commit since the change review's last
 // pass names in its subject no finding it fixes (nor `(CI)`, which rests on
-// trust), a doc note is still open (notesOpen), or the lessons are
-// missing. A commit that fixes nothing is new work, which the
+// trust), or a doc note is still open (notesOpen). A commit that fixes
+// nothing is new work, which the
 // change-reviewer reads (agent-gate lets it through)
 const notReady = (cwd, work, found, section, seen, transcript) => {
   const { why, reviews } = reviewsOf(cwd, work, found, seen);
@@ -387,7 +371,7 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
     if (unnamed.length)
       return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (the \`change\` skill's Review).`;
   }
-  return notesOpen(cwd, work) ?? lessonsMissing(cwd, work);
+  return notesOpen(cwd, work);
 };
 
 // gh pr create: the PR's branch (not a prototype, and the one checked
@@ -458,14 +442,14 @@ const readyGate = (command, hidden, match, input) => {
   const { args, cwd, bare } = stepOf(command, hidden, match, input);
   if (/(?:^|\s)--undo(?=\s|$)/.test(args)) return;
 
-  // The gate reads the lessons and review of the branch checked out where
+  // The gate reads the reviews and notes of the branch checked out where
   // it runs (stepOf's bare), so a PR named another way is turned down. Its
   // words give the one form that works from any folder, as an agent's
   // shell starts in its session's on every call: agents read "bare, as its
   // own command" as no `cd`, and stopped (2026-11-26, doc-lookups)
   if (!bare)
     return turnDown(
-      `Run \`cd <the PR's own checkout> && gh pr ready\`, with no number, as one command: the gate checks the lessons and review of the branch checked out where gh pr ready runs, so it takes no PR named another way (a number, a URL, -R, --repo, GH_REPO). A worktree's checkout is its folder (\`git worktree list\` names each).`,
+      `Run \`cd <the PR's own checkout> && gh pr ready\`, with no number, as one command: the gate checks the reviews and doc notes of the branch checked out where gh pr ready runs, so it takes no PR named another way (a number, a URL, -R, --repo, GH_REPO). A worktree's checkout is its folder (\`git worktree list\` names each).`,
       "ready",
     );
   const branch = branchOf(cwd);
