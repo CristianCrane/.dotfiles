@@ -22,6 +22,11 @@
 // an agent's twice, 2026-12-04), so it can't see what came back. It names
 // what was loaded before the compaction and asks for what isn't whole, and
 // is silent when no skill was loaded and no skill file read.
+//
+// What it costs: one run per compaction, nothing at startup, ~60-120 tokens
+// when it speaks; it reads the whole transcript, 0.6 s on 90 MB and 0.7-0.75
+// s on 120 MB, the largest on disk (a load of 0.2 on 12 cores, 2026-12-04),
+// under its 10 s timeout. Agents compacting at once each run their own.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { context, hook, list } from "./lib.mjs";
