@@ -3314,14 +3314,16 @@ describe("usage", () => {
   });
 
   // each line is what settings.json's jq one-liner printed for that input,
-  // run under bash before --status replaced it (2026-11-11)
+  // run under bash before --status replaced it (2026-11-11), but for the
+  // colour a context nearly full has since and the tokens dropped from it
+  // (2026-12-04: "remove", the user)
   test("--status: the status line the jq one-liner printed, input by input", () => {
     const { run } = scratch();
     const context = (used_percentage, total_input_tokens, total_output_tokens) => ({
       model: { id: "claude-opus-5-5", display_name: "Opus 5.5" },
       context_window: { used_percentage, total_input_tokens, total_output_tokens },
     });
-    const line = (model, used, tokens) => `\x1b[36m${model}\x1b[0m | ctx: ${used}% | tokens: ${tokens}`;
+    const line = (model, used) => `\x1b[36m${model}\x1b[0m | ctx: ${used}%`;
     for (const [input, stdout, status = 0] of [
       // a real input's fields (Claude Code 2.1.308)
       [
@@ -3329,21 +3331,21 @@ describe("usage", () => {
           model: { id: "claude-haiku-5-5", display_name: "Haiku 5.5" },
           context_window: { total_input_tokens: 47233, total_output_tokens: 4, context_window_size: 1000000, used_percentage: 5, remaining_percentage: 95 },
         },
-        line("Haiku 5.5", 5, 47237),
+        line("Haiku 5.5", 5),
       ],
       // a session's first input, before any reply
-      [{ model: { display_name: "Haiku 5.5" }, context_window: { total_input_tokens: 0, total_output_tokens: 0, used_percentage: null } }, line("Haiku 5.5", 0, 0)],
-      [{ model: {}, context_window: { used_percentage: null } }, line("unknown", 0, 0)],
-      [{}, line("unknown", 0, 0)],
-      [context(41.7, 1200, 345), line("Opus 5.5", 42, 1545)],
-      [context(2.49, 1, 1), line("Opus 5.5", 2, 2)],
+      [{ model: { display_name: "Haiku 5.5" }, context_window: { total_input_tokens: 0, total_output_tokens: 0, used_percentage: null } }, line("Haiku 5.5", 0)],
+      [{ model: {}, context_window: { used_percentage: null } }, line("unknown", 0)],
+      [{}, line("unknown", 0)],
+      [context(41.7, 1200, 345), line("Opus 5.5", 42)],
+      [context(2.49, 1, 1), line("Opus 5.5", 2)],
       // a half goes to the even number
-      [context(0.5, 1, 1), line("Opus 5.5", 0, 2)],
-      [context(2.5, 1, 1), line("Opus 5.5", 2, 2)],
-      [context(3.5, 1, 1), line("Opus 5.5", 4, 2)],
-      [context(100, 1234567, 7654321), line("Opus 5.5", 100, 8888888)],
-      ["", line("", 0, ""), 1],
-      ["not json", line("", 0, ""), 1],
+      [context(0.5, 1, 1), line("Opus 5.5", 0)],
+      [context(2.5, 1, 1), line("Opus 5.5", 2)],
+      [context(3.5, 1, 1), line("Opus 5.5", 4)],
+      [context(100, 1234567, 7654321), "\x1b[36mOpus 5.5\x1b[0m | \x1b[31mctx: 100%\x1b[0m"],
+      ["", line("", 0), 1],
+      ["not json", line("", 0), 1],
     ]) {
       // text goes in as it is: stdin that isn't JSON
       const ran = typeof input === "string" ? run(["--status"], undefined, { input }) : run(["--status"], input);
@@ -3378,8 +3380,82 @@ describe("usage", () => {
     const nowhere = scratchDir();
     writeFileSync(join(nowhere, ".claude"), "a file where the folder would go");
     const ran = runHook("usage", { model: { display_name: "Opus 5.5" }, rate_limits: limits(6) }, { args: ["--status"], env: { ...process.env, HOME: nowhere } });
-    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0");
+    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | 5h: 6% (4:30 AM) | week: 71% (Sun 6:00 AM)");
     assert.equal(ran.status, 0, ran.stderr);
+  });
+
+  // each reset time is New York's, as `TZ=America/New_York date -d @<resets_at>`
+  // gives it, on a machine whose clock is UTC (2026-12-04)
+  test("--status: the plan's windows, the 5-hour one first, each with its used % and when it resets in New York", () => {
+    const { run } = scratch();
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 42%";
+    const input = (rate_limits) => JSON.stringify({ model: { display_name: "Opus 5.5" }, context_window: { used_percentage: 42, total_input_tokens: 123000, total_output_tokens: 456 }, rate_limits });
+    const window = (used_percentage, resets_at) => ({ used_percentage, resets_at });
+    for (const [limits, windows] of [
+      // the line the user agreed to
+      [{ five_hour: window(18, 1796408400), seven_day: window(54, 1796554800) }, " | 5h: 18% (1:20 PM) | week: 54% (Sun 6:00 AM)"],
+      // a reset late in New York's day is still that day there, not UTC's next
+      [{ seven_day: window(54, 1796616000) }, " | week: 54% (Sun 11:00 PM)"],
+      // as the docs' example has them: fractions round as ctx does, a half to the even number
+      [{ seven_day: window(41.2, 1794740400), five_hour: window(23.5, 1794389400) }, " | 5h: 24% (4:30 AM) | week: 41% (Sun 6:00 AM)"],
+      [{ five_hour: window(2.5, 1794389400) }, " | 5h: 2% (4:30 AM)"],
+      // summer: New York is 4 hours behind UTC, not 5
+      [{ seven_day: window(0, 1783000800) }, " | week: 0% (Thu 10:00 AM)"],
+      // nearly full: yellow from 75%, red from 90%, by the % as shown
+      [{ five_hour: window(74.4, 1796408400), seven_day: window(74.6, 1796616000) }, " | 5h: 74% (1:20 PM) | \x1b[33mweek: 75% (Sun 11:00 PM)\x1b[0m"],
+      [{ five_hour: window(89, 1796408400), seven_day: window(90, 1796616000) }, " | \x1b[33m5h: 89% (1:20 PM)\x1b[0m | \x1b[31mweek: 90% (Sun 11:00 PM)\x1b[0m"],
+      [{ five_hour: window(100, 1796408400), seven_day: window(100, 1796616000) }, " | \x1b[31m5h: 100% (1:20 PM)\x1b[0m | \x1b[31mweek: 100% (Sun 11:00 PM)\x1b[0m"],
+      // before a session's first reply there are none, and with no reading saved nothing stands in for them
+      [undefined, ""],
+      [{}, ""],
+      // a window that can't be read is left off, and the rest of the line still prints
+      [{ five_hour: window("18", 1796408400), seven_day: window(54, null) }, ""],
+      [{ five_hour: window(18, 1e300), seven_day: window(54, 1796616000) }, " | week: 54% (Sun 11:00 PM)"],
+      [{ five_hour: null, seven_day: "soon" }, ""],
+      ["full", ""],
+    ]) {
+      // each in a home of its own, as a case's reading, once saved, would stand in for the next's
+      const ran = scratch().run(["--status"], undefined, { input: input(limits) });
+      assert.equal(ran.stdout, frame + windows, JSON.stringify(limits));
+      assert.equal(ran.status, 0, ran.stderr);
+    }
+    // JSON's 1e400 reads as Infinity
+    const ran = scratch().run(["--status"], undefined, { input: input({ five_hour: window(18, 1796408400) }).replace("1796408400", "1e400") });
+    assert.equal(ran.stdout, frame);
+    assert.equal(ran.status, 0, ran.stderr);
+  });
+
+  // 4102462800 is Fri 2100-01-01 12:00 AM in New York and 4102300800 Wed
+  // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come
+  // dimmed, as it may be out of date: "keep the last saved reading, but dimmed
+  // until the session's first reply brings a fresh one" ("thats fine", the
+  // user, 2026-12-04); a window nearly full keeps its colour, dimmed too
+  test("--status: before a session's first reply, the windows show dimmed as the last reading saved, until they reset", () => {
+    const { home, run } = scratch();
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0%";
+    const first = { model: { display_name: "Opus 5.5" }, context_window: { used_percentage: null, total_input_tokens: 0, total_output_tokens: 0 } };
+    const saved = (...rows) => {
+      mkdirSync(join(home, ".claude/usage"), { recursive: true });
+      writeFileSync(join(home, ".claude/usage/windows.jsonl"), rows.map((row) => (typeof row === "string" ? row : JSON.stringify({ at: "2026-12-04T15:00:00.000Z", ...row }) + "\n")).join(""));
+    };
+    for (const [rows, windows] of [
+      // the last row is the latest any session read
+      [[{ five_hour: { used: 10, resetsAt: 4102300800 } }, { five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } }], " | \x1b[2m5h: 45% (3:00 AM)\x1b[0m | \x1b[2;31mweek: 91% (Fri 12:00 AM)\x1b[0m"],
+      // a window that has reset since is left off
+      [[{ five_hour: { used: 45, resetsAt: 1796408400 - 30 * 24 * 3600 }, seven_day: { used: 58, resetsAt: 4102462800 } }], " | \x1b[2mweek: 58% (Fri 12:00 AM)\x1b[0m"],
+      [[{ five_hour: { used: 45, resetsAt: 1794389400 } }], ""],
+      // a last row cut short (a save in progress) is passed over for the whole one before it
+      [[{ five_hour: { used: 45, resetsAt: 4102300800 } }, '{"at":"2026-12-04T1'], " | \x1b[2m5h: 45% (3:00 AM)\x1b[0m"],
+      [[{ five_hour: { used: 80, resetsAt: 4102300800 } }], " | \x1b[2;33m5h: 80% (3:00 AM)\x1b[0m"],
+    ]) {
+      saved(...rows);
+      const ran = run(["--status"], first);
+      assert.equal(ran.stdout, frame + windows, JSON.stringify(rows));
+      assert.equal(ran.status, 0, ran.stderr);
+    }
+    // once the input has the windows, they're what shows, undimmed
+    saved({ five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } });
+    assert.equal(run(["--status"], { ...first, rate_limits: { seven_day: { used_percentage: 3, resets_at: 4102462800 } } }).stdout, frame + " | week: 3% (Fri 12:00 AM)");
   });
 
   test("--agent: the Tokens line is the workstream's share of each window, by what its tokens cost", () => {
