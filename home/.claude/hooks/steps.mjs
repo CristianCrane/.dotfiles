@@ -362,7 +362,7 @@ export const TURNED_DOWN = [
   [/holds a ruling on .*in words the user typed in no message/s, "an edit before the user's call"],
   [/is built on \S+, still open on origin, and its gates read only/, "a stacked branch's PR into another branch than the one below it"],
   [/runs only commands that read/, "a command that writes"],
-  [/isn't one\. Put anything else you'd note in that file itself/, "a reviewer's write outside its own file"],
+  [/isn't one\. Put anything else you'd note in (?:that file|your output) itself/,"a reviewer's write outside its own file"],
   // Claude Code's own (HARNESS)
   [/denied by the Claude Code auto mode classifier/, "a call auto mode blocked"],
   [/denied by a built-in Claude Code safety check/, "a command Claude Code's safety check blocked"],
