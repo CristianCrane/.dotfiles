@@ -652,8 +652,9 @@ export const dictatedHolds = (cwd, work, input, pending) => {
 // what an edit waits for, in this order: the survey; its plan review
 // (unless the change is dictated and holds); the user's ruling on each
 // finding marked theirs (userCallsMissing, L208); at stakes, the critical
-// plan pass of the Design as it is now (designMissing, L210); and the
-// build's size cap (pastCap). `missing` says the first one not done yet.
+// plan pass of the Design as it is now (designMissing, L210); when the
+// survey's Seen by names a reader, the design's UX review
+// (designReviewMissing, L226); and the build's size cap (pastCap). `missing` says the first one not done yet.
 // On main in a checkout whose origin is on GitHub no survey is enough: a
 // change there reaches main by PR (`branchFirst`), and edits made on main
 // would leave the checkout diverged from it. A file git ignores there reaches
@@ -678,7 +679,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
     };
   const plan = planReview(cwd, work.key);
   if (!plan.ok && docSweep(cwd, work, pending)) return { survey: found, missing: null };
-  const waits = () => userCallsMissing(cwd, work, found, input) ?? designMissing(cwd, work) ?? pastCap(cwd, work, plan, found, pending);
+  const waits = () => userCallsMissing(cwd, work, found, input) ?? designMissing(cwd, work) ?? designReviewMissing(cwd, work) ?? pastCap(cwd, work, plan, found, pending);
   if (!plan.ok) {
     const dictated = dictatedHolds(cwd, work, input, pending);
     if (dictated?.holds) return { survey: found, missing: null };
@@ -791,6 +792,27 @@ const designMissing = (cwd, work) => {
   const owed = designOwed(cwd, work.key);
   if (!owed) return null;
   return `the critical-reviewer reads the survey's Design (design ${owed.design}), as its Stakes isn't \`none\`: ${owed.why}. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${owed.design}\` in its prompt and its output ${owed.path}`;
+};
+
+// A change a person sees waits for its design review (L226; the `change`
+// skill's Design review; #80, whose status line was settled from its
+// after-shots, ~50% of its cost): the survey's `Seen by:` names who reads
+// what it changes, or `none`. While it names a reader and the design
+// review's file (`ux-review-design-<key>.md`) isn't written, an edit is
+// turned down; files in the git dir (a path map) aren't edits here
+// (survey-gate). A survey with no such line, written before L226 or
+// dictated, owes none. Whether `none` is true is the change-reviewer's
+// hunt, against `seen()`
+export const seenBy = (text) => {
+  const reader = fieldOf(text, "Seen by");
+  return reader === undefined || /^none\b/.test(reader) ? null : reader;
+};
+const designReviewMissing = (cwd, work) => {
+  const path = stateFile(cwd, "survey", work.key);
+  const reader = existsSync(path) && seenBy(readFileSync(path, "utf8"));
+  const review = stateFile(cwd, "ux-review-design", work.key);
+  if (!reader || existsSync(review)) return null;
+  return `the survey for ${work.branch} says a person sees this change (Seen by: ${reader}), and its design review isn't written: run the ux-reviewer on the design before its code, as the \`change\` skill's Design review says, its output ${review}. If no person sees it, the survey says \`Seen by: none\``;
 };
 
 // how a comment line starts: `#` in HASH files, `//` in SLASHES files;

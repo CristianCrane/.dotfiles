@@ -347,6 +347,7 @@ export const TURNED_DOWN = [
   [/A critical plan pass's header records the Design it read/, "a critical plan pass's header without its Design"],
   [/A critical plan pass reads the survey's Design as it is now/,"a critical plan pass that didn't name the Design it reads"],
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
+  [/says a person sees this change \(Seen by: /, "an edit before the design's UX review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
   [/is owed a recheck/, "a recheck no fix was owed"],
   [/outside this agent's own scratch folder/, "a write outside its scratch folder"],

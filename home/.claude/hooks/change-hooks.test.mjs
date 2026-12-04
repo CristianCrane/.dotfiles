@@ -2016,6 +2016,29 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
 });
 
+// L226: a change whose survey names a reader waits for its design's UX
+// review (.dotfiles#80's churn rows, built with none)
+test("survey-gate: a change a person sees waits for its design review", () => {
+  const edit = (seen, design = false) => {
+    const { repo } = scratchRepo();
+    write(repo, "survey", `Change: x\nStakes: none: no\n${seen === undefined ? "" : `Seen by: ${seen}\n`}Expected files: 1\n  b.txt\n`);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+    if (design) write(repo, "ux-review-design", `# UX review: ${BRANCH} @ abc1234, pass 1, 0 to recheck\n`);
+    const ran = runHook("survey-gate", { tool_input: { file_path: join(repo, "b.txt"), content: "x\n" }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  assert.match(
+    edit("the user, reading usage.mjs --week"),
+    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
+  );
+  assert.equal(edit("the user, reading usage.mjs --week", true), null, "the design review is written");
+  assert.equal(edit("none"), null, "no reader");
+  assert.equal(edit("none: a hook's internals"), null, "no reader, with why");
+  assert.equal(edit(undefined), null, "a survey from before L226");
+  assert.equal(lib.seenBy("Seen by:   Jen, on the Bill\n"), "Jen, on the Bill");
+});
+
 // L210: at stakes, edits wait for the critical plan pass of the survey's
 // Design as it is now; a diff pass ends the wait, the build being past
 test("survey-gate: at stakes, edits wait for the critical plan pass of the Design as it is now", () => {
