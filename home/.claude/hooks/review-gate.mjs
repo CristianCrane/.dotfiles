@@ -47,10 +47,13 @@ import {
   branchOf,
   deny,
   dirOf,
+  findingLine,
+  findingLines,
   git,
   githubOrigin,
   has,
   hook,
+  idsOf,
   lines,
   masked,
   onBranch,
@@ -61,12 +64,13 @@ import {
   prototypeBranch,
   prStep,
   review,
+  RULED,
   stateFile,
   stillHead,
   unquote,
   unreadSince,
   userMessages,
-  userTyped,
+  userRuled,
   WORD,
   workOf,
 } from "./lib.mjs";
@@ -195,20 +199,8 @@ const shapeOf = (text, cwd) => {
 const FIXED_WORDS = ["fixed in the survey", "fixed elsewhere"];
 const REVIEWERS_WORDS = [...FIXED_WORDS, "conceded", "turned down", "ruled by the user"];
 // the user outranks the reviewer: a case put to them, when no pass of the
-// reviewer runs to weigh it, closes by their ruling in the body alone,
-// quoted (`ruled by the user: "<their words>"`) from a message they typed
-// in this session (lib's userTyped, as a dictated survey's quote is): the
-// author's word alone ended a `[recheck]` finding with no fix and no
-// reader (round 1 F30)
-const RULED = "ruled by the user";
-const userRuled = (line, transcript) => {
-  const words = line.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
-  try {
-    return Boolean(words && transcript && userTyped(transcript, words));
-  } catch {
-    return false;
-  }
-};
+// reviewer runs to weigh it, closes by their ruling in the body alone
+// (lib's userRuled)
 // a later pass's polish, marked `[polish]` in the review, needs no fix: it
 // closes on the body's list (`listed`) or in an issue (the `change` skill's
 // Review, 2026-11-26). Only a later pass's (its header's `recheck <n>` or
@@ -220,13 +212,11 @@ const laterPass = (path) => {
   return Boolean(pass?.recheck || pass?.pass);
 };
 const closingOf = (line) => line.split("→").at(-1).trim();
-// finding `id`'s first line in `review` (its path and text), and whether
-// its fix owes a recheck: in a critical review every finding but a
-// `[polish]` one (critical-reviewer.md, Output), in any other one marked
-// `[recheck]`
-const findingLine = (review, id) => lines(review.text).find((line) => new RegExp(`^(?:- )?${id}\\b`).test(line)) ?? "";
+// whether finding `id`'s fix in `review` (its path and text) owes a
+// recheck: in a critical review every finding but a `[polish]` one
+// (critical-reviewer.md, Output), in any other one marked `[recheck]`
 const owesRecheck = (review, id) => {
-  const line = findingLine(review, id);
+  const line = findingLine(review.text, id);
   return review.path.includes("/critical-review-") ? !line.includes("[polish]") : line.includes("[recheck]");
 };
 const wordOf = (line) => REVIEWERS_WORDS.find((word) => closingOf(line).startsWith(word));
@@ -244,13 +234,13 @@ const wordOf = (line) => REVIEWERS_WORDS.find((word) => closingOf(line).startsWi
 const unclosed = (cwd, section, id, review, transcript) => {
   const named = section.filter((line) => new RegExp(`\\b${id}\\b`).test(line));
   if (!named.length) return "no line names it";
-  const words = lines(review.text)
-    .filter((line) => line.includes("→") && new RegExp(`^(?:- )?${id}\\b`).test(line))
+  const words = findingLines(review.text, id)
+    .filter((line) => line.includes("→"))
     .map(wordOf);
   const whys = named.map((named) => {
     const line = closingOf(named);
     if (POLISH.test(line)) {
-      if (!lines(review.text).some((line) => new RegExp(`^(?:- )?${id}\\b.*\\[polish\\]`).test(line)))
+      if (!findingLines(review.text, id).some((line) => line.includes("[polish]")))
         return "`listed` and `filed in #<n>` close only a finding the review marks `[polish]`: fix this one";
       return laterPass(review.path) ? null : "`listed` and `filed in #<n>` close only a later pass's `[polish]` (its header's `recheck <n>` or `pass <n>`), and the first look's are fixed: fix this one";
     }
@@ -274,9 +264,6 @@ const unclosed = (cwd, section, id, review, transcript) => {
   });
   return whys.includes(null) ? null : whys[0];
 };
-
-// a finding's ids in a review's text, by its letter
-const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)\\b`, "gm"))].map((id) => id[1]))];
 
 // the UX or critical review beside the change review: a valid header, of a
 // commit on the branch, or why not; null with no file
@@ -346,7 +333,7 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
 // `reopened`)
 const owedOf = (one, section, transcript) => {
   const ruled = one.ids.filter((id) => {
-    const line = findingLine(one, id);
+    const line = findingLine(one.text, id);
     const open = owesRecheck(one, id) && (!line.includes("→") || /^(?:open|held|reopened)\b/.test(closingOf(line)));
     return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(closingOf(named), transcript));
   });

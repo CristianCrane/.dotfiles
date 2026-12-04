@@ -559,6 +559,21 @@ export const userMessages = (transcript) =>
 // whether the user typed `quote` in this session
 export const userTyped = (transcript, quote) => userMessages(transcript).some((text) => text.includes(flat(quote)));
 
+// the user outranks the reviewer: a case put to them closes by their
+// ruling, quoted (`ruled by the user: "<their words>"`, at the start of
+// `line`) from a message they typed in this session (userTyped, as a
+// dictated survey's quote is): the author's word alone ended a `[recheck]`
+// finding with no fix and no reader (review-gate's round 1 F30)
+export const RULED = "ruled by the user";
+export const userRuled = (line, transcript) => {
+  const words = line.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
+  try {
+    return Boolean(words && transcript && userTyped(transcript, words));
+  } catch {
+    return false;
+  }
+};
+
 // null when the survey isn't dictated; else { holds: true }, or { why }:
 // the first limit the change is past. `pending` is the edit about to be
 // made, { path, content }, if any
@@ -808,9 +823,15 @@ export const review = (cwd, work, input = {}) => {
   if (!onBranch(cwd, sha)) return { path, ok: false, reason: `it reviewed ${sha}, no commit on this branch` };
   // the review (each replaces the last) lists every finding of the change,
   // each with the reviewer's word on it
-  const ids = [...new Set([...text.matchAll(/^(?:- )?(F\d+)\b/gm)].map((id) => id[1]))];
-  return { path, ok: true, ids, text, sha, toRecheck };
+  return { path, ok: true, ids: idsOf(text, "F"), text, sha, toRecheck };
 };
+
+// a review's findings by their letter (F, U, C, P), each id once: a line
+// that starts with it (or `- ` and it) is that finding's
+export const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)\\b`, "gm"))].map((id) => id[1]))];
+// the lines of a review's `text` that are finding `id`'s, and its first
+export const findingLines = (text, id) => lines(text).filter((line) => new RegExp(`^(?:- )?${id}\\b`).test(line));
+export const findingLine = (text, id) => findingLines(text, id)[0] ?? "";
 
 // whether `sha` names a commit the branch adds to its base
 export const onBranch = (cwd, sha) => {
