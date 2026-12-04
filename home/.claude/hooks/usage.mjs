@@ -558,10 +558,15 @@ const skillsLost = (compactions) =>
     .map(({ text }) => text)
     .join("; ");
 
+// the passes "Review passes" groups a pass with: its reviewer's, and a
+// ux-reviewer's by what it looked at but shots
+const passKey = (item) => item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : "");
 // a review pass as its file's header names it, else by what it looked at:
-// a reviewer's own diff looks, round 1 then its rechecks (`nth`, from 1)
-const passName = (item, findings, nth) =>
-  findings?.label ?? (item.look === "diff" ? (nth === 1 ? "round 1" : `recheck ${nth - 1}`) : { plan: "plan", design: "design", paths: "path map", docs: "docs" }[item.look] ?? item.look);
+// its group's diff looks among `reviews`, round 1 then its rechecks
+const passName = (item, findings, reviews) => {
+  const nth = reviews.filter((one) => one.look === "diff" && passKey(one) === passKey(item)).indexOf(item) + 1;
+  return findings?.label ?? (item.look === "diff" ? (nth === 1 ? "round 1" : `recheck ${nth - 1}`) : { plan: "plan", design: "design", paths: "path map", docs: "docs" }[item.look] ?? item.look);
+};
 const found = (findings) => (findings ? (findings.ids.length ? plural(findings.ids.length, "finding") : "none") : "");
 
 // The record of what a workstream did, from each agent's latest steps row
@@ -705,12 +710,11 @@ const summary = (id, { agents, steps }) => {
       `${share(sumOf(work, "cost"))} of the cost, ${duration(sumOf(work, "ms"))}, ${byStage.length > 1 ? "most" : "all"} of it in ${byStage.slice(0, 2).map(([stage, cost]) => (byStage.length > 1 ? `${stage} (${share(cost)})` : stage)).join(" and ")}`,
   );
   const reviews = of("review");
-  const passes = [...Map.groupBy(reviews, (item) => item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : ""))]
+  const passes = [...Map.groupBy(reviews, passKey)]
     .map(([key, list]) => {
-      const diffs = list.filter((item) => item.look === "diff");
       const named = list.map((item) => {
         const findings = steps.get(item.agent)?.findings;
-        return listed(passName(item, findings, diffs.indexOf(item) + 1), found(findings)).replace(", ", ": ");
+        return listed(passName(item, findings, list), found(findings)).replace(", ", ": ");
       });
       // a run of one name reads once with its count: "docs ×3", not "docs; docs; docs"
       const runs = named.reduce((acc, name) => (acc.at(-1)?.name === name ? acc.at(-1).n++ : acc.push({ name, n: 1 }), acc), []);
@@ -756,8 +760,7 @@ const summary = (id, { agents, steps }) => {
   const whoIs = (agent) => {
     const item = items.find((one) => one.agent === agent);
     if (item?.what !== "review") return (DOING[agents.get(agent)?.type] ?? [`${agents.get(agent)?.type ?? "an"} agent`])[0];
-    const same = items.filter((one) => one.what === "review" && one.reviewer === item.reviewer && one.look === "diff");
-    return `${(DOING[item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : "")] ?? [item.reviewer])[0]} (${passName(item, steps.get(agent)?.findings, same.indexOf(item) + 1)})`;
+    return `${(DOING[passKey(item)] ?? [item.reviewer])[0]} (${passName(item, steps.get(agent)?.findings, reviews)})`;
   };
   const theirsLost = below
     .map((agent) => [agent, skillsLost((Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : []).filter((item) => item.what === "compaction"))])
