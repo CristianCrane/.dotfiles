@@ -939,9 +939,39 @@ export const originBase = (cwd) => {
   return null;
 };
 
-// what the branch is measured against: where it left the default branch
+// a branch stacked on another open one: the closest branch on origin that
+// HEAD contains and the default branch doesn't, leaving out the branch's
+// own name (L221: a stacked branch was measured from main, so its gates read
+// the branch below's commits as its own); null when there's none
+const stackedOn = (cwd) => {
+  let main = null;
+  for (const ref of ["origin/HEAD", ...DEFAULT_BRANCHES.map((branch) => `origin/${branch}`)]) {
+    try {
+      main = git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`) && ref;
+      if (main) break;
+    } catch {}
+  }
+  if (!main) return null;
+  try {
+    const own = `refs/remotes/origin/${branchOf(cwd)}`;
+    const below = lines(
+      git(cwd, "for-each-ref", "--merged", "HEAD", "--no-merged", main, "--format=%(refname)", "refs/remotes/origin"),
+    ).filter((ref) => ref !== own && ref !== "refs/remotes/origin/HEAD");
+    let best = null;
+    for (const ref of below) {
+      const ahead = Number(git(cwd, "rev-list", "--count", `${ref}..HEAD`));
+      if (!best || ahead < best.ahead) best = { ref, ahead };
+    }
+    return best && git(cwd, "rev-parse", best.ref);
+  } catch {
+    return null;
+  }
+};
+
+// what the branch is measured against: where it left the branch below it on
+// origin, or the default branch
 export const base = (cwd) => {
-  const found = originBase(cwd);
+  const found = stackedOn(cwd) ?? originBase(cwd);
   if (found) return found;
   for (const ref of DEFAULT_BRANCHES) {
     try {

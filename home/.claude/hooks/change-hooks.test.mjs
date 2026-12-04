@@ -5156,3 +5156,33 @@ describe("repeats", async () => {
     assert.match(digest, /These groups hold 180 of the 180 weighted/);
   });
 });
+
+// lib's base(): a branch stacked on an open one is measured from that one,
+// the closest branch on origin HEAD holds and main doesn't, not its own
+// name; from main once that one merges, or when there's none (L221)
+test("lib: base() measures a stacked branch from the open branch below it", () => {
+  const repo = scratchDir();
+  git(repo, "init", "-qb", "main");
+  commit(repo, "a.txt", "a\n");
+  withOrigin(repo);
+  const main = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-qb", "below");
+  commit(repo, "b.txt", "b\n");
+  git(repo, "push", "-q", "origin", "below");
+  git(repo, "checkout", "-qb", "middle");
+  commit(repo, "m.txt", "m\n");
+  git(repo, "push", "-q", "origin", "middle");
+  const middle = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-qb", BRANCH);
+  commit(repo, "c.txt", "c\n");
+  git(repo, "push", "-q", "origin", BRANCH);
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(lib.base(repo), middle, "the closest open branch below, not its own pushed name");
+  assert.deepEqual([...lib.changedFiles(repo)], ["c.txt"]);
+  git(repo, "push", "-q", "origin", "middle:main");
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(lib.base(repo), middle, "the branch below merged: main, which now holds it");
+  git(repo, "checkout", "-qb", "alone", main);
+  commit(repo, "d.txt", "d\n");
+  assert.equal(lib.base(repo), main, "a branch on main alone: main");
+});
