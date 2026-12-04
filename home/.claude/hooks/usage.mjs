@@ -566,7 +566,7 @@ const skillsLost = (compactions) => {
       : again === n
         ? n === 1 ? "loaded again after it" : "loaded again each time"
         : again + some === n
-          ? !again ? `some loaded again ${n === 1 ? "after it" : "each time"}` : `loaded again each time (${some} in part)`
+          ? !again ? `loaded again ${n === 1 ? "after it" : "each time"}, in part` : `loaded again each time (${some} in part)`
           : `loaded again after ${again + some} of ${n}${some ? ` (${some} in part)` : ""}`;
   return `${lost}, ${back}`;
 };
