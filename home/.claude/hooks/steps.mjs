@@ -74,8 +74,8 @@
 //     and `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`,
 //     `number`, and for a create the `repo` (owner/name) its URL names: an
 //     agent's cwd is its session's, not the PR's repo
-// - A single read is a step whose one call reads (`reads`): the change
-//   skill asks for a step's reads in one turn.
+// - A single read is a step whose one call reads (`reads`): reads.mjs asks
+//   for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
 //   result's lines, `docsFound`), each file's reads, the
 //   characters its results brought into the context, those characters
@@ -153,7 +153,7 @@ export const tokensOf = (usage) => ({
 // the context a message read: everything sent, cached or not
 export const contextOf = (tokens) => tokens.input + tokens.cacheRead + tokens.cacheWrite;
 
-// a step whose one call reads: the change skill asks for a step's reads in one turn
+// a step whose one call reads: reads.mjs asks for a step's reads in one turn
 export const single = (step) => step.calls.length === 1 && reads(step.calls[0]);
 
 // a transcript line of an assistant message with its tokens counted (Claude

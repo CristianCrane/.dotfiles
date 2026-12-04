@@ -1,10 +1,11 @@
 // A nudge when an agent's reads go one per turn. Each turn rereads the
 // agent's whole context, so three reads sent one per turn cost three
-// rereads where one turn with three calls costs one. The change skill asks
+// rereads where one turn with three calls costs one. The change skill asked
 // for a step's reads in one turn, and builders didn't move on its line:
 // single-read steps were 47% of builders' before it (the 2026-11-22 usage
 // audit) and 59% and 57% after (two builders' transcripts, 2026-11-25). A
-// line in a skill is read once at the start; this one comes at the moment.
+// line in a skill is read once at the start; this one comes at the moment,
+// and is the rule's one home since the skill's line went (2026-12-04).
 //
 // From PostToolUse on Read, Grep, Glob and Bash, in an agent only (the
 // main session has its own rule on turns): when this call reads
