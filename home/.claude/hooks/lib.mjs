@@ -4,8 +4,10 @@
 // on GitHub takes no edits (a change reaches main by PR); one with none
 // keeps one set per session there.
 //
-// A gate that must know what a command acts on (which PR) has it named one
-// way and turns every other way down, saying how to run it: reading each
+// A gate that must know what a command acts on (which PR) takes it named
+// the ways it can resolve (bare, from the PR's checkout; for gh pr ready
+// also by number, found in the repo's worktrees: review-gate's prCheckout,
+// L214) and turns every other way down, saying how to run it: reading each
 // spelling the tool accepts (-R…, GH_REPO, flags before `pr`) kept missing
 // routes, round after round (47b0a6c, 3b948a6, then 6442db7 took this
 // shape; the cases: change-hooks.test.mjs).

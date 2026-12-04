@@ -203,7 +203,7 @@ const under = (dir) => (path) => {
 
 // what a reader's turn-down says it may run
 const READS =
-  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission`, with output to /dev/null at most";
+  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission - <<'EOF'` (a heredoc, no script file), with output to /dev/null at most";
 
 // the agent types held, each with the files it may write (owns), what its
 // turn-down says those are (writes), why a command of its is turned down
@@ -251,6 +251,12 @@ const HELD = {
   },
 };
 
+// what a write's turn-down says to a script file: a reviewer's scan runs
+// from a heredoc (L214; signal dd554ba9, a reviewer's script file
+// turned down on .dotfiles#74)
+const SCRIPT = /\.(?:[cm]?js|ts|sh|py)$/;
+const SCAN = "A scan runs as `node --permission - <<'EOF'` … `EOF`, from a heredoc, with no script file.";
+
 // what a reader's turn-down says to do instead
 const INSTEAD =
   "The author runs the tests, builds and checks beside you in this same checkout, and a second run there breaks theirs. Instead, take the author's numbers, or call the claim unshown and say in the finding how to show it.";
@@ -263,7 +269,7 @@ hook((input) => {
   const path = file_path ?? notebook_path;
   if (path !== undefined) {
     if (held.owns(path, input)) return;
-    return deny(`${name} writes only ${held.writes(input)}. ${path} isn't one. Put anything else you'd note in that file itself.`);
+    return deny(`${name} writes only ${held.writes(input)}. ${path} isn't one. Put anything else you'd note in that file itself.${SCRIPT.test(path) ? ` ${SCAN}` : ""}`);
   }
   if (command === undefined) return;
   let why;

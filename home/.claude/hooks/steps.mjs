@@ -349,7 +349,7 @@ export const TURNED_DOWN = [
   [/is owed a recheck/, "a recheck no fix was owed"],
   [/outside this agent's own scratch folder/, "a write outside its scratch folder"],
   [/`pgrep -f`\/`pkill -f` match/, "a `pgrep -f` or `pkill -f`"],
-  [/gh pr ready`, with no number, as one command/, "how it ran `gh pr ready`"],
+  [/Run `gh pr ready <number>` from a checkout of the PR's repo, or `cd/, "how it ran `gh pr ready`"],
   [/is a doc .*only the doc-curator/s, "an edit to a doc only the doc writer edits"],
   [/there is no survey for/, "an edit before the survey"],
   [/has no plan review/, "an edit before the plan review"],

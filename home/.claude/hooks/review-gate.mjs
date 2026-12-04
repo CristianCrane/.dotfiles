@@ -40,6 +40,7 @@
 // It reads Bash and Monitor commands alike (settings.json registers it on
 // `Bash|Monitor`): a Monitor runs its command in a shell too, so a
 // `gh pr merge`, create or ready there is gated as in Bash.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import {
   argsOf,
@@ -415,23 +416,53 @@ const stepOf = (command, hidden, match, input) => {
   return { args, elsewhere, cwd, bare: !args.trim() && !elsewhere };
 };
 
-// gh pr ready, run bare from the PR's own checkout: the review, the body's
-// closings as edited onto the PR, and notReady. --undo puts a PR back in
-// draft, which waits for nothing
+// the checkout of PR `number` of the repo checked out in `cwd`, where gh
+// looks it up too: gh names its branch, and git's worktree list the folder
+// that branch is checked out in (L214; signal 04f44cc7, a ready that took
+// three tries). A fork's PR, a branch checked out in no worktree, or gh
+// with no answer leaves it unfound, saying why
+const prCheckout = (cwd, number) => {
+  if (!githubOrigin(cwd)) return { why: `${cwd} has no GitHub origin to look PR ${number} up in` };
+  let pr;
+  try {
+    pr = JSON.parse(
+      execFileSync("gh", ["pr", "view", number, "--json", "headRefName,isCrossRepository"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }),
+    );
+  } catch {
+    return { why: `\`gh pr view ${number}\` gave no answer` };
+  }
+  if (pr.isCrossRepository) return { why: `PR ${number} is from a fork, checked out in no worktree here` };
+  const tree = git(cwd, "worktree", "list", "--porcelain")
+    .split(/\n\n+/)
+    .find((one) => one.split("\n").includes(`branch refs/heads/${pr.headRefName}`));
+  if (!tree) return { why: `PR ${number}'s branch, ${pr.headRefName}, is checked out in no worktree of this repo` };
+  return { cwd: tree.match(/^worktree (.+)$/m)[1] };
+};
+
+// gh pr ready, from the PR's own checkout, bare or by its number (found in
+// the repo's worktrees: prCheckout): the review, the body's closings as
+// edited onto the PR, and notReady. --undo puts a PR back in draft, which
+// waits for nothing
 const readyGate = (command, hidden, match, input) => {
-  const { args, cwd, bare } = stepOf(command, hidden, match, input);
+  const step = stepOf(command, hidden, match, input);
+  const { args, bare } = step;
   if (/(?:^|\s)--undo(?=\s|$)/.test(args)) return;
 
-  // The gate reads the reviews and notes of the branch checked out where
-  // it runs (stepOf's bare), so a PR named another way is turned down. Its
-  // words give the one form that works from any folder, as an agent's
-  // shell starts in its session's on every call: agents read "bare, as its
-  // own command" as no `cd`, and stopped (2026-11-26, doc-lookups)
-  if (!bare)
+  // The gate reads the reviews and notes of the PR's branch where it's
+  // checked out: where gh pr ready runs, when bare, or the worktree its
+  // number's branch is in. A PR named another way (a URL, -R, GH_REPO)
+  // could be another repo's, so it's turned down. Its words give the forms
+  // that work from any folder, as an agent's shell starts in its session's
+  // on every call: agents read "bare, as its own command" as no `cd`, and
+  // stopped (2026-11-26, doc-lookups)
+  const number = !step.elsewhere && args.trim().match(/^#?(\d+)$/)?.[1];
+  const where = bare ? { cwd: step.cwd } : number ? prCheckout(step.cwd, number) : {};
+  if (!where.cwd)
     return turnDown(
-      `Run \`cd <the PR's own checkout> && gh pr ready\`, with no number, as one command: the gate checks the reviews and doc notes of the branch checked out where gh pr ready runs, so it takes no PR named another way (a number, a URL, -R, --repo, GH_REPO). A worktree's checkout is its folder (\`git worktree list\` names each).`,
+      `Run \`gh pr ready <number>\` from a checkout of the PR's repo, or \`cd <the PR's own checkout> && gh pr ready\`, as one command: the gate checks the reviews and doc notes of the PR's branch where it's checked out (\`git worktree list\` names each), so it takes no PR named another way (a URL, -R, --repo, GH_REPO)${where.why ? `; here ${where.why}` : ""}.`,
       "ready",
     );
+  const cwd = where.cwd;
   const branch = branchOf(cwd);
   if (prototypeBranch(branch)) return prototypeTurnDown(branch, "ready");
   const work = workOf(cwd, input);

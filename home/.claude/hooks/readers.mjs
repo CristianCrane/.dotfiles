@@ -1,6 +1,7 @@
 // The reading commands: a shell command's parse into simple commands, and
 // whether each only reads. reviewer-gate holds a reviewer to readers; the
-// doc gate turns down a simple command that names a doc unless it reads.
+// doc gate turns down a simple command that names a doc unless it reads;
+// scratch-gate lets a command that reads name another agent's folder.
 // The walk (`walk`) gives each simple command's words, each redirect, each
 // substitution and each heredoc; `notReader` judges one simple command's
 // words; `notReading` is the two together, for a whole command; `pathsOf`
@@ -162,7 +163,7 @@ const READERS = {
     }
     return own.includes("--permission")
       ? null
-      : "node runs only as `node --permission` (reads allowed with `--allow-fs-read='*'`), which turns down its writes and child processes";
+      : "node runs only as `node --permission`, a script from a heredoc (`node --permission --allow-fs-read='*' - <<'EOF'`), which turns down its writes and child processes";
   },
 };
 

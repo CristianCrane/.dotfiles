@@ -764,7 +764,7 @@ const STATES = {
 
 const THROUGH = null;
 const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
-const NAMED = /^Run `cd <the PR's own checkout> && gh pr ready`, with no number, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
+const NAMED = /^Run `gh pr ready <number>` from a checkout of the PR's repo, or `cd <the PR's own checkout> && gh pr ready`, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
 const PROTOTYPE_BRANCH = "prototype-look";
 const PROTOTYPE = /^prototype-look is a prototype branch: .* never becomes a PR\. Build the pick on its own branch/;
@@ -779,7 +779,7 @@ const reads = (why) =>
       String.raw`.*\. The author runs the tests, builds and checks beside you in this same checkout.*take the author's numbers, or call the claim unshown`,
   );
 const NOT_REVIEW = /^The change-reviewer writes only its review: .* isn't one\./;
-const NOT_OWN = /is in the scratchpad, outside this agent's own scratch folder, .*\/agents\/a1\. .*Read a file elsewhere in the scratchpad \(one your caller left\) with the Read tool; when a command needs it, Write a copy into your folder/;
+const NOT_OWN = /is in the scratchpad, outside this agent's own scratch folder, .*\/agents\/a1\. .*you may read, with the Read tool or a command that only reads .*; write only in your folder/;
 
 // ways of naming a PR after `gh pr ready`, and redirects that may come first
 const NAMING = ["12", "-R o/r 12", "-Ro/r", "-R=o/r 12", "--repo=o/r 12", "12 -R o/r"];
@@ -1104,9 +1104,16 @@ const CASES = [
     "pnpm test:change > <repo>/test-change.log 2>&1",
     "S=<repo>; pnpm test > $S/x.log",
     'cd "<repo>" && touch landing.log',
-    "cat '<repo>/brief.md'",
     "tee <own>/a.log < <repo>/agents/other/b.log",
+    "echo x > <repo>/agents/other/x.log",
+    "cd <repo>/agents/other/wt && git commit -m x",
   ].map((call) => ["scratch", call, NOT_OWN]),
+  // a command that only reads may name another agent's folder (L214)
+  ...[
+    "cat '<repo>/brief.md'",
+    "rg -n gate <repo>/agents/other/check.log",
+    "cd <repo>/agents/other/wt && git log --oneline -3 && git diff main...HEAD",
+  ].map((call) => ["scratch", call, THROUGH]),
   ...[
     "<own>/x.log",
     "<own>",
@@ -1238,6 +1245,8 @@ const CASES = [
   ["reviewer", "<own>/review-other.md", NOT_REVIEW], // no survey of its own beside it
   ["reviewer", "<repo>/b.txt", NOT_REVIEW],
   ["reviewer", "<repo>/review-feature.md", NOT_REVIEW],
+  // a script file's turn-down names the heredoc (L214)
+  ["reviewer", "<own>/scan.mjs", /^The change-reviewer writes only its review: .* isn't one\. Put anything else .* A scan runs as `node --permission - <<'EOF'`/],
 
   // survey-gate: the command is the edited file
   ["noSurvey", "<repo>/b.txt", NO_SURVEY],
@@ -1690,6 +1699,31 @@ test("survey-gate on main: a git-ignored file keeps the session's flow; a tracke
   assert.equal(edit(local, denied), null, "a dictated edit of the ignored file");
   assert.match(edit(join(repo, "b.txt"), "x\n") ?? "", BRANCH_FIRST, "a tracked file");
   assert.match(edit(join(repo, "c.txt"), "x\n") ?? "", BRANCH_FIRST, "a new file nothing ignores");
+});
+
+// review-gate's gh pr ready <number>: gh names the PR's branch, and the
+// gate checks the worktree it's checked out in, from any checkout of the
+// repo (L214; the old gate turned every number down)
+test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
+  const { repo } = scratchRepo({ review: true });
+  withOrigin(repo);
+  const elsewhere = join(scratchDir(), "main");
+  git(repo, "worktree", "add", "-q", elsewhere, "main");
+  const ready = (pr, command = "gh pr ready 12") => {
+    const { bin } = fakeCommand("gh", `echo '${JSON.stringify(pr)}'`);
+    const ran = runHook("review-gate", { tool_input: { command }, cwd: elsewhere, session_id: "s" }, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const feature = { headRefName: BRANCH, isCrossRepository: false };
+  assert.equal(ready(feature), null);
+  assert.equal(ready(feature, "gh pr ready #12"), null);
+  // the checks run on feature's checkout: its open doc note holds it
+  write(repo, "doc-notes", NOTES_OPEN);
+  assert.match(ready(feature) ?? "", NOTES_UNWRITTEN);
+  assert.match(ready({ headRefName: "gone", isCrossRepository: false }) ?? "", /; here PR 12's branch, gone, is checked out in no worktree of this repo\./);
+  assert.match(ready({ ...feature, isCrossRepository: true }) ?? "", /; here PR 12 is from a fork/);
+  assert.match(ready(feature, "gh pr ready -R o/r 12") ?? "", NAMED);
 });
 
 // review-gate's merge rule: in a checkout of CristianCrane/.dotfiles, `gh
