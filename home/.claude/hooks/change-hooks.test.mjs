@@ -3218,7 +3218,42 @@ describe("usage", () => {
     const nowhere = scratchDir();
     writeFileSync(join(nowhere, ".claude"), "a file where the folder would go");
     const ran = runHook("usage", { model: { display_name: "Opus 5.5" }, rate_limits: limits(6) }, { args: ["--status"], env: { ...process.env, HOME: nowhere } });
-    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0");
+    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0 | 5h: 6% (4:30 AM) | week: 71% (Sun 6:00 AM)");
+    assert.equal(ran.status, 0, ran.stderr);
+  });
+
+  // each reset time is New York's, as `TZ=America/New_York date -d @<resets_at>`
+  // gives it, on a machine whose clock is UTC (2026-12-04)
+  test("--status: the plan's windows, the 5-hour one first, each with its used % and when it resets in New York", () => {
+    const { run } = scratch();
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 42% | tokens: 123456";
+    const input = (rate_limits) => JSON.stringify({ model: { display_name: "Opus 5.5" }, context_window: { used_percentage: 42, total_input_tokens: 123000, total_output_tokens: 456 }, rate_limits });
+    const window = (used_percentage, resets_at) => ({ used_percentage, resets_at });
+    for (const [limits, windows] of [
+      // the line the user agreed to
+      [{ five_hour: window(18, 1796408400), seven_day: window(54, 1796616000) }, " | 5h: 18% (1:20 PM) | week: 54% (Sun 11:00 PM)"],
+      // as the docs' example has them: fractions round as ctx does, a half to the even number
+      [{ seven_day: window(41.2, 1794740400), five_hour: window(23.5, 1794389400) }, " | 5h: 24% (4:30 AM) | week: 41% (Sun 6:00 AM)"],
+      [{ five_hour: window(2.5, 1794389400) }, " | 5h: 2% (4:30 AM)"],
+      // summer: New York is 4 hours behind UTC, not 5
+      [{ seven_day: window(0, 1783000800) }, " | week: 0% (Thu 10:00 AM)"],
+      [{ five_hour: window(100, 1796408400), seven_day: window(100, 1796616000) }, " | 5h: 100% (1:20 PM) | week: 100% (Sun 11:00 PM)"],
+      // before a session's first reply there are none, and nothing stands in for them
+      [undefined, ""],
+      [{}, ""],
+      // a window that can't be read is left off, and the rest of the line still prints
+      [{ five_hour: window("18", 1796408400), seven_day: window(54, null) }, ""],
+      [{ five_hour: window(18, 1e300), seven_day: window(54, 1796616000) }, " | week: 54% (Sun 11:00 PM)"],
+      [{ five_hour: null, seven_day: "soon" }, ""],
+      ["full", ""],
+    ]) {
+      const ran = run(["--status"], undefined, { input: input(limits) });
+      assert.equal(ran.stdout, frame + windows, JSON.stringify(limits));
+      assert.equal(ran.status, 0, ran.stderr);
+    }
+    // JSON's 1e400 reads as Infinity
+    const ran = run(["--status"], undefined, { input: input({ five_hour: window(18, 1796408400) }).replace("1796408400", "1e400") });
+    assert.equal(ran.stdout, frame);
     assert.equal(ran.status, 0, ran.stderr);
   });
 

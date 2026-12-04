@@ -72,11 +72,12 @@
 // review runs; otherwise it reads two small files and prints nothing.
 //
 // It is also the status line (`--status`, settings.json's statusLine): the
-// model, how full the context is and its tokens, from the input Claude Code
-// gives a status line. That input carries the plan's two windows too
-// (`rate_limits`: five_hour and seven_day, each a used_percentage and a
-// resets_at in epoch seconds; absent until a session's first reply, seen in
-// 2.1.308), and each reading that differs from the last is appended to
+// model, how full the context is, its tokens, and the plan's two windows,
+// from the input Claude Code gives a status line
+// (code.claude.com/docs/en/statusline, Available data: `rate_limits`,
+// five_hour and seven_day, each a used_percentage and a resets_at in epoch
+// seconds; absent until a session's first reply, seen in 2.1.308). Each
+// reading of the windows that differs from the last is appended to
 // ~/.claude/usage/windows.jsonl.
 //
 // By hand:
@@ -171,11 +172,17 @@ const CLAUDE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LOG = join(CLAUDE, "../../docs/token-review.md");
 const OFFERED = join(USAGE, "review-offered");
 const DAY = 24 * 3600 * 1000;
+// the user's time zone, for times they read: the machine's clock is UTC, and
+// "for the reset time, i want to see it in my current time zone (new york)"
+// (the user, 2026-12-04)
+const ZONE = "America/New_York";
 // the plan's windows as the status line's input names them, in the Tokens
-// line's order
+// line's order (the status line walks them shortest first): each with its
+// label on the status line and how its reset time shows there, the 5-hour
+// window's as a time, the week's with its day
 const WINDOWS = [
-  { key: "seven_day", hours: 7 * 24, name: "the week" },
-  { key: "five_hour", hours: 5, name: "this 5-hour window" },
+  { key: "seven_day", hours: 7 * 24, name: "the week", label: "week", reset: new Intl.DateTimeFormat("en-US", { timeZone: ZONE, weekday: "short", hour: "numeric", minute: "2-digit" }) },
+  { key: "five_hour", hours: 5, name: "this 5-hour window", label: "5h", reset: new Intl.DateTimeFormat("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" }) },
 ];
 
 const append = (rows, file = LEDGER) => {
@@ -804,21 +811,27 @@ const wholeHalfEven = (n) => {
 };
 
 // the plan's windows in a status line's input, as a row of windows.jsonl
-// keeps them; null when it has none
+// keeps them; null when it has none. A window whose used % isn't a finite
+// number, or whose resets_at isn't a time a Date can hold, is left out: the
+// status line couldn't print it (Intl throws on an invalid date), and a
+// reading of it would be noise
 const reading = (limits) => {
   const row = {};
   for (const { key } of WINDOWS) {
     const { used_percentage: used, resets_at: resetsAt } = limits?.[key] ?? {};
-    if (typeof used === "number" && typeof resetsAt === "number") row[key] = { used, resetsAt };
+    if (Number.isFinite(used) && typeof resetsAt === "number" && !Number.isNaN(new Date(resetsAt * 1000).getTime())) row[key] = { used, resetsAt };
   }
   return Object.keys(row).length ? row : null;
 };
 
-// The status line: the model in cyan, how full the context is, and its
-// tokens. Input that can't be read still prints the line's frame and exits
-// 1, as the jq one-liner this replaced did. The line is printed before the
-// reading is saved, and a save that fails costs only the reading: the
-// Tokens line then says the window has no reading, or has reset.
+// The status line: the model in cyan, how full the context is, its tokens,
+// and each of the plan's windows the input has, its used % and when it
+// resets in the user's zone (absent until a session's first reply, and then
+// left off, with no placeholder). Input that can't be read still prints the
+// line's frame and exits 1, as the jq one-liner this replaced did. The line
+// is printed before the reading is saved, and a save that fails costs only
+// the reading: the Tokens line then says the window has no reading, or has
+// reset.
 const status = () => {
   let input = null;
   try {
@@ -828,10 +841,14 @@ const status = () => {
   const context = input?.context_window;
   const model = input ? (input.model?.display_name ?? "unknown") : "";
   const tokens = input ? (context?.total_input_tokens ?? 0) + (context?.total_output_tokens ?? 0) : "";
-  process.stdout.write(`\x1b[36m${model}\x1b[0m | ctx: ${wholeHalfEven(context?.used_percentage ?? 0)}% | tokens: ${tokens}`);
+  const row = reading(input?.rate_limits);
+  const windows = WINDOWS.toSorted((a, b) => a.hours - b.hours)
+    .filter(({ key }) => row?.[key])
+    .map(({ key, label, reset }) => ` | ${label}: ${wholeHalfEven(row[key].used)}% (${reset.format(new Date(row[key].resetsAt * 1000))})`)
+    .join("");
+  process.stdout.write(`\x1b[36m${model}\x1b[0m | ctx: ${wholeHalfEven(context?.used_percentage ?? 0)}% | tokens: ${tokens}${windows}`);
   if (!input) process.exitCode = 1;
   try {
-    const row = reading(input?.rate_limits);
     if (!row) return;
     // the last row, from the file's end: the status line runs after every
     // reply, and the file gains a row each time a window's used % moves
