@@ -41,7 +41,7 @@
 import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, topAt } from "./docs.mjs";
-import { cwdFor, deny, git, hook, stateFile, workOf } from "./lib.mjs";
+import { cwdFor, deny, git, hook, stateFile, step, workOf } from "./lib.mjs";
 import { writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
@@ -119,7 +119,7 @@ const turnDown = (rel, how, top, input, program) => {
   const work = workOf(top, input);
   const notes = work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
   return deny(
-    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, in ${notes}, as the \`change\` skill's Build says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft.`,
+    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, in ${notes}, as ${step("Build")} says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft.`,
   );
 };
 

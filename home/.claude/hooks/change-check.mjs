@@ -25,7 +25,7 @@
 // file, its test, a review; round 1 F9b).
 import { readFileSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
-import { base, beforeEdit, changedFiles, context, cwdFor, git, hook, lines, stateFile, topOf, workOf } from "./lib.mjs";
+import { base, beforeEdit, changedFiles, context, cwdFor, git, hook, lines, stateFile, step, topOf, workOf } from "./lib.mjs";
 import { inPlace, writtenBy } from "./readers.mjs";
 
 const say = (text) => ({
@@ -92,6 +92,6 @@ hook((input) => {
     ? " Its `.replace(` puts a `$` pattern in the replacement, which JS reads as the match (`$&`) or the text around it (`` $` ``, `$'`), not a `$`: check those lines first."
     : "";
   return say(
-    `A script rewrote ${named}, which hits what matches, not what you meant. Read its diff now (\`git diff -- ${fresh.join(" ")}\`) before the next step, and change it with Edit next time (the \`change\` skill's Build, "Edit through Edit, read first").${dollar}`,
+    `A script rewrote ${named}, which hits what matches, not what you meant. Read its diff now (\`git diff -- ${fresh.join(" ")}\`) before the next step, and change it with Edit next time (${step("Build")}, "Edit through Edit, read first").${dollar}`,
   );
 });

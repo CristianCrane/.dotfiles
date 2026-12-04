@@ -336,7 +336,8 @@ export const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 // matches is named by its first sentence, paths cut and a long one cut at
 // a word (at 80 characters with none to cut at), so a gate reworded later still reads as its own words.
 export const TURNED_DOWN = [
-  [/isn't in the shape the `change` skill's PR body step/, "the PR body's layout"],
+  // the step's words come from lib's step(), so the phrase holds its name alone
+  [/isn't in the shape .*PR body/, "the PR body's layout"],
   [/PR body's Change section .*doesn't (?:close|answer) every finding/s, "the PR body not closing every finding"],
   [/Write the PR body for \S+ to/, "opening the PR without its body file"],
   [/The PR's body on GitHub isn't /, "a PR whose body on GitHub wasn't its body file"],
