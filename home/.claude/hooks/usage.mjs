@@ -843,15 +843,20 @@ const lastKnown = (line) => {
 
 // a part of the status line in yellow from 75% used and in red from 90%, as
 // terminals warn, so a context or a window nearly full shows at a glance (its
-// number says it too, for a reader who can't tell the colours apart)
-const tinted = (text, used) => (used >= 90 ? `\x1b[31m${text}\x1b[0m` : used >= 75 ? `\x1b[33m${text}\x1b[0m` : text);
+// number says it too, for a reader who can't tell the colours apart); dimmed,
+// colour and all, when it's a reading that may be out of date
+const tinted = (text, used, dim = false) => {
+  const codes = [...(dim ? [2] : []), ...(used >= 90 ? [31] : used >= 75 ? [33] : [])];
+  return codes.length ? `\x1b[${codes.join(";")}m${text}\x1b[0m` : text;
+};
 
 // The status line: the model in cyan, how full the context is, and each of
 // the plan's windows, its used % and when it resets in the user's zone. The
 // input has the windows from a session's first reply on; before it, the line
-// shows the last reading any session saved, as a fresh session is when the
-// user picks what to start, and a window with neither (or reset since) is
-// left off, with no placeholder. Input that can't be read still prints the
+// shows the last reading any session saved, dimmed until the first reply
+// brings a fresh one, as a fresh session is when the user picks what to start
+// and that reading may be out of date; a window with neither (or reset since)
+// is left off, with no placeholder. Input that can't be read still prints the
 // line's frame and exits 1, as the jq one-liner this replaced did. The line
 // is printed before the reading is saved, and a save that fails costs only
 // the reading: the Tokens line then says the window has no reading, or has
@@ -876,7 +881,7 @@ const status = () => {
     .filter(({ key }) => shown?.[key])
     .map(({ key, label, reset }) => {
       const used = wholeHalfEven(shown[key].used);
-      return ` | ${tinted(`${label}: ${used}% (${reset.format(new Date(shown[key].resetsAt * 1000))})`, used)}`;
+      return ` | ${tinted(`${label}: ${used}% (${reset.format(new Date(shown[key].resetsAt * 1000))})`, used, !row)}`;
     })
     .join("");
   const ctx = wholeHalfEven(context?.used_percentage ?? 0);

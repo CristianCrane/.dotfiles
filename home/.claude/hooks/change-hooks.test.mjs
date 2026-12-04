@@ -3267,7 +3267,10 @@ describe("usage", () => {
 
   // 4102462800 is Fri 2100-01-01 12:00 AM in New York and 4102300800 Wed
   // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come
-  test("--status: before a session's first reply, the windows show as the last reading saved, until they reset", () => {
+  // dimmed, as it may be out of date: "keep the last saved reading, but dimmed
+  // until the session's first reply brings a fresh one" ("thats fine", the
+  // user, 2026-12-04); a window nearly full keeps its colour, dimmed too
+  test("--status: before a session's first reply, the windows show dimmed as the last reading saved, until they reset", () => {
     const { home, run } = scratch();
     const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0%";
     const first = { model: { display_name: "Opus 5.5" }, context_window: { used_percentage: null, total_input_tokens: 0, total_output_tokens: 0 } };
@@ -3277,19 +3280,20 @@ describe("usage", () => {
     };
     for (const [rows, windows] of [
       // the last row is the latest any session read
-      [[{ five_hour: { used: 10, resetsAt: 4102300800 } }, { five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } }], " | 5h: 45% (3:00 AM) | \x1b[31mweek: 91% (Fri 12:00 AM)\x1b[0m"],
+      [[{ five_hour: { used: 10, resetsAt: 4102300800 } }, { five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } }], " | \x1b[2m5h: 45% (3:00 AM)\x1b[0m | \x1b[2;31mweek: 91% (Fri 12:00 AM)\x1b[0m"],
       // a window that has reset since is left off
-      [[{ five_hour: { used: 45, resetsAt: 1796408400 - 30 * 24 * 3600 }, seven_day: { used: 58, resetsAt: 4102462800 } }], " | week: 58% (Fri 12:00 AM)"],
+      [[{ five_hour: { used: 45, resetsAt: 1796408400 - 30 * 24 * 3600 }, seven_day: { used: 58, resetsAt: 4102462800 } }], " | \x1b[2mweek: 58% (Fri 12:00 AM)\x1b[0m"],
       [[{ five_hour: { used: 45, resetsAt: 1794389400 } }], ""],
       // a last row cut short (a save in progress) is passed over for the whole one before it
-      [[{ five_hour: { used: 45, resetsAt: 4102300800 } }, '{"at":"2026-12-04T1'], " | 5h: 45% (3:00 AM)"],
+      [[{ five_hour: { used: 45, resetsAt: 4102300800 } }, '{"at":"2026-12-04T1'], " | \x1b[2m5h: 45% (3:00 AM)\x1b[0m"],
+      [[{ five_hour: { used: 80, resetsAt: 4102300800 } }], " | \x1b[2;33m5h: 80% (3:00 AM)\x1b[0m"],
     ]) {
       saved(...rows);
       const ran = run(["--status"], first);
       assert.equal(ran.stdout, frame + windows, JSON.stringify(rows));
       assert.equal(ran.status, 0, ran.stderr);
     }
-    // once the input has the windows, they're what shows
+    // once the input has the windows, they're what shows, undimmed
     saved({ five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } });
     assert.equal(run(["--status"], { ...first, rate_limits: { seven_day: { used_percentage: 3, resets_at: 4102462800 } } }).stdout, frame + " | week: 3% (Fri 12:00 AM)");
   });
