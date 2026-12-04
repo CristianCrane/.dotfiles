@@ -815,11 +815,28 @@ const wholeHalfEven = (n) => {
 // number, or whose resets_at isn't a time a Date can hold, is left out: the
 // status line couldn't print it (Intl throws on an invalid date), and a
 // reading of it would be noise
+const readable = (used, resetsAt) => Number.isFinite(used) && typeof resetsAt === "number" && !Number.isNaN(new Date(resetsAt * 1000).getTime());
 const reading = (limits) => {
   const row = {};
   for (const { key } of WINDOWS) {
     const { used_percentage: used, resets_at: resetsAt } = limits?.[key] ?? {};
-    if (Number.isFinite(used) && typeof resetsAt === "number" && !Number.isNaN(new Date(resetsAt * 1000).getTime())) row[key] = { used, resetsAt };
+    if (readable(used, resetsAt)) row[key] = { used, resetsAt };
+  }
+  return Object.keys(row).length ? row : null;
+};
+
+// the windows of windows.jsonl's last row, `line`, that haven't reset yet:
+// the latest reading of any session, for one whose input has none yet;
+// null when there's none
+const lastKnown = (line) => {
+  let saved = null;
+  try {
+    saved = JSON.parse(line);
+  } catch {}
+  const row = {};
+  for (const { key } of WINDOWS) {
+    const { used, resetsAt } = saved?.[key] ?? {};
+    if (readable(used, resetsAt) && resetsAt * 1000 > Date.now()) row[key] = { used, resetsAt };
   }
   return Object.keys(row).length ? row : null;
 };
@@ -830,9 +847,11 @@ const reading = (limits) => {
 const tinted = (text, used) => (used >= 90 ? `\x1b[31m${text}\x1b[0m` : used >= 75 ? `\x1b[33m${text}\x1b[0m` : text);
 
 // The status line: the model in cyan, how full the context is, its tokens,
-// and each of the plan's windows the input has, its used % and when it
-// resets in the user's zone (absent until a session's first reply, and then
-// left off, with no placeholder). Input that can't be read still prints the
+// and each of the plan's windows, its used % and when it resets in the
+// user's zone. The input has the windows from a session's first reply on;
+// before it, the line shows the last reading any session saved, as a fresh
+// session is when the user picks what to start, and a window with neither
+// (or reset since) is left off, with no placeholder. Input that can't be read still prints the
 // line's frame and exits 1, as the jq one-liner this replaced did. The line
 // is printed before the reading is saved, and a save that fails costs only
 // the reading: the Tokens line then says the window has no reading, or has
@@ -846,12 +865,19 @@ const status = () => {
   const context = input?.context_window;
   const model = input ? (input.model?.display_name ?? "unknown") : "";
   const tokens = input ? (context?.total_input_tokens ?? 0) + (context?.total_output_tokens ?? 0) : "";
+  // the last row, from the file's end: the status line runs after every
+  // reply, and the file gains a row each time a window's used % moves
+  let last = null;
+  try {
+    last = existsSync(READINGS) ? lines(unread(READINGS, Math.max(0, statSync(READINGS).size - 1024)).text).at(-1) : null;
+  } catch {}
   const row = reading(input?.rate_limits);
+  const shown = row ?? lastKnown(last);
   const windows = WINDOWS.toSorted((a, b) => a.hours - b.hours)
-    .filter(({ key }) => row?.[key])
+    .filter(({ key }) => shown?.[key])
     .map(({ key, label, reset }) => {
-      const used = wholeHalfEven(row[key].used);
-      return ` | ${tinted(`${label}: ${used}% (${reset.format(new Date(row[key].resetsAt * 1000))})`, used)}`;
+      const used = wholeHalfEven(shown[key].used);
+      return ` | ${tinted(`${label}: ${used}% (${reset.format(new Date(shown[key].resetsAt * 1000))})`, used)}`;
     })
     .join("");
   const ctx = wholeHalfEven(context?.used_percentage ?? 0);
@@ -859,9 +885,6 @@ const status = () => {
   if (!input) process.exitCode = 1;
   try {
     if (!row) return;
-    // the last row, from the file's end: the status line runs after every
-    // reply, and the file gains a row each time a window's used % moves
-    const last = existsSync(READINGS) ? lines(unread(READINGS, Math.max(0, statSync(READINGS).size - 1024)).text).at(-1) : null;
     if (last?.replace(/^\{"at":"[^"]*",/, "{") !== JSON.stringify(row)) append([{ at: new Date().toISOString(), ...row }], READINGS);
   } catch {}
 };

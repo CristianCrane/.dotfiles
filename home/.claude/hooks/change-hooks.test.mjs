@@ -3244,7 +3244,7 @@ describe("usage", () => {
       [{ five_hour: window(74.4, 1796408400), seven_day: window(74.6, 1796616000) }, " | 5h: 74% (1:20 PM) | \x1b[33mweek: 75% (Sun 11:00 PM)\x1b[0m"],
       [{ five_hour: window(89, 1796408400), seven_day: window(90, 1796616000) }, " | \x1b[33m5h: 89% (1:20 PM)\x1b[0m | \x1b[31mweek: 90% (Sun 11:00 PM)\x1b[0m"],
       [{ five_hour: window(100, 1796408400), seven_day: window(100, 1796616000) }, " | \x1b[31m5h: 100% (1:20 PM)\x1b[0m | \x1b[31mweek: 100% (Sun 11:00 PM)\x1b[0m"],
-      // before a session's first reply there are none, and nothing stands in for them
+      // before a session's first reply there are none, and with no reading saved nothing stands in for them
       [undefined, ""],
       [{}, ""],
       // a window that can't be read is left off, and the rest of the line still prints
@@ -3253,14 +3253,44 @@ describe("usage", () => {
       [{ five_hour: null, seven_day: "soon" }, ""],
       ["full", ""],
     ]) {
-      const ran = run(["--status"], undefined, { input: input(limits) });
+      // each in a home of its own, as a case's reading, once saved, would stand in for the next's
+      const ran = scratch().run(["--status"], undefined, { input: input(limits) });
       assert.equal(ran.stdout, frame + windows, JSON.stringify(limits));
       assert.equal(ran.status, 0, ran.stderr);
     }
     // JSON's 1e400 reads as Infinity
-    const ran = run(["--status"], undefined, { input: input({ five_hour: window(18, 1796408400) }).replace("1796408400", "1e400") });
+    const ran = scratch().run(["--status"], undefined, { input: input({ five_hour: window(18, 1796408400) }).replace("1796408400", "1e400") });
     assert.equal(ran.stdout, frame);
     assert.equal(ran.status, 0, ran.stderr);
+  });
+
+  // 4102462800 is Fri 2100-01-01 12:00 AM in New York and 4102300800 Wed
+  // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come
+  test("--status: before a session's first reply, the windows show as the last reading saved, until they reset", () => {
+    const { home, run } = scratch();
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0";
+    const first = { model: { display_name: "Opus 5.5" }, context_window: { used_percentage: null, total_input_tokens: 0, total_output_tokens: 0 } };
+    const saved = (...rows) => {
+      mkdirSync(join(home, ".claude/usage"), { recursive: true });
+      writeFileSync(join(home, ".claude/usage/windows.jsonl"), rows.map((row) => (typeof row === "string" ? row : JSON.stringify({ at: "2026-12-04T15:00:00.000Z", ...row }) + "\n")).join(""));
+    };
+    for (const [rows, windows] of [
+      // the last row is the latest any session read
+      [[{ five_hour: { used: 10, resetsAt: 4102300800 } }, { five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } }], " | 5h: 45% (3:00 AM) | \x1b[31mweek: 91% (Fri 12:00 AM)\x1b[0m"],
+      // a window that has reset since is left off
+      [[{ five_hour: { used: 45, resetsAt: 1796408400 - 30 * 24 * 3600 }, seven_day: { used: 58, resetsAt: 4102462800 } }], " | week: 58% (Fri 12:00 AM)"],
+      [[{ five_hour: { used: 45, resetsAt: 1794389400 } }], ""],
+      // a last row cut short (a save in progress) is passed over for the whole one before it
+      [[{ five_hour: { used: 45, resetsAt: 4102300800 } }, '{"at":"2026-12-04T1'], " | 5h: 45% (3:00 AM)"],
+    ]) {
+      saved(...rows);
+      const ran = run(["--status"], first);
+      assert.equal(ran.stdout, frame + windows, JSON.stringify(rows));
+      assert.equal(ran.status, 0, ran.stderr);
+    }
+    // once the input has the windows, they're what shows
+    saved({ five_hour: { used: 45, resetsAt: 4102300800 }, seven_day: { used: 91, resetsAt: 4102462800 } });
+    assert.equal(run(["--status"], { ...first, rate_limits: { seven_day: { used_percentage: 3, resets_at: 4102462800 } } }).stdout, frame + " | week: 3% (Fri 12:00 AM)");
   });
 
   test("--agent: the Tokens line is the workstream's share of each window, by what its tokens cost", () => {
