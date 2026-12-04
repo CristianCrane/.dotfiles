@@ -130,6 +130,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, lock, projectOf, unread } from "./lib.mjs";
@@ -205,7 +206,7 @@ const record = (input) => {
     let steps = [];
     if (agent)
       try {
-        steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })) }];
+        steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })), reader: reader() }];
         // a review's findings, from the file the next pass replaces: read now or never
         if (ROUND.includes(type)) steps[0].findings = findingsOf(transcript, type);
       } catch (error) {
@@ -594,8 +595,8 @@ const churnOf = (ids, { agents, steps }) => {
 // first, each with its counts and how many came after the PR opened; then
 // the agents below's turn-downs together. Cost is a share of the
 // workstream's, as the breakdown's; a review's or agent's is that agent's
-// own. Null for a row recorded before `happened` was a list (`--restep`
-// redoes it while the transcript is on disk).
+// own. Null for a row recorded before `happened` was a list (`--restep`,
+// or `--due` in its window, redoes it while the transcript is on disk).
 const summary = (id, { agents, steps }) => {
   const root = steps.get(id);
   if (!Array.isArray(root?.happened)) return null;
@@ -1021,7 +1022,8 @@ const reviewDue = (input) => {
 // PRs that churned most get one each, by a fresh process-reviewer agent the
 // main session starts, within a weekly budget. `--due` (an async
 // UserPromptSubmit entry, and by hand) refreshes REVIEWS/due.json, at most
-// every 10 minutes and one run at a time: of the PRs the gh account merged
+// every 10 minutes and one run at a time, first reading again the window's
+// steps rows an older steps.mjs read (`readAgain`): of the PRs the gh account merged
 // in the last 7 days (and since process.json's `reviews.since`) that an
 // agent opened and that have no report yet, those with a late catch or a
 // turn-down (`churnOf`; a clean PR gets none), the most churned tokens
@@ -1157,18 +1159,20 @@ const refreshDue = () => {
   const held = join(REVIEWS, "due.lock");
   if (!lock(held)) return cached;
   try {
+    const week = { from: new Date(Date.now() - 7 * DAY), to: new Date(Date.now() + 60_000) };
+    const since = new Date(Math.max(Date.parse(`${settings.since}T00:00`), week.from));
+    readAgain(ledger().steps, since.getTime());
     const book = ledger();
     const reports = existsSync(REVIEWS) ? readdirSync(REVIEWS).filter((name) => name.endsWith(".md")) : [];
     const reviewers = [...book.agents.values()].filter((row) => row.type === "process-reviewer").map((row) => ({ agent: row.agent, cost: runCost(row.agent, book) }));
     const trial = settings.trial && { of: settings.trial, done: reports.length, reviewers };
-    const week = { from: new Date(Date.now() - 7 * DAY), to: new Date(Date.now() + 60_000) };
     const budget = slotsOf(settings, week);
     // a merged PR's branch and commits don't change: gh is asked once
     const known = new Map(Object.entries(cached?.prs ?? {}));
     let due = [];
     let unlisted = 0;
     if (!trial || reports.length < trial.of) {
-      const merged = mergedPRs(new Date(Math.max(Date.parse(`${settings.since}T00:00`), week.from)), week.to);
+      const merged = mergedPRs(since, week.to);
       if (merged.why) return cached;
       const places = checkouts(book);
       const candidates = [];
@@ -1272,6 +1276,45 @@ const reviewsDue = (input) => {
 // file a later pass has since replaced. An agent whose transcript went on
 // past its row is still running, and its next stop writes a fresh one.
 const RESTEPPED = ["starts", "happened"];
+
+// The reader's version: a hash of steps.mjs and the lib.mjs and readers.mjs
+// readers it imports (L216: a row read before a reader learned a PR's repo
+// hid its PR from --due). A steps row carries the one that read it, and
+// stepped.json the one each agent's row was last read again with, as a row
+// read again unchanged appends nothing.
+const STEPPED = join(USAGE, "stepped.json");
+let version;
+const reader = () =>
+  (version ??= createHash("sha256")
+    .update(["steps.mjs", "lib.mjs", "readers.mjs"].map((name) => readFileSync(join(CLAUDE, "hooks", name), "utf8")).join("\0"))
+    .digest("hex")
+    .slice(0, 12));
+
+// --due's upkeep, before it ranks: each steps row in its window (at or after
+// `from`, ms) an older reader read is read again, once per reader, each
+// moved row appended as it's found and each read recorded, so a kill keeps
+// what's done; stepped.json keeps only the window's agents
+const readAgain = (steps, from) => {
+  const live = reader();
+  let stepped = {};
+  try {
+    stepped = JSON.parse(readFileSync(STEPPED, "utf8"));
+  } catch {}
+  const kept = {};
+  for (const [id, row] of steps) {
+    if (!(Date.parse(row.at) >= from)) continue;
+    if (row.reader === live || stepped[id] === live) {
+      if (stepped[id]) kept[id] = stepped[id];
+      continue;
+    }
+    const again = restepOne(id, row);
+    if (again.row) append([again.row]);
+    kept[id] = stepped[id] = live;
+    mkdirSync(USAGE, { recursive: true });
+    writeFileSync(STEPPED, JSON.stringify(stepped));
+  }
+  writeFileSync(STEPPED, JSON.stringify(kept));
+};
 // an agent's transcript from its ledger row, in whichever project folder
 // holds its session; undefined once it's gone from disk
 const transcriptOf = (row) => {
@@ -1279,29 +1322,26 @@ const transcriptOf = (row) => {
   const folders = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
   return folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), row.agent)).find(existsSync);
 };
+// what reading one agent's row again found: gone (no row or no
+// transcript), running, same, or moved, with the row to append
+const restepOne = (id, row) => {
+  const transcript = row && transcriptOf(row);
+  if (!transcript) return { found: "gone" };
+  const profile = profileOfFile(transcript, (tokens) => cost({ ...tokens, agent: id }));
+  if (profile.to > Date.parse(row.at)) return { found: "running" };
+  const again = Object.fromEntries(RESTEPPED.map((key) => [key, profile[key]]));
+  if (RESTEPPED.every((key) => JSON.stringify(row[key]) === JSON.stringify(again[key]))) return { found: "same" };
+  return { found: "moved", row: { ...row, ...again, reader: reader() } };
+};
+
 const restep = (ids) => {
   const { steps } = ledger();
   const tally = { moved: 0, same: 0, gone: 0, running: 0 };
   const rows = [];
   for (const id of ids.length ? ids : [...steps.keys()]) {
-    const row = steps.get(id);
-    const transcript = row && transcriptOf(row);
-    if (!transcript) {
-      tally.gone++;
-      continue;
-    }
-    const profile = profileOfFile(transcript, (tokens) => cost({ ...tokens, agent: id }));
-    if (profile.to > Date.parse(row.at)) {
-      tally.running++;
-      continue;
-    }
-    const again = Object.fromEntries(RESTEPPED.map((key) => [key, profile[key]]));
-    if (RESTEPPED.every((key) => JSON.stringify(row[key]) === JSON.stringify(again[key]))) {
-      tally.same++;
-      continue;
-    }
-    rows.push({ ...row, ...again });
-    tally.moved++;
+    const { found, row } = restepOne(id, steps.get(id));
+    tally[found]++;
+    if (row) rows.push(row);
   }
   if (rows.length) append(rows);
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;

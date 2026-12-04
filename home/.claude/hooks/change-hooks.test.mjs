@@ -3602,6 +3602,52 @@ describe("usage", () => {
     assert.equal(prompt({ session_id: "s13" }), "");
   });
 
+  // L216: a steps row an older steps.mjs read (here, before a PR's repo was
+  // recorded, 0710811) hid its PR from --due; --due reads its window's rows
+  // again once the reader has changed, and only once
+  test("--due: a row an older reader read is read again, once, before the list is ranked", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-12-01" } }));
+    const transcript = join(home, ".claude/projects/p/s1/subagents/agent-b1.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    const create = stepped("m1", -10, 1_000, ["Bash", { command: "gh pr create --draft --body-file /r/.git/claude/pr-body-b7.md" }]);
+    const made = { type: "user", timestamp: minutes(-10), message: { content: [{ type: "tool_result", tool_use_id: "m1-0", content: "https://github.com/o/r/pull/7" }] } };
+    // a turn-down after it: the churn that makes the PR due
+    const push = stepped("m2", -9, 1_000, ["Bash", { command: "git push" }]);
+    const refused = { type: "user", timestamp: minutes(-9), message: { content: [{ type: "tool_result", tool_use_id: "m2-0", is_error: true, content: "PreToolUse:Bash hook error: The change review isn't ready" }] } };
+    writeFileSync(transcript, [create, made, push, refused, stepped("m3", -8, 1_000)].map((entry) => JSON.stringify(entry) + "\n").join(""));
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    const rows = [
+      { kind: "session", at, session: "s1", cwd: "/w/r" },
+      { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: "/w/r" },
+      // as the reader before 0710811 wrote it: the create, without its repo
+      { kind: "steps", at, session: "s1", agent: "b1", from: Date.parse(minutes(-10)), cost: 1, happened: [{ what: "pr", at: Date.parse(minutes(-10)), action: "create", number: 7 }] },
+    ];
+    writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const { bin } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"${at}"}]'; else echo '{"headRefName":"b7","commits":[]}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const due = () => {
+      rmSync(join(home, ".claude/process/reviews/due.json"), { force: true });
+      const ran = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--due"], { encoding: "utf8", env });
+      assert.equal(ran.status, 0, ran.stderr);
+      return JSON.parse(ran.stdout).due.map((pr) => `${pr.repo}#${pr.number}`);
+    };
+    assert.deepEqual(due(), ["o/r#7"]);
+    const read = lines(readFileSync(ledger, "utf8")).length;
+    assert.ok(read > rows.length, "the row read again is appended");
+    assert.deepEqual(due(), ["o/r#7"]);
+    assert.equal(lines(readFileSync(ledger, "utf8")).length, read, "read once: the next run leaves it");
+  });
+
   // the user's call of 2026-12-02: the week's merged PRs, ranked by their churn, as many as the weekly budget pays for
   test("--due: the most churned of the week's PRs, as many as the budget pays for, and no clean one", () => {
     const home = scratchDir();
