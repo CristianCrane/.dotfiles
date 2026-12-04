@@ -3677,7 +3677,7 @@ describe("usage", () => {
   });
 
   // the process review's due list: --due refreshes it from the ledger and
-  // gh (in a dotfiles-shaped tree, whose docs/process.json holds the trial),
+  // gh (in a dotfiles-shaped tree, whose docs/process.json turns it on),
   // and the prompt hook names each due PR once, when it joins the list
   test("--due and the prompt hook: a merged PR's workstream is named once, until its report", () => {
     const home = scratchDir();
@@ -3686,7 +3686,7 @@ describe("usage", () => {
     mkdirSync(join(tree, "docs"));
     copyHooks(join(tree, "home/.claude/hooks"));
     const settings = (value) => writeFileSync(join(tree, "docs/process.json"), JSON.stringify(value));
-    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    settings({ enabled: true, reviews: { since: "2026-12-01" } });
     // a checkout of o/r with a worktree whose entry holds the branch's survey
     const { repo } = scratchRepo();
     git(repo, "remote", "add", "origin", "https://github.com/o/r");
@@ -3774,17 +3774,15 @@ describe("usage", () => {
     assert.equal(prompt(), "");
     writeFileSync(join(reviews, "due.json"), JSON.stringify(cache));
     // off: silent
-    settings({ enabled: false, reviews: { since: "2026-12-01", trial: 2 } });
+    settings({ enabled: false, reviews: { since: "2026-12-01" } });
     assert.equal(prompt({ session_id: "s11" }), "");
-    // two reports end the trial: listed no more, and its end said once, with the reviewers' costs
-    settings({ enabled: true, reviews: { since: "2026-12-01", trial: 2 } });
+    // its report written, the PR is due no more
+    settings({ enabled: true, reviews: { since: "2026-12-01" } });
     mkdirSync(reviews, { recursive: true });
     writeFileSync(report, "# Process review\n");
-    writeFileSync(join(reviews, "o-r-6.md"), "# Process review\n");
     rmSync(join(reviews, "due.json"));
     assert.deepEqual(JSON.parse(usage(["--due"]).stdout).due, []);
-    assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user beside reviews\.cap \(0\)/);
-    assert.equal(prompt({ session_id: "s13" }), "");
+    assert.equal(prompt({ session_id: "s12" }), "");
   });
 
   // L216: a steps row an older steps.mjs read (here, before a PR's repo was
@@ -3838,15 +3836,15 @@ describe("usage", () => {
     assert.equal(lines(readFileSync(ledger, "utf8")).length, read, "read once: the next run leaves it");
   });
 
-  // the user's call of 2026-12-02: the week's merged PRs, ranked by their churn, as many as the weekly budget pays for
-  test("--due: the most churned of the week's PRs, as many as the budget pays for, and no clean one", () => {
+  // D47 (2026-12-04): every PR of the week that churned, with no budget, ranked by its churn for order
+  test("--due: every churned PR of the week, the most churned first, and no clean one", () => {
     const home = scratchDir();
     const tree = scratchDir();
     mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
     mkdirSync(join(tree, "docs"));
     copyHooks(join(tree, "home/.claude/hooks"));
     // reviews.since long past: the last 7 days bound the search
-    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01" } }));
     const ledger = join(home, ".claude/usage/ledger.jsonl");
     mkdirSync(dirname(ledger), { recursive: true });
     const at = new Date().toISOString();
@@ -3885,45 +3883,35 @@ describe("usage", () => {
     const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
     const due = () => JSON.parse(spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--due"], { encoding: "utf8", env }).stdout);
     const dueFile = join(home, ".claude/process/reviews/due.json");
-    // the budget: 1.5% of the week pays for two at 0.6%, less one review written this week (another PR's)
-    const reviews = join(home, ".claude/process/reviews");
-    mkdirSync(reviews, { recursive: true });
-    writeFileSync(join(reviews, "o-r-3.md"), "# Process review\n");
-    // one written 8 days ago counts against last week's
-    writeFileSync(join(reviews, "o-r-2.md"), "# Process review\n");
-    const old = new Date(now - 8 * 24 * 3600 * 1000);
-    utimesSync(join(reviews, "o-r-2.md"), old, old);
+    // all three that churned, ranked by tokens after the first review, then catches and turn-downs; the clean one never
     const first = due();
-    assert.deepEqual(first.due.map((one) => one.number), [7]);
-    assert.equal(first.unlisted, 2);
-    assert.deepEqual(first.budget, { done: 1, slots: 1 });
+    assert.deepEqual(first.due.map((one) => one.number), [7, 8, 9]);
+    assert.deepEqual(Object.keys(first).sort(), ["at", "due", "prs"]);
     const from = readFileSync(log, "utf8").match(/--merged-at (\S+)\.\./)[1];
     assert.ok(Math.abs(Date.parse(from) - (now - 7 * 24 * 3600 * 1000)) < 60_000, from);
-    // cheaper reviews pay for all three that churned, ranked by tokens after the first review, then catches and turn-downs; the clean one never
-    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.002 } }));
+    // each PR's branch and commits came from gh once
     writeFileSync(dueFile, JSON.stringify({ ...first, at: new Date(0).toISOString() }));
     const asked = lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length;
+    assert.equal(asked, 4);
     const second = due();
     assert.deepEqual(second.due.map((one) => one.number), [7, 8, 9]);
-    assert.equal(second.unlisted, 0);
-    // each PR's branch and commits came from gh once
-    assert.equal(asked, 4);
     assert.equal(lines(readFileSync(log, "utf8")).filter((line) => line.startsWith("pr view")).length, 4);
-    // round 3 F18: a PR already named holds its slot, so #7, more churned, waits rather than making two reviews of one slot
-    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-01-01", budget: 0.015, each: 0.006 } }));
+    // a PR already named stays listed until its report (the prompt hook names it once), and its place doesn't hold back another
+    const reviews = join(home, ".claude/process/reviews");
     writeFileSync(join(reviews, "shown"), "o/r#8\n");
     // round 3 F20: a PR outside the week leaves the cache
     writeFileSync(dueFile, JSON.stringify({ ...second, at: new Date(0).toISOString(), prs: { ...second.prs, "o/r#1": { branch: "old", shas: [] } } }));
     const third = due();
-    assert.deepEqual(third.due.map((one) => one.number), [8]);
-    assert.equal(third.unlisted, 2);
+    assert.deepEqual(third.due.map((one) => one.number), [7, 8, 9]);
     assert.deepEqual(Object.keys(third.prs).sort(), ["o/r#10", "o/r#7", "o/r#8", "o/r#9"]);
     const heard = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--hook"], {
       input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", prompt: "hi" }),
       encoding: "utf8",
       env,
     });
-    assert.equal(heard.stdout, "");
+    const said = JSON.parse(heard.stdout).hookSpecificOutput.additionalContext;
+    assert.match(said, /^2 merged PRs due a process review .*\n- o\/r#7, .*\n- o\/r#9, /);
+    assert.doesNotMatch(said, /o\/r#8/);
   });
 
   test("a flag it doesn't know runs nothing", () => {

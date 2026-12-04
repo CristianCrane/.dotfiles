@@ -1040,20 +1040,19 @@ const reviewDue = (input) => {
   );
 };
 
-// The process review (the dotfiles' docs/process.md, Capture): the merged
-// PRs that churned most get one each, by a fresh process-reviewer agent the
-// main session starts, within a weekly budget. `--due` (an async
+// The process review (the dotfiles' docs/process.md, Capture): each merged
+// PR that churned gets one, by a fresh process-reviewer agent the main
+// session starts, with no budget or cap (D47). `--due` (an async
 // UserPromptSubmit entry, and by hand) refreshes REVIEWS/due.json, at most
 // every 10 minutes and one run at a time, first reading again the window's
 // steps rows an older steps.mjs read (`readAgain`): of the PRs the gh account merged
 // in the last 7 days (and since process.json's `reviews.since`) that an
 // agent opened and that have no report yet, those with a late catch or a
-// turn-down (`churnOf`; a clean PR gets none), the most churned tokens
-// first (its cost after the first review), as many as `reviews.budget`
-// still pays for at `reviews.each` apiece, less the reviews written this
-// week (`slotsOf`; the user's call of
-// 2026-12-02: 46 PRs merged in the week before, and a review of each was
-// ~9% of the week against the layer's 3%). Each with its phases' agents,
+// turn-down (`churnOf`; a clean PR has nothing to explain), all of them,
+// the most churned tokens first (its cost after the first review), for the
+// order the main session starts them in, two at a time. The 7 days only
+// bound gh's search: each PR is named once, at the next prompt, so one
+// isn't missed while sessions run daily. Each with its phases' agents,
 // where its change files are, and the report's path. Its cost: the
 // ledger's parse (~0.2 s), one gh search, and a gh call and a few git
 // calls per new candidate (a PR's branch and commits are kept in due.json),
@@ -1065,8 +1064,6 @@ const reviewDue = (input) => {
 // every message is noise), reading those two small files: never in
 // an agent, nor on a task notification, whose turn already carries an
 // agent's report. While process.json's `enabled` is false it says nothing.
-// The trial: once `reviews.trial` reports are written, it lists no more,
-// and says once that their costs go to the user beside the cap.
 const REVIEWS = join(homedir(), ".claude/process/reviews");
 const DUE = join(REVIEWS, "due.json");
 // the due PRs the prompt hook has named, one `owner/name#number` a line
@@ -1074,11 +1071,11 @@ const SHOWN = join(REVIEWS, "shown");
 const PROCESS = join(CLAUDE, "../../docs/process.json");
 const REFRESH = 10 * 60 * 1000;
 
-// process.json's switch, trial and weekly budget; an unreadable file is off
+// process.json's switch and the day reviews start from; an unreadable file is off
 const processSettings = () => {
   try {
     const { enabled = false, reviews = null } = JSON.parse(readFileSync(PROCESS, "utf8"));
-    return { enabled, since: reviews?.since ?? null, trial: reviews?.trial ?? null, budget: reviews?.budget ?? null, each: reviews?.each ?? null };
+    return { enabled, since: reviews?.since ?? null };
   } catch {
     return { enabled: false };
   }
@@ -1149,19 +1146,6 @@ const phasesOf = (repo, number, shas, { agents, steps }) => {
   return [...tops].filter((id) => steps.has(id)).sort((a, b) => new Date(steps.get(a).from) - new Date(steps.get(b).from));
 };
 
-// what one process-reviewer run cost: its own and its agents' weighted tokens
-const runCost = (id, book) => weighed(book.messages.filter((row) => row.agent && lineage(book.agents, row.agent).includes(id)));
-
-// the reviews the week's budget still pays for: `reviews.budget` and
-// `reviews.each` are shares of the plan's week (a review in all: the
-// reviewer, its capture and the curator's fast path), less the reports
-// written in the last 7 days; unlimited with either unset
-const slotsOf = (settings, week) => {
-  if (!settings.budget || !settings.each) return { done: null, slots: Infinity };
-  const done = existsSync(REVIEWS) ? readdirSync(REVIEWS).filter((name) => name.endsWith(".md") && statSync(join(REVIEWS, name)).mtime >= week.from).length : 0;
-  return { done, slots: Math.max(0, Math.floor(settings.budget / settings.each + 1e-9) - done) };
-};
-
 const shownPRs = () => new Set(existsSync(SHOWN) ? lines(readFileSync(SHOWN, "utf8")) : []);
 
 // how much a PR's work churned, for the ranking: the tokens it spent after
@@ -1185,49 +1169,35 @@ const refreshDue = () => {
     const since = new Date(Math.max(Date.parse(`${settings.since}T00:00`), week.from));
     readAgain(ledger().steps, since.getTime());
     const book = ledger();
-    const reports = existsSync(REVIEWS) ? readdirSync(REVIEWS).filter((name) => name.endsWith(".md")) : [];
-    const reviewers = [...book.agents.values()].filter((row) => row.type === "process-reviewer").map((row) => ({ agent: row.agent, cost: runCost(row.agent, book) }));
-    const trial = settings.trial && { of: settings.trial, done: reports.length, reviewers };
-    const budget = slotsOf(settings, week);
     // a merged PR's branch and commits don't change: gh is asked once
     const known = new Map(Object.entries(cached?.prs ?? {}));
-    let due = [];
-    let unlisted = 0;
-    if (!trial || reports.length < trial.of) {
-      const merged = mergedPRs(since, week.to);
-      if (merged.why) return cached;
-      const places = checkouts(book);
-      const candidates = [];
-      for (const pr of merged.list) {
-        const report = reportOf(pr.repo, pr.number);
-        // gh only for a PR an agent opened: no other has a record to read
-        if (existsSync(report) || !phasesOf(pr.repo, pr.number, [], book).length) continue;
-        const key = `${pr.repo}#${pr.number}`;
-        if (!known.has(key)) {
-          const asked = prOf(pr.repo, pr.number);
-          if (!asked) continue;
-          known.set(key, asked);
-        }
-        const { branch, shas } = known.get(key);
-        const agents = phasesOf(pr.repo, pr.number, shas, book);
-        const churn = churnOf(agents, book);
-        // a clean PR, or one recorded before `happened` was a list, gets none
-        if (!churn || churn.lateCatches + churn.turnedDown === 0) continue;
-        const here = places.get(pr.repo) ?? [];
-        candidates.push({ ...pr, agents, branch, project: here[0]?.project ?? pr.repo.split("/")[1], files: branch && filesOf(pr.repo, branch, here), report, churn });
+    const merged = mergedPRs(since, week.to);
+    if (merged.why) return cached;
+    const places = checkouts(book);
+    const candidates = [];
+    for (const pr of merged.list) {
+      const report = reportOf(pr.repo, pr.number);
+      // gh only for a PR an agent opened: no other has a record to read
+      if (existsSync(report) || !phasesOf(pr.repo, pr.number, [], book).length) continue;
+      const key = `${pr.repo}#${pr.number}`;
+      if (!known.has(key)) {
+        const asked = prOf(pr.repo, pr.number);
+        if (!asked) continue;
+        known.set(key, asked);
       }
-      // a PR already named holds its slot until its report is written, so a
-      // more churned one merged later waits for a slot rather than adding one
-      const shown = shownPRs();
-      const named = candidates.filter((pr) => shown.has(`${pr.repo}#${pr.number}`));
-      const open = candidates.filter((pr) => !shown.has(`${pr.repo}#${pr.number}`)).sort(byChurn);
-      due = [...named, ...open.slice(0, Math.max(0, budget.slots - named.length))];
-      unlisted = candidates.length - due.length;
-      // only this week's PRs are asked about again
-      const inWeek = new Set(merged.list.map((pr) => `${pr.repo}#${pr.number}`));
-      for (const key of known.keys()) if (!inWeek.has(key)) known.delete(key);
+      const { branch, shas } = known.get(key);
+      const agents = phasesOf(pr.repo, pr.number, shas, book);
+      const churn = churnOf(agents, book);
+      // a clean PR, or one recorded before `happened` was a list, gets none
+      if (!churn || churn.lateCatches + churn.turnedDown === 0) continue;
+      const here = places.get(pr.repo) ?? [];
+      candidates.push({ ...pr, agents, branch, project: here[0]?.project ?? pr.repo.split("/")[1], files: branch && filesOf(pr.repo, branch, here), report, churn });
     }
-    const fresh = { at: new Date().toISOString(), due, unlisted, budget: { ...budget, slots: Number.isFinite(budget.slots) ? budget.slots : null }, trial, prs: Object.fromEntries(known) };
+    const due = candidates.sort(byChurn);
+    // only this week's PRs are asked about again
+    const inWeek = new Set(merged.list.map((pr) => `${pr.repo}#${pr.number}`));
+    for (const key of known.keys()) if (!inWeek.has(key)) known.delete(key);
+    const fresh = { at: new Date().toISOString(), due, prs: Object.fromEntries(known) };
     mkdirSync(REVIEWS, { recursive: true });
     writeFileSync(DUE, JSON.stringify(fresh, null, 1));
     return fresh;
@@ -1242,31 +1212,21 @@ const dueLine = (pr) =>
   `its change files ${pr.files ?? `not found (branch ${pr.branch ?? "unknown"})`}, report to ${pr.report}`;
 
 // At a main session's prompt (not a task notification), each due PR not
-// yet named in any session, and once, the trial's end
+// yet named in any session
 const reviewsDue = (input) => {
   if (input.agent_id || String(input.prompt ?? "").includes("<task-notification>")) return;
   if (!processSettings().enabled || !existsSync(DUE)) return;
-  const { due = [], trial = null } = JSON.parse(readFileSync(DUE, "utf8"));
+  const { due = [] } = JSON.parse(readFileSync(DUE, "utf8"));
   const shown = shownPRs();
   const fresh = due.filter((pr) => !shown.has(`${pr.repo}#${pr.number}`));
-  const ended = trial && trial.done >= trial.of && !existsSync(join(REVIEWS, "trial-told"));
-  if (!fresh.length && !ended) return;
+  if (!fresh.length) return;
   mkdirSync(REVIEWS, { recursive: true });
   appendFileSync(SHOWN, fresh.map((pr) => `${pr.repo}#${pr.number}\n`).join(""));
-  const parts = [];
-  if (fresh.length)
-    parts.push(
-      `${plural(fresh.length, "merged PR")} due a process review (usage.mjs's hook, from ${DUE}; each said once, when it joins the list):\n${fresh.map(dueLine).join("\n")}\n` +
-        `Start a process-reviewer agent for each, at most two at a time, giving it its line and nothing about what to look for. As each finishes: \`node ~/.claude/hooks/capture.mjs --report <its report>\`, then the curator's fast path on those signals (agents/curator.md), and bring the user its call on each cause as one yes/no, and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed.`,
-    );
-  if (ended) {
-    writeFileSync(join(REVIEWS, "trial-told"), new Date().toISOString());
-    parts.push(
-      `The process review's trial is done: ${trial.done} reports in ${REVIEWS}. The reviewers' costs: ${trial.reviewers.map(({ agent, cost: c }) => `${agent} ${short(c)}`).join(", ") || "none recorded"}. ` +
-        `Put them to the user beside reviews.cap (${short(processSettings().cap ?? 0)}), with whether it holds; no more are listed until docs/process.json's reviews.trial is raised or dropped.`,
-    );
-  }
-  return context("UserPromptSubmit", parts.join("\n\n"));
+  return context(
+    "UserPromptSubmit",
+    `${plural(fresh.length, "merged PR")} due a process review (usage.mjs's hook, from ${DUE}; each said once, when it joins the list):\n${fresh.map(dueLine).join("\n")}\n` +
+      `Start a process-reviewer agent for each, at most two at a time, giving it its line and nothing about what to look for. As each finishes: \`node ~/.claude/hooks/capture.mjs --report <its report>\`, then the curator's fast path on those signals (agents/curator.md), and bring the user its call on each cause as one yes/no, and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed.`,
+  );
 };
 
 // Each agent's latest steps row again from its transcript, where it's
