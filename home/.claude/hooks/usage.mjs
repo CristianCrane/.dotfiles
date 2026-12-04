@@ -582,8 +582,9 @@ const recordOf = (ids, { agents, steps }) => {
 //   built work (not plan, paths, design or docs; in any phase) and every
 //   one that started before it ended (round 1, the critical diff pass and
 //   the UX first pass run beside each other), ending at the last of their
-//   ends (`at + ms`, or the reviewer's steps row's `to` when later, as a
-//   reviewer sent to the background answers at once). Each share takes
+//   ends (`at + ms`; a background reviewer's `ms` runs to its
+//   notification, steps.mjs's `ended`, and its steps row's `to` isn't one,
+//   as a resumed recheck moves it past every fix between). Each share takes
 //   each top agent's own work and commits in its span, and each agent
 //   below that started in it. Null with no such review
 // - `lateCatches`: the finding ids its commits answer (lib's FIXES; a
@@ -600,7 +601,7 @@ const churnOf = (ids, { agents, steps }) => {
   const looks = items.filter((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look)).sort((a, b) => time(a.at) - time(b.at));
   const first = looks[0];
   const at = first && time(first.at);
-  const endOf = (look) => Math.max(time(look.at) + (look.ms ?? 0), look.agent && steps.has(look.agent) ? time(steps.get(look.agent).to) : 0);
+  const endOf = (look) => time(look.at) + (look.ms ?? 0);
   let end = first ? endOf(first) : 0;
   for (const look of looks.slice(1)) if (time(look.at) < end) end = Math.max(end, endOf(look));
   let all = 0;

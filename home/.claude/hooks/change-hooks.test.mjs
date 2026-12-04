@@ -3850,11 +3850,12 @@ describe("usage", () => {
       { kind: "steps", at: now, session: "s1", agent: "p1", from: t(0), to: t(30), cost: 180, happened: [
         { what: "work", at: t(0), cost: 100 },
         { what: "commit", at: t(10), sha: "aaaaaaa", answers: [], cost: 50 },
-        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1" },
+        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: 5 * 60_000 },
         { what: "review", at: t(21), reviewer: "critical-reviewer", look: "diff", round: 1 },
         { what: "commit", at: t(30), sha: "aaaaaab", answers: ["F2", "U1"], cost: 30 },
       ] },
-      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(25), cost: 40, happened: [] },
+      // r1 was resumed for a recheck at t 44, so its row runs past its round 1 call (round 1 F12)
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(45), cost: 40, happened: [] },
       { kind: "steps", at: now, session: "s1", agent: "p2", from: t(40), to: t(50), cost: 30, happened: [
         { what: "commit", at: t(40), sha: "bbbbbbb", answers: ["CI"], cost: 20 },
         { what: "commit", at: t(45), sha: "bbbbbbc", answers: [], ciRed: true, cost: 10 },
@@ -3873,7 +3874,7 @@ describe("usage", () => {
     assert.equal(ran.status, 0, ran.stderr);
     const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
     // o/a#7 as one, of p1 180, r1 40 and p2 30: its first review is round 1 and the critical pass that
-    // started inside it, ending at r1's end (t 25, its steps row's `to`, as its call carries no `ms`), so
+    // started inside it, ending at r1's call's end (t 25, `at + ms`; not its row's `to`, a recheck's), so
     // r1's 40 is spent in it, 16% of 250, and after it p1's last commit 30 and all of p2's 30, 24% (p2
     // alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check; its
     // one gate turn-down, not Claude Code's own
