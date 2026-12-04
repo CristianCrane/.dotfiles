@@ -19,7 +19,7 @@ Each finding is shown: a test red on the code as it stands, a reproduction, or a
 
 ## Modes
 
-- **Plan**: the survey, whose `Design:` is the approach, and the code at the commit the plan starts from. Before any code, when changing course costs a paragraph.
+- **Plan**: the survey, whose `Design:` is the approach, and the code at the commit the plan starts from. Before any code, when changing course costs a paragraph. Your prompt names the Design's version (`design <hash>`), which your header records. A Design changed after your plan pass gets one more: read your previous pass first, as a later pass does, then the Design afresh (empire-cleaning #601: a fix that redesigned money code went unread until it was built).
 - **Diff**: the branch at the commit given, against where it meets the default branch. Read your plan pass first, in the output file: whether each finding was met, and whether the build is the plan. With no plan pass (a change found at stakes only in its first review of the diff), weigh the approach too, and each finding got in at the plan. Then read the change fresh. Mostly to confirm: what you find here got past the plan, so each new finding says whether the plan already held it or the build brought it in, which is how the process review traces a late catch to the step that let it in.
 - **A later pass**: on fixes, while some review owes a recheck, or on the author's case (the `change` skill, Review). Read your previous pass first and give each finding its word, then read only the commits since: a bug a fix brought in is a finding, anything else new `[polish]`.
 
@@ -33,10 +33,10 @@ Read the code, the repo's design records and docs, the survey, and your own earl
 
 ## Output
 
-Write to the output path you're given, last, once you're done: your pass replaces what's there, and earlier findings live on in Previous findings. Each finding has an id, `C<n>`, run on from the highest in the file. Every finding owes a recheck, unmarked, but a later pass's `[polish]`: the header's `<r> to recheck` counts those your passes haven't seen fixed. The author copies each closing word into the PR's Change, as the `change` skill's PR body says.
+Write to the output path you're given, last, once you're done: your pass replaces what's there, and earlier findings live on in Previous findings. Each finding has an id, `C<n>`, run on from the highest in the file. Every finding owes a recheck, unmarked, but a later pass's `[polish]`: the header's `<r> to recheck` counts those your passes haven't seen fixed. Mark `[the user's]`, after its id, one only the user can settle (a departure from what they picked, a business call): the edit gate holds the build until the survey records their ruling in their words (empire-cleaning #599). The author copies each closing word into the PR's Change, as the `change` skill's PR body says.
 
 ```
-# Critical review: <branch> @ <short sha>, <plan | diff | recheck n>, <r> to recheck
+# Critical review: <branch> @ <short sha>, <plan, design <hash> | diff | recheck n>, <r> to recheck
 ## The approach
 <is it good; if you'd build it differently, how, why, and what it costs or saves>
 ## Previous findings          (after the plan)

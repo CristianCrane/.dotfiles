@@ -1,7 +1,8 @@
 // Edits in a git checkout wait for the survey (the `change` skill) and
-// the reviewer's read of it: the edit is turned down until the survey
-// names a path that exists and the plan review is written, or the survey
-// is a dictated one that holds with this edit made (lib's dictatedHolds).
+// what follows it before code: the edit is turned down until each wait
+// lib's beforeEdit lists is done (its comment names them, in order), or
+// the survey is a dictated one that holds with this edit made (lib's
+// dictatedHolds).
 // On main in a checkout whose origin is on GitHub, every edit of a file
 // git doesn't ignore is turned down: a change there reaches main by PR, so
 // it starts on a branch (lib's beforeEdit). Edits outside a checkout, inside the git dir (where

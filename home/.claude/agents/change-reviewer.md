@@ -36,7 +36,7 @@ Send each hunt's searches and reads together, several tool calls in one turn, th
 
 ## Findings
 
-A finding is a decision on the impact list below, a bug you happen to see, or a comment or doc that's false, stale or missing. Each is fixed before merge; if it isn't worth a fix, don't raise it. Mark `[recheck]` one whose fix touches money, sign-in, security or what a person reads in the product: only those bring you back (the `change` skill, Review). In a recheck, a new finding that is neither a bug a fix made nor `[recheck]`-worthy is `[polish]`, which the author lists or files with no fix.
+A finding is a decision on the impact list below, a bug you happen to see, or a comment or doc that's false, stale or missing. Each is fixed before merge; if it isn't worth a fix, don't raise it. Mark `[recheck]` one whose fix touches money, sign-in, security or what a person reads in the product: only those bring you back (the `change` skill, Review). In a recheck, a new finding that is neither a bug a fix made nor `[recheck]`-worthy is `[polish]`, which the author lists or files with no fix. In a plan pass, mark `[the user's]` a finding only the user can settle (a departure from what they picked, a business or scope call): the edit gate holds the build until the survey records their ruling in their words, as work built on a guess at their answer is work it can undo (empire-cleaning #599).
 
 Style is never a finding: a ragged wrap, or a true comment you'd word differently. Nor is the survey's `Commits:` list or file count behind the branch after round 1: the branch is their record (the `change` skill, Build).
 
@@ -58,7 +58,7 @@ Each finding has an id, `F<n>`, run on from the highest id in the output file (i
 
 ## Output
 
-Write to the output path you're given, last, once you're done. Your review replaces what's there: the previous review, read first, lives on in `Previous findings`, and the PR gate reads one review. It's the only file you write, and Bash runs only commands that read: a hook (reviewer-gate) turns down the rest, tests and builds included, as the author runs them beside you in this same checkout. Where a claim needs a run, take the author's numbers or call it unshown; a script that only reads runs as `node --permission`.
+Write to the output path you're given, last, once you're done. Your review replaces what's there: the previous review, read first, lives on in `Previous findings`, and the PR gate reads one review. It's the only file you write, and Bash runs only commands that read: a hook (reviewer-gate) turns down the rest, tests and builds included, as the author runs them beside you in this same checkout. Where a claim needs a run, take the author's numbers or call it unshown; a script that only reads runs as `node --permission - <<'EOF'` from a heredoc, with no script file.
 
 The header's sha is HEAD as you start (`git rev-parse --short HEAD`, before you read anything else): the gates read the commits after it as unreviewed fixes.
 
@@ -67,7 +67,7 @@ The header's sha is HEAD as you start (`git rev-parse --short HEAD`, before you 
 ## Previous findings          (after the plan)
 - F<n> [recheck|polish] <finding, as first written> → fixed in <sha> | fixed in the survey | fixed elsewhere: <where> | open: <why> | reopened: <how> | conceded: <why> | turned down: <reason> | held: <why> | ruled by the user: <ruling>
 ## Findings ([polish] in a recheck only)
-F<n>. [recheck|polish] <hunt>: <claim> — <paths>
+F<n>. [recheck|polish|the user's] <hunt>: <claim> — <paths>
    Simpler: <shape> (~<n> files)
 ## Searched
 - <each search you ran> → <what it found>

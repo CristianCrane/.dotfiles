@@ -4,12 +4,15 @@
 // on GitHub takes no edits (a change reaches main by PR); one with none
 // keeps one set per session there.
 //
-// A gate that must know what a command acts on (which PR) has it named one
-// way and turns every other way down, saying how to run it: reading each
+// A gate that must know what a command acts on (which PR) takes it named
+// the ways it can resolve (bare, from the PR's checkout; for gh pr ready
+// also by number, found in the repo's worktrees: review-gate's prCheckout,
+// L214) and turns every other way down, saying how to run it: reading each
 // spelling the tool accepts (-R…, GH_REPO, flags before `pr`) kept missing
 // routes, round after round (47b0a6c, 3b948a6, then 6442db7 took this
 // shape; the cases: change-hooks.test.mjs).
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -381,6 +384,15 @@ export const stateFile = (cwd, kind, key) => {
   return path;
 };
 
+// whether the survey's `Stakes:` names money, sign-in or security (the
+// `change` skill, Survey); a survey with no such line (a dictated one)
+// isn't at stakes
+export const atStakes = (cwd, work) => {
+  const path = stateFile(cwd, "survey", work.key);
+  const stakes = existsSync(path) ? readFileSync(path, "utf8").match(/^Stakes:\s*(.*)$/m)?.[1] : undefined;
+  return stakes !== undefined && !/^none\b/.test(stakes);
+};
+
 // the checked-out commit's full sha; "" before the first commit
 const headSha = (cwd) => {
   try {
@@ -436,8 +448,10 @@ export const reviewFiles = (text) =>
 // a review file's first line, as the reviewer writes it (change-reviewer.md,
 // ux-reviewer.md, critical-reviewer.md, Output): the commit it read, which
 // pass it is (plan, round 1, recheck <n>, pass <n>), its `<r> to recheck`
-// (the fixes it still owes a look: the `change` skill's Review), and, for a
-// plan review, the survey's Expected files it read. The one reader of the
+// (the fixes it still owes a look: the `change` skill's Review), for a
+// plan review the survey's Expected files it read, and for a critical
+// plan pass the survey's Design it read (`design <hash>`: designOf). The
+// one reader of the
 // headers: review(), review-gate and agent-gate take them from it. Null
 // when there's no file
 export const passOf = (path) => {
@@ -453,6 +467,7 @@ export const passOf = (path) => {
     pass: number(/\bpass (\d+)\b/),
     toRecheck: number(/\b(\d+) to recheck\b/),
     files: number(/\b(\d+) expected files?\b/),
+    design: head.match(/\bdesign ([0-9a-f]{7})\b/)?.[1] ?? null,
   };
 };
 
@@ -559,6 +574,27 @@ export const userMessages = (transcript) =>
 // whether the user typed `quote` in this session
 export const userTyped = (transcript, quote) => userMessages(transcript).some((text) => text.includes(flat(quote)));
 
+// the user outranks the reviewer: a case put to them closes by their
+// ruling, quoted (`ruled by the user: "<their words>"`, at the start of
+// `line`) from a message they typed in this session (userTyped, as a
+// dictated survey's quote is): the author's word alone ended a `[recheck]`
+// finding with no fix and no reader (review-gate's round 1 F30)
+export const RULED = "ruled by the user";
+const wordsOf = (ruling) => ruling.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
+export const userRuled = (line, transcript) => {
+  const words = wordsOf(line);
+  try {
+    return Boolean(words && transcript && userTyped(transcript, words));
+  } catch {
+    return false;
+  }
+};
+// a line's ruling on finding `id`, from `ruled by the user` on: one that
+// follows `id` with no other finding's id between them, else null. A
+// survey answers its plan review on one line, and one ruling there closed
+// every id the line named (round 1's F9)
+export const rulingOn = (line, id) => line.match(new RegExp(`\\b${id}\\b(?:(?!\\b[FCU]\\d+\\b).)*?(${RULED}.*)$`))?.[1] ?? null;
+
 // null when the survey isn't dictated; else { holds: true }, or { why }:
 // the first limit the change is past. `pending` is the edit about to be
 // made, { path, content }, if any
@@ -606,8 +642,11 @@ export const dictatedHolds = (cwd, work, input, pending) => {
   }
 };
 
-// what an edit waits for: the survey, then the plan review (unless the
-// change is dictated and holds); `missing` says the first one not done yet.
+// what an edit waits for, in this order: the survey; its plan review
+// (unless the change is dictated and holds); the user's ruling on each
+// finding marked theirs (userCallsMissing, L208); at stakes, the critical
+// plan pass of the Design as it is now (designMissing, L210); and the
+// build's size cap (pastCap). `missing` says the first one not done yet.
 // On main in a checkout whose origin is on GitHub no survey is enough: a
 // change there reaches main by PR (`branchFirst`), and edits made on main
 // would leave the checkout diverged from it. A file git ignores there reaches
@@ -632,6 +671,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
     };
   const plan = planReview(cwd, work.key);
   if (!plan.ok && docSweep(cwd, work, pending)) return { survey: found, missing: null };
+  const waits = () => userCallsMissing(cwd, work, found, input) ?? designMissing(cwd, work) ?? pastCap(cwd, work, plan, found, pending);
   if (!plan.ok) {
     const dictated = dictatedHolds(cwd, work, input, pending);
     if (dictated?.holds) return { survey: found, missing: null };
@@ -642,7 +682,108 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
         : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as the \`change\` skill's Plan review step says, with survey ${found.path} and output ${plan.path}`,
     };
   }
-  return { survey: found, missing: pastCap(cwd, work, plan, found, pending) };
+  return { survey: found, missing: waits() };
+};
+
+// A call only the user makes (L208; empire-cleaning #599, where ~8M of
+// 21M went on two stand-ins for answers the user then dropped): a finding
+// whose first line the plan or critical review marks `[the user's]` holds
+// the build until the user rules on it, in words they typed in this
+// session (userRuled): a line of the survey, or of the review's own for
+// it, carries `ruled by the user: "<their words>"` after its id (rulingOn).
+// A ruling checked so is kept, its words' hash by review and id, in a
+// state file beside the survey (`rulings-<key>.md`), so a later session
+// takes the same words without the user saying them again (round 1's
+// F14: only this session's transcript is read, and searching every
+// session's, 4.2G here, won't fit a hook's 10 s); new words are checked
+// again. The file goes with the worktree's git dir, as the survey does.
+// The ids still open in each review, by path
+export const USERS = "[the user's]";
+export const userCallsOpen = (cwd, key, transcript) => {
+  const surveyPath = stateFile(cwd, "survey", key);
+  const survey = existsSync(surveyPath) ? lines(readFileSync(surveyPath, "utf8")) : [];
+  const keptPath = stateFile(cwd, "rulings", key);
+  let kept = {};
+  try {
+    kept = JSON.parse(readFileSync(keptPath, "utf8"));
+  } catch {}
+  const before = JSON.stringify(kept);
+  const ruled = (kind, id) => (line) => {
+    const ruling = rulingOn(line, id) ?? "";
+    const words = wordsOf(ruling);
+    if (!words) return false;
+    const hash = createHash("sha1").update(flat(words)).digest("hex").slice(0, 12);
+    if (kept[`${kind} ${id}`] === hash) return true;
+    if (!userRuled(ruling, transcript)) return false;
+    kept[`${kind} ${id}`] = hash;
+    return true;
+  };
+  const open = [
+    ["plan-review", "F"],
+    ["critical-review", "C"],
+  ].flatMap(([kind, letter]) => {
+    const path = stateFile(cwd, kind, key);
+    if (!existsSync(path)) return [];
+    const text = readFileSync(path, "utf8");
+    const ids = idsOf(text, letter).filter(
+      (id) =>
+        findingLine(text, id).includes(USERS) &&
+        !findingLines(text, id).some(ruled(kind, id)) &&
+        !survey.some(ruled(kind, id)),
+    );
+    // the ids the survey holds a ruling on that no check here took: words
+    // typed in a session before rulings were kept, or changed since
+    const unheard = ids.filter((id) => survey.some((line) => wordsOf(rulingOn(line, id) ?? "")));
+    return ids.length ? [{ path, ids, unheard }] : [];
+  });
+  try {
+    if (JSON.stringify(kept) !== before) writeFileSync(keptPath, JSON.stringify(kept));
+  } catch {}
+  return open;
+};
+const userCallsMissing = (cwd, work, found, input) => {
+  const open = userCallsOpen(cwd, work.key, input.transcript_path);
+  if (!open.length) return null;
+  const named = open.map(({ path, ids }) => `${ids.join(", ")} in ${path}`).join("; ");
+  const unheard = open.flatMap(({ unheard }) => unheard);
+  if (unheard.length)
+    return `the survey (${found.path}) holds a ruling on ${unheard.join(", ")}, marked \`${USERS}\`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here, as they typed them, and the edit goes through. If they were never the user's words, end your phase and report each call with what each answer would do`;
+  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do; the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
+};
+
+// The Design a critical plan pass read (L210; empire-cleaning #601, where
+// a fix redesigned money code that no one read again until it was built):
+// the survey's `Design:` block, each run of whitespace one space, as the
+// first 7 hex of its sha1. The plan pass records it in its header
+// (`design <hash>`), so a Design changed after it is read again: agent-gate
+// lets one more plan pass through for it, and the edit gate waits for that
+// pass while the survey is at stakes (designOwed). The wait ends when the
+// pass's file is written, not when its call starts, so a call turned down
+// or cut short spends nothing; a diff pass's header ends it, the build
+// being past the plan. A plan header naming no design was written before
+// L210 and can't show what it read, so it owes nothing: on 2026-12-04 one
+// such pass (empire-cleaning's money-lint) would have held a build running
+// then for a pass with no change shown. reviewer-gate turns down a plan
+// header without one since (round 1's F10), so this ends once prune-merged
+// removes the worktrees, and their git dirs, of the reviews written before
+export const designOf = (survey) => {
+  const block = survey.match(/^Design:[^\n]*(?:\n(?:[ \t][^\n]*|))*/m)?.[0] ?? "";
+  return createHash("sha1").update(flat(block)).digest("hex").slice(0, 7);
+};
+export const designOwed = (cwd, key) => {
+  const surveyPath = stateFile(cwd, "survey", key);
+  if (!existsSync(surveyPath) || !atStakes(cwd, { key })) return null;
+  const design = designOf(readFileSync(surveyPath, "utf8"));
+  const path = stateFile(cwd, "critical-review", key);
+  const pass = passOf(path);
+  if (!pass) return { path, design, why: "it has no plan pass yet" };
+  if (!pass.plan || !pass.design || pass.design === design) return null;
+  return { path, design, why: `its plan pass read design ${pass.design}, and the survey's Design has changed since` };
+};
+const designMissing = (cwd, work) => {
+  const owed = designOwed(cwd, work.key);
+  if (!owed) return null;
+  return `the critical-reviewer reads the survey's Design (design ${owed.design}), as its Stakes isn't \`none\`: ${owed.why}. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${owed.design}\` in its prompt and its output ${owed.path}`;
 };
 
 // how a comment line starts: `#` in HASH files, `//` in SLASHES files;
@@ -808,9 +949,15 @@ export const review = (cwd, work, input = {}) => {
   if (!onBranch(cwd, sha)) return { path, ok: false, reason: `it reviewed ${sha}, no commit on this branch` };
   // the review (each replaces the last) lists every finding of the change,
   // each with the reviewer's word on it
-  const ids = [...new Set([...text.matchAll(/^(?:- )?(F\d+)\b/gm)].map((id) => id[1]))];
-  return { path, ok: true, ids, text, sha, toRecheck };
+  return { path, ok: true, ids: idsOf(text, "F"), text, sha, toRecheck };
 };
+
+// a review's findings by their letter (F, U, C, P), each id once: a line
+// that starts with it (or `- ` and it) is that finding's
+export const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)\\b`, "gm"))].map((id) => id[1]))];
+// the lines of a review's `text` that are finding `id`'s, and its first
+export const findingLines = (text, id) => lines(text).filter((line) => new RegExp(`^(?:- )?${id}\\b`).test(line));
+export const findingLine = (text, id) => findingLines(text, id)[0] ?? "";
 
 // whether `sha` names a commit the branch adds to its base
 export const onBranch = (cwd, sha) => {
@@ -822,20 +969,58 @@ export const onBranch = (cwd, sha) => {
   }
 };
 
-// where HEAD meets origin's default branch, as a full sha; null with no
-// origin
-export const originBase = (cwd) => {
+// origin's default branch, the first of these refs that names a commit;
+// null with no origin
+const originDefault = (cwd) => {
   for (const ref of ["origin/HEAD", ...DEFAULT_BRANCHES.map((branch) => `origin/${branch}`)]) {
     try {
-      return git(cwd, "merge-base", "HEAD", ref);
+      git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+      return ref;
     } catch {}
   }
   return null;
 };
 
-// what the branch is measured against: where it left the default branch
+// where HEAD meets origin's default branch, as a full sha; null with no
+// origin
+export const originBase = (cwd) => {
+  const main = originDefault(cwd);
+  try {
+    return main && git(cwd, "merge-base", "HEAD", main);
+  } catch {
+    return null;
+  }
+};
+
+// a branch stacked on another open one: the closest branch on origin that
+// HEAD contains and the default branch doesn't, leaving out the branch's
+// own name (L221: a stacked branch was measured from main, so its gates read
+// the branch below's commits as its own), as { name, sha }; null when
+// there's none. Its PR merges into that branch (review-gate's createGate
+// and mergeGate), so what merges is what its gates read
+export const stackedOn = (cwd) => {
+  const main = originDefault(cwd);
+  if (!main) return null;
+  try {
+    const own = `refs/remotes/origin/${branchOf(cwd)}`;
+    const below = lines(
+      git(cwd, "for-each-ref", "--merged", "HEAD", "--no-merged", main, "--format=%(refname)", "refs/remotes/origin"),
+    ).filter((ref) => ref !== own && ref !== "refs/remotes/origin/HEAD");
+    let best = null;
+    for (const ref of below) {
+      const ahead = Number(git(cwd, "rev-list", "--count", `${ref}..HEAD`));
+      if (!best || ahead < best.ahead) best = { ref, ahead };
+    }
+    return best && { name: best.ref.replace(/^refs\/remotes\/origin\//, ""), sha: git(cwd, "rev-parse", best.ref) };
+  } catch {
+    return null;
+  }
+};
+
+// what the branch is measured against: where it left the branch below it on
+// origin, or the default branch
 export const base = (cwd) => {
-  const found = originBase(cwd);
+  const found = stackedOn(cwd)?.sha ?? originBase(cwd);
   if (found) return found;
   for (const ref of DEFAULT_BRANCHES) {
     try {

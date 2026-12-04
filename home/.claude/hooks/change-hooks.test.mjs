@@ -54,6 +54,7 @@ import { availableParallelism, homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as lib from "./lib.mjs";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
@@ -191,6 +192,11 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
 
+// a survey at stakes, and the hash of its Design a critical plan pass
+// records (L210)
+const AT_STAKES = "Change: x\nStakes: money: a refund\nDesign:\n  1. refund through the provider\n  2. record it on the Bill\nExpected files: 1\n  b.txt\n";
+const DESIGN = lib.designOf(AT_STAKES);
+
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -266,13 +272,13 @@ const docHeld = (rel, how) =>
 
 // each state: the hook it feeds, and how its scratch repo is built
 const STATES = {
-  ready: ["review-gate", () => scratchRepo({ review: true })],
+  ready: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
   // the branch's doc notes: one the doc curator hasn't marked, or each marked
   // (also the not-ready state the command-parsing rows below gate on)
   notesOpen: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       write(state.repo, "doc-notes", NOTES_OPEN);
       return state;
     },
@@ -280,7 +286,7 @@ const STATES = {
   notesMarked: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       write(state.repo, "doc-notes", NOTES_MARKED);
       return state;
     },
@@ -290,7 +296,7 @@ const STATES = {
   staleReview: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       commit(state.repo, "late.md", "late\n");
       return state;
     },
@@ -305,7 +311,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true });
+          const state = scratchRepo({ review: true, body: BODY });
           writeFileSync(join(state.repo, "c.txt"), "c\n");
           git(state.repo, "add", ".");
           git(state.repo, "commit", "-qm", message);
@@ -319,13 +325,13 @@ const STATES = {
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
   // which skipped every merge; main's commit names F9 here, so only the
   // merge can be what's listed)
-  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true }))],
-  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true }), { edit: "b2\n", message: "Change: c, F9" })],
+  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true, body: BODY }))],
+  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true, body: BODY }), { edit: "b2\n", message: "Change: c, F9" })],
   // ready, run from another repo's checkout (`cwd`, one with no review),
   // as an agent's shell starts in its session's folder: a leading cd is
   // where it runs (2026-11-26, the agents that stopped on "bare, as its own
   // command")
-  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true }), cwd: scratchRepo().repo })],
+  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true, body: BODY }), cwd: scratchRepo().repo })],
   // ready to open as a draft: a review and a PR body
   createDraft: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
   noReview: ["review-gate", () => scratchRepo({ body: BODY })],
@@ -478,6 +484,8 @@ const STATES = {
       owesRuled: [() => 'ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
       owesRuledUnsaid: [() => 'ruled by the user: "keep it as it stands"', "ship it"],
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
+      // one ruling after two ids closes the one just before it (round 1's F9)
+      owesRuledShared: [() => 'F2 too → ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
     }).map(([name, [closing, said]]) => [
       name,
       ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
@@ -640,7 +648,15 @@ const STATES = {
       // a design is fixed in place, with no commit: its own count opens its pass
       passDesign:{ "ux-review-design": "# UX review: feature @ abc1234, first pass, 1 to recheck\n" },
       passDesignDone: { "ux-review-design": "# UX review: feature @ abc1234, pass 2, 0 to recheck\n" },
+      // L213: a change with a path map names it in its design review's brief
+      designMapped: { paths: "- Bill: refunded → the Refunds heading\n" },
       passCriticalPlan: { "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
+      // L210: a critical plan pass names the survey's Design it reads, and
+      // runs again only on one changed since
+      criticalFirst: { survey: AT_STAKES },
+      criticalSame: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, plan, design ${DESIGN}, 1 to recheck\n` },
+      criticalChanged: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, design 0000000, 1 to recheck\n" },
+      criticalUnnamed: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
     }).map(([name, files]) => [
       name,
       [
@@ -750,7 +766,7 @@ const STATES = {
 
 const THROUGH = null;
 const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
-const NAMED = /^Run `cd <the PR's own checkout> && gh pr ready`, with no number, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
+const NAMED = /^Run `gh pr ready <number>` from a checkout of the PR's repo, or `cd <the PR's own checkout> && gh pr ready`, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
 const PROTOTYPE_BRANCH = "prototype-look";
 const PROTOTYPE = /^prototype-look is a prototype branch: .* never becomes a PR\. Build the pick on its own branch/;
@@ -765,7 +781,7 @@ const reads = (why) =>
       String.raw`.*\. The author runs the tests, builds and checks beside you in this same checkout.*take the author's numbers, or call the claim unshown`,
   );
 const NOT_REVIEW = /^The change-reviewer writes only its review: .* isn't one\./;
-const NOT_OWN = /is in the scratchpad, outside this agent's own scratch folder, .*\/agents\/a1\. .*Read a file elsewhere in the scratchpad \(one your caller left\) with the Read tool; when a command needs it, Write a copy into your folder/;
+const NOT_OWN = /is in the scratchpad, outside this agent's own scratch folder, .*\/agents\/a1\. .*you may read, with the Read tool or a command that only reads .*; write only in your folder/;
 
 // ways of naming a PR after `gh pr ready`, and redirects that may come first
 const NAMING = ["12", "-R o/r 12", "-Ro/r", "-R=o/r 12", "--repo=o/r 12", "12 -R o/r"];
@@ -814,41 +830,41 @@ const CASES = [
   ["answered", "gh pr create --draft --body-file <body>", THROUGH],
   ["answered", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   // dotfiles#9: each says what's wrong with its line
-  ["unanswered", "gh pr create --draft --body-file <body>", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F3: `answered` closes nothing/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F4: no line names it/],
+  ["unanswered", "gh pr ready", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
+  ["unanswered", "gh pr ready", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
+  ["unanswered", "gh pr ready", /F3: `answered` closes nothing/],
+  ["unanswered", "gh pr ready", /F4: no line names it/],
   // the reviewer has the last word (red on the old gate, which took any
   // `answered:` and read no reviewer's word)
-  ["unanswered", "gh pr create --draft --body-file <body>", /F5: it says `turned down`, but the review's own word on it doesn't/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F7: it says `conceded`, but the review's own word on it doesn't/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F8: it says `fixed in the survey`, but it owes a recheck/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F9: `fixed elsewhere` says where, after its colon/],
+  ["unanswered", "gh pr ready", /F5: it says `turned down`, but the review's own word on it doesn't/],
+  ["unanswered", "gh pr ready", /F7: it says `conceded`, but the review's own word on it doesn't/],
+  ["unanswered", "gh pr ready", /F8: it says `fixed in the survey`, but it owes a recheck/],
+  ["unanswered", "gh pr ready", /F9: `fixed elsewhere` says where, after its colon/],
   ["bodyFixed", "gh pr create --draft --body-file <body>", THROUGH],
-  ["stakesMoney", "gh pr create --draft --body-file <body>", /critical review \(.*critical-review-feature\.md\) isn't ready \(missing, and the survey's Stakes isn't `none`\)/],
+  ["stakesMoney", "gh pr ready", /critical review \(.*critical-review-feature\.md\) isn't ready \(missing, and the survey's Stakes isn't `none`\)/],
   ["stakesNone", "gh pr create --draft --body-file <body>", THROUGH],
   ["stakesNone", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyFixed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F6: `answered` closes nothing/],
+  ["unanswered", "gh pr ready", /F6: `answered` closes nothing/],
   // a body with Before / after needs a UX review, its findings closed as
   // the change review's (red on the old gate, which read no UX review)
   ["uxClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["uxClosed", "gh pr ready", THROUGH],
   ["uxClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["uxUnclosed", "gh pr create --draft --body-file <body>", /U1: `answered` closes nothing: .*; U2: no line names it/],
-  ["uxOpen", "gh pr create --draft --body-file <body>", /U1: no line names it/],
+  ["uxUnclosed", "gh pr ready", /U1: `answered` closes nothing: .*; U2: no line names it/],
+  ["uxOpen", "gh pr ready", /U1: no line names it/],
   ["uxOpen", "gh pr ready", /U1: no line names it\. .*Then `gh pr edit --body-file /],
   // a [recheck] finding's fix opens a draft, and waits for its recheck to leave draft
   ["uxFixed", "gh pr create --draft --body-file <body>", THROUGH],
   ["uxFixed", "gh pr ready", /ux-review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
-  ["uxChangeWord", "gh pr create --draft --body-file <body>", /U1: it says `turned down`, but the review's own word on it doesn't/],
-  ["uxElsewhere", "gh pr create --draft --body-file <body>", /it read 0000000, no commit on this branch/],
-  ["uxMissing", "gh pr create --draft --body-file <body>", /needs its UX review, and it isn't ready \(missing\)/],
+  ["uxChangeWord", "gh pr ready", /U1: it says `turned down`, but the review's own word on it doesn't/],
+  ["uxElsewhere", "gh pr ready", /it read 0000000, no commit on this branch/],
+  ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["criticalClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["criticalUnclosed", "gh pr create --draft --body-file <body>", /C1: no line names it/],
-  ["criticalSurvey", "gh pr create --draft --body-file <body>", /C1: it says `fixed in the survey`, but it owes a recheck/],
+  ["criticalUnclosed", "gh pr ready", /C1: no line names it/],
+  ["criticalSurvey", "gh pr ready", /C1: it says `fixed in the survey`, but it owes a recheck/],
 
   // what runs before gh: a prefix or wrapper is gated, a mention isn't
   ...[`FOO="a b"`, `FOO='a b'`, "env", "command", "time", "nohup", "exec"].map((prefix) => [
@@ -877,20 +893,19 @@ const CASES = [
   // the body's shape (the change skill's PR body step)
   ["bodyMore", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyMore", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
-  ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
-  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
+  ["bodyBare", "gh pr ready", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
+  ["bodyExtra", "gh pr ready", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
+  ["bodyFewLinks", "gh pr ready", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyOneLink", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
+  ["bodyOtherRepo", "gh pr ready", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
   ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyRepoCase", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
-  ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
-    state,
-    "gh pr create --draft --body-file <body>",
-    /no `## Change` collapsed as/,
-  ]),
+  ["bodyLinksElsewhere", "gh pr ready", /permalinks at 0000000, 1111111, no commit on this branch/],
+  ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [state, "gh pr ready", /no `## Change` collapsed as/]),
+  // a draft opens on round 1 and the body's file alone: the body's shape
+  // and closings wait for gh pr ready (L215)
+  ...["unanswered", "stakesMoney", "uxMissing", "bodyBare", "bodyOpen"].map((state) => [state, "gh pr create --draft --body-file <body>", THROUGH]),
 
   // a prototype branch never becomes a PR; from its checkout, as from a
   // detached one, another branch's PR is turned down as from any (plan
@@ -919,10 +934,11 @@ const CASES = [
   // the author's word alone, or the user's unquoted, isn't their ruling
   ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
+  ["owesRuledShared", "gh pr ready", /F1: its ruling follows another finding's id on its line, so it closes that one/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
   ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["filedRecheck", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
-  ["filedFirstLook", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
+  ["filedRecheck", "gh pr ready", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
+  ["filedFirstLook", "gh pr ready", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
 
   // agent-gate: the command is the Agent call's isolation, if any
   ["agent", "worktree", /Spawn it without `isolation`/],
@@ -964,8 +980,21 @@ const CASES = [
   ["passUx", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesignDone", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["designMapped", "ux-reviewer: design, map <out>/paths-feature.md, output <out>/ux-review-design-feature.md", THROUGH],
+  ["designMapped", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /^The change has a path map, \/.*\/paths-feature\.md: name it in the design review's prompt/],
+  ["designMapped", "ux-reviewer: paths, map <out>/paths-feature.md, output <out>/ux-review-paths-feature.md", THROUGH],
+  ["designMapped", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
   ["passCriticalPlan", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
-  ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass, which runs once/],
+  ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass of the survey's Design, and a plan pass runs again only on a Design changed since/],
+  ["criticalFirst", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`^A critical plan pass reads the survey's Design as it is now: name \`design ${DESIGN}\` in its prompt`)],
+  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
+  ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
+  ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalUnnamed", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
   // whatever the files, a reviewer's prompt names its output
   ["passPlanRedone", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
@@ -1077,9 +1106,16 @@ const CASES = [
     "pnpm test:change > <repo>/test-change.log 2>&1",
     "S=<repo>; pnpm test > $S/x.log",
     'cd "<repo>" && touch landing.log',
-    "cat '<repo>/brief.md'",
     "tee <own>/a.log < <repo>/agents/other/b.log",
+    "echo x > <repo>/agents/other/x.log",
+    "cd <repo>/agents/other/wt && git commit -m x",
   ].map((call) => ["scratch", call, NOT_OWN]),
+  // a command that only reads may name another agent's folder (L214)
+  ...[
+    "cat '<repo>/brief.md'",
+    "rg -n gate <repo>/agents/other/check.log",
+    "cd <repo>/agents/other/wt && git log --oneline -3 && git diff main...HEAD",
+  ].map((call) => ["scratch", call, THROUGH]),
   ...[
     "<own>/x.log",
     "<own>",
@@ -1211,6 +1247,8 @@ const CASES = [
   ["reviewer", "<own>/review-other.md", NOT_REVIEW], // no survey of its own beside it
   ["reviewer", "<repo>/b.txt", NOT_REVIEW],
   ["reviewer", "<repo>/review-feature.md", NOT_REVIEW],
+  // a script file's turn-down names the heredoc (L214)
+  ["reviewer", "<own>/scan.mjs", /^The change-reviewer writes only its review: .* isn't one\. Put anything else .* A scan runs as `node --permission - <<'EOF'`/],
 
   // survey-gate: the command is the edited file
   ["noSurvey", "<repo>/b.txt", NO_SURVEY],
@@ -1435,6 +1473,17 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   }
   for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
     assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+  // a plan pass's header records the Design it read, by Write or Edit
+  // (round 1's F10: one without it turned off L210's wait and cap)
+  const review = join(claude, "critical-review-feature.md");
+  const design = lib.designOf("Change: x\n");
+  const NO_DESIGN = new RegExp(`^A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line`);
+  assert.match(run({ file_path: review, content: "# Critical review: feature @ abc1234, plan, 1 to recheck\n" }), NO_DESIGN);
+  assert.equal(run({ file_path: review, content: `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n` }), "");
+  assert.equal(run({ file_path: review, content: "# Critical review: feature @ abc1234, diff, 1 to recheck\n" }), "", "a diff pass names no design");
+  writeFileSync(review, `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n## Findings\n`);
+  assert.match(run({ file_path: review, old_string: `, design ${design}`, new_string: "" }), NO_DESIGN, "an Edit that drops it");
+  assert.equal(run({ file_path: review, old_string: "## Findings", new_string: "## Findings\nC1. a" }), "", "an Edit below the header");
   // with no scratch folder, it says so, and names no folder
   const bare = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", tool_input: { command: "pnpm test" } });
   const said = JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason;
@@ -1665,6 +1714,38 @@ test("survey-gate on main: a git-ignored file keeps the session's flow; a tracke
   assert.match(edit(join(repo, "c.txt"), "x\n") ?? "", BRANCH_FIRST, "a new file nothing ignores");
 });
 
+// review-gate's gh pr ready <number>: gh names the PR's branch, and the
+// gate checks the worktree it's checked out in, from any checkout of the
+// repo (L214; the old gate turned every number down); and the PR's body on
+// GitHub is the body file it checks (L215)
+test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
+  const { repo, body } = scratchRepo({ review: true, body: BODY });
+  withOrigin(repo);
+  const elsewhere = join(scratchDir(), "main");
+  git(repo, "worktree", "add", "-q", elsewhere, "main");
+  // gh's answer, the body as GitHub keeps it (no last newline) unless given
+  const ready = (pr, command = "gh pr ready 12") => {
+    const answer = join(scratchDir(), "pr.json");
+    writeFileSync(answer, JSON.stringify({ body: readFileSync(body, "utf8").trim(), ...pr }));
+    const { bin } = fakeCommand("gh", `cat '${answer}'`);
+    const ran = runHook("review-gate", { tool_input: { command }, cwd: elsewhere, session_id: "s" }, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const feature = { headRefName: BRANCH, isCrossRepository: false };
+  assert.equal(ready(feature), null);
+  assert.equal(ready(feature, "gh pr ready #12"), null);
+  // the checks run on feature's checkout: its open doc note holds it
+  write(repo, "doc-notes", NOTES_OPEN);
+  assert.match(ready(feature) ?? "", NOTES_UNWRITTEN);
+  assert.match(ready({ headRefName: "gone", isCrossRepository: false }) ?? "", /; here PR 12's branch, gone, is checked out in no worktree of this repo\./);
+  assert.match(ready({ ...feature, isCrossRepository: true }) ?? "", /; here PR 12 is from a fork/);
+  assert.match(ready(feature, "gh pr ready -R o/r 12") ?? "", NAMED);
+  write(repo, "doc-notes", NOTES_MARKED);
+  assert.equal(ready(feature), null);
+  assert.match(ready({ ...feature, body: "an older body" }) ?? "", /^The PR's body on GitHub isn't .*pr-body-feature\.md, the one checked here\. Then `gh pr edit 12 --body-file /);
+});
+
 // review-gate's merge rule: in a checkout of CristianCrane/.dotfiles, `gh
 // pr merge` goes through only naming the PR by its number alone, and only
 // when a message the user typed in this session asks to merge that number
@@ -1875,13 +1956,92 @@ test("dictated: a settings change the user typed out skips the reviews, and noth
   assert.match(editTo(setUp({ origin: { kind: "peer", from: "a1" }, isMeta: true }), deny("Skill(x:pr)")), /isn't in a message the user typed/);
   assert.match(editTo(setUp({ survey: `dictated: "${SAID}" .claude/settings.json\nPlan: none\n` }), deny("Skill(x:pr)")), /has no plan review/);
 
-  // committed, it needs no review to leave draft
+  // committed, it needs no review to leave draft, only its body (L215)
   writeFileSync(join(plain.repo, ".claude/settings.json"), json(deny("Skill(x:pr)")));
   git(plain.repo, "commit", "-qam", "deny");
+  assert.match(run("review-gate", plain, { command: "gh pr ready" }), /^Write the PR body for /);
+  write(plain.repo, "pr-body", prBody(git(plain.repo, "rev-parse", "HEAD"), "Review: none, dictated\n"));
   assert.equal(run("review-gate", plain, { command: "gh pr ready" }), null, "a dictated change has no review to wait for");
   writeFileSync(join(plain.repo, ".claude/settings.json"), json({ ...deny("Skill(x:pr)"), env: { A: "1" } }));
   git(plain.repo, "commit", "-qam", "env");
   assert.match(run("review-gate", plain, { command: "gh pr ready" }), /its survey is dictated, but it changes `env\.A`/);
+});
+
+// L208: a finding the plan or critical review marks `[the user's]` holds
+// edits outside the git dir until the user rules on it in words they typed
+// in this session, recorded on the survey's line for it or the review's;
+// nothing else in a review holds them
+test("survey-gate: a `[the user's]` finding holds the build until the user rules", () => {
+  const RULING = "keep the old price for now";
+  const setUp = ({ plan = "F1. [the user's] the price rule departs from their pick — a.ts\nF2. [recheck] a missing guard — a.ts\n", critical, survey = "", said = "hi" } = {}) => {
+    const { repo, transcript } = scratchRepo({ said });
+    write(repo, "survey", `Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n${survey}`);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n## Findings\n${plan}`);
+    if (critical) write(repo, "critical-review", `# Critical review: ${BRANCH} @ abc1234, plan, 1 to recheck\n## Findings\n${critical}`);
+    return { repo, transcript };
+  };
+  const edit = ({ repo, transcript }, file = join(repo, "b.txt")) => {
+    const ran = runHook("survey-gate", { tool_input: { file_path: file, content: "x\n" }, cwd: repo, session_id: "s", transcript_path: transcript });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do; the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
+
+  const marked = setUp();
+  assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
+  assert.equal(edit(marked, stateFile(marked.repo, "survey", BRANCH)), null, "the survey's own edit goes through");
+  assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
+  const UNHEARD = /^Before this edit, the survey \(.*survey-feature\.md\) holds a ruling on F1, marked `\[the user's\]`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here/;
+  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), UNHEARD, "a ruling the user never typed");
+  assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
+  assert.match(edit(setUp({ survey: `Plan review: F1 taken. F2 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling after F2 on F1's line is F2's alone (round 1's F9)");
+  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
+  assert.equal(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: `ok, ${RULING}, thanks` })), null, "the survey's line, in their words");
+  assert.equal(
+    edit(setUp({ plan: `F1. [the user's] the price rule — a.ts\n## Previous findings\n- F1 [the user's] the price rule → ruled by the user: "${RULING}"\n`, said: RULING })),
+    null,
+    "the review's own line for it",
+  );
+  // a ruling checked once is kept: a later session takes the same words,
+  // and checks new ones (round 1's F14)
+  const kept = setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: RULING });
+  assert.equal(edit(kept), null, "checked in the session the user typed it");
+  const later = { repo: kept.repo, transcript: join(scratchDir(), "later.jsonl") };
+  writeFileSync(later.transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: "carry on" } })}\n`);
+  assert.equal(edit(later), null, "a later session takes the kept ruling");
+  write(kept.repo, "survey", `Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\nPlan review: F1 ruled by the user: "drop the old price now"\n`);
+  assert.match(edit(later), UNHEARD, "new words are checked again");
+  const critical = setUp({ plan: "F1. [recheck] a — a.ts\n", critical: "C1. [the user's] shown, sure: refunds go to the old card — a.ts\nC2. shown, sure: a double charge — a.ts\n" });
+  assert.match(edit(critical), /^Before this edit, the user rules on C1 in \/.*\/critical-review-feature\.md, each marked/, "a critical review's, C2 not held");
+  assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
+});
+
+// L210: at stakes, edits wait for the critical plan pass of the survey's
+// Design as it is now; a diff pass ends the wait, the build being past
+test("survey-gate: at stakes, edits wait for the critical plan pass of the Design as it is now", () => {
+  const edit = (critical, survey = AT_STAKES) => {
+    const { repo } = scratchRepo();
+    write(repo, "survey", survey);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+    if (critical) write(repo, "critical-review", critical);
+    const ran = runHook("survey-gate", { tool_input: { file_path: join(repo, "b.txt"), content: "x\n" }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const owed = (why) =>
+    new RegExp(
+      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
+    );
+  assert.match(edit(), owed("it has no plan pass yet"));
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design ${DESIGN}, 1 to recheck\n`), null, "the plan pass of this Design");
+  assert.match(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design 0000000, 1 to recheck\n`), owed("its plan pass read design 0000000, and the survey's Design has changed since"));
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, 1 to recheck\n`), null, "a plan pass from before L210, its Design unknown");
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, diff, 1 to recheck\n`), null, "a diff pass: the build is past the plan");
+  assert.equal(edit(null, AT_STAKES.replace(/^Stakes: .*$/m, "Stakes: none: no")), null, "not at stakes");
+  // the hash reads the Design block alone, its whitespace runs as one space
+  assert.equal(lib.designOf(AT_STAKES.replace("Expected files: 1", "Expected files: 3").replace("  1. refund", "    1.  refund")), DESIGN);
+  assert.notEqual(lib.designOf(AT_STAKES.replace("on the Bill", "on the Job")), DESIGN);
+  assert.notEqual(lib.designOf(AT_STAKES.replace("  2. record it on the Bill\n", "  2. record it on the Bill\n  3. email the client\n")), DESIGN);
 });
 
 // a prototype branch (the change skill's rule) skips the survey and the
@@ -5164,4 +5324,74 @@ describe("repeats", async () => {
     assert.doesNotMatch(digest, /^## 2\./m);
     assert.match(digest, /These groups hold 180 of the 180 weighted/);
   });
+});
+
+// lib's base(): a branch stacked on an open one is measured from that one,
+// the closest branch on origin HEAD holds and main doesn't, not its own
+// name; from main once that one merges, or when there's none (L221)
+test("lib: base() measures a stacked branch from the open branch below it", () => {
+  const repo = scratchDir();
+  git(repo, "init", "-qb", "main");
+  commit(repo, "a.txt", "a\n");
+  withOrigin(repo);
+  const main = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-qb", "below");
+  commit(repo, "b.txt", "b\n");
+  git(repo, "push", "-q", "origin", "below");
+  git(repo, "checkout", "-qb", "middle");
+  commit(repo, "m.txt", "m\n");
+  git(repo, "push", "-q", "origin", "middle");
+  const middle = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-qb", BRANCH);
+  commit(repo, "c.txt", "c\n");
+  git(repo, "push", "-q", "origin", BRANCH);
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(lib.base(repo), middle, "the closest open branch below, not its own pushed name");
+  assert.deepEqual([...lib.changedFiles(repo)], ["c.txt"]);
+  git(repo, "push", "-q", "origin", "middle:main");
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(lib.base(repo), middle, "the branch below merged: main, which now holds it");
+  git(repo, "checkout", "-qb", "alone", main);
+  commit(repo, "d.txt", "d\n");
+  assert.equal(lib.base(repo), main, "a branch on main alone: main");
+});
+
+// a stacked branch's PR opens and merges into the branch below it, the one
+// its gates measure from, so what merges is what they read (round 1's F11)
+test("review-gate: a stacked branch's PR goes into the branch below it", () => {
+  const repo = scratchDir();
+  git(repo, "init", "-qb", "main");
+  commit(repo, "a.txt", "a\n");
+  const origin = withOrigin(repo);
+  git(repo, "config", "--add", `url.${origin}.insteadOf`, "https://github.com/CristianCrane/.dotfiles");
+  git(repo, "config", "remote.origin.url", "https://github.com/CristianCrane/.dotfiles");
+  git(repo, "checkout", "-qb", "below");
+  commit(repo, "b.txt", "b\n");
+  git(repo, "push", "-q", "origin", "below");
+  git(repo, "checkout", "-qb", BRANCH);
+  commit(repo, "c.txt", "c\n");
+  git(repo, "fetch", "-q", "origin");
+  const transcript = join(scratchDir(), "t.jsonl");
+  writeFileSync(transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: "merge #12 please" } })}\n`);
+  const gh = (baseRefName) => fakeCommand("gh", `echo '${JSON.stringify({ headRefName: BRANCH, isCrossRepository: false, baseRefName })}'`);
+  const run = (command, baseRefName = "main") => {
+    const ran = runHook("review-gate", { tool_input: { command }, cwd: repo, session_id: "s", transcript_path: transcript }, { env: { ...process.env, PATH: `${gh(baseRefName).bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const STACKED = /feature is built on below, still open on origin, and its gates read only what it adds to below, so its PR into (?:the default branch|main) would carry below's commits unread/;
+  assert.match(run("gh pr create --draft --body-file b.md"), STACKED, "no --base");
+  assert.match(run("gh pr create --draft --base main --body-file b.md"), STACKED);
+  assert.match(run("gh pr create --draft --base main --body-file b.md"), /open it into below, with `--base below`/);
+  assert.doesNotMatch(run("gh pr create --draft --base below --body-file b.md") ?? "", STACKED, "into the branch below");
+  assert.match(run("gh pr merge 12"), /retarget it first, `gh pr edit 12 --base below`/);
+  assert.match(run("gh pr merge 12"), STACKED);
+  assert.equal(run("gh pr merge 12", "below"), null, "the user asked, into the branch below");
+  git(repo, "checkout", "-qb", "process-batch-x");
+  assert.match(run("gh pr merge"), /^A process batch merges by the agent only when .* and process-batch-x's can't: process-batch-x is built on below, .*retarget it first, `gh pr edit --base below`/s, "a batch's bare merge");
+  assert.doesNotMatch(run("gh pr merge", "below") ?? "", STACKED, "a batch into the branch below goes on to its log's check");
+  git(repo, "checkout", "-q", BRANCH);
+  git(repo, "push", "-q", "origin", "below:main");
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(run("gh pr merge 12"), null, "the branch below merged: main");
 });

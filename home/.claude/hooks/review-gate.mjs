@@ -1,14 +1,16 @@
 // `gh pr create` waits for the branch's change review (the `change` skill):
 // it is turned down until the review exists (a dictated change that holds
 // has none: lib's dictatedHolds) with a valid header, of a commit on the
-// branch, and until the PR body, read from its file, is in the skill's
-// shape (its parts, Check these's permalinks, Change collapsed, nothing
-// else) and closes in its Change section every finding of that review, of
-// the UX review (which a body with Before / after needs) and of the
-// critical review: as fixed, as `listed` or `filed in #<n>` for one marked
-// `[polish]`, as the user ruled in words they typed, or in the review's
-// own word on it, each review's for its own findings. A PR leaves draft (`gh pr ready`, or
-// `gh pr create` without `--draft`) once, besides that (notReady), no
+// branch, and the PR body's file exists: a draft opens on that (L215). A
+// PR leaves draft (`gh pr ready`, or `gh pr create` without `--draft`)
+// once the body, read from its file (and for gh pr ready, the same as the
+// PR's on GitHub), is in the skill's shape (its parts, Check these's
+// permalinks, Change collapsed, nothing else) and closes in its Change
+// section every finding of that review, of the UX review (which a body
+// with Before / after needs) and of the critical review: as fixed, as
+// `listed` or `filed in #<n>` for one marked `[polish]`, as the user ruled
+// in words they typed, or in the review's own word on it, each review's
+// for its own findings; and once, besides that (notReady), no
 // review owes a fix its recheck (a header's `<r> to recheck` above 0, less
 // what the user ruled on), the change review has read every commit since
 // its last pass whose subject names no finding it fixes nor `(CI)` (lib's unreadSince),
@@ -40,17 +42,23 @@
 // It reads Bash and Monitor commands alike (settings.json registers it on
 // `Bash|Monitor`): a Monitor runs its command in a shell too, so a
 // `gh pr merge`, create or ready there is gated as in Bash.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import {
   argsOf,
+  atStakes,
   base,
+  stackedOn,
   branchOf,
   deny,
   dirOf,
+  findingLine,
+  findingLines,
   git,
   githubOrigin,
   has,
   hook,
+  idsOf,
   lines,
   masked,
   onBranch,
@@ -61,12 +69,14 @@ import {
   prototypeBranch,
   prStep,
   review,
+  RULED,
+  rulingOn,
   stateFile,
   stillHead,
   unquote,
   unreadSince,
   userMessages,
-  userTyped,
+  userRuled,
   WORD,
   workOf,
 } from "./lib.mjs";
@@ -76,15 +86,27 @@ const DOTFILES = "CristianCrane/.dotfiles";
 
 const PR_STEP = prStep("create", "ready", "merge");
 
-// the branch `--head` names, if any, in this gh command's own arguments:
-// found in the masked text (so a title or body that mentions --head doesn't
-// count) and read from the original
-const headOf = (command, hidden, end) => {
+// the value a flag (`long` or `short`) takes, if any, in this gh
+// command's own arguments: found in the masked text (so a title or body
+// that mentions it doesn't count) and read from the original
+const flagOf = (command, hidden, end, long, short) => {
   const args = argsOf(hidden, end);
-  const flag = /(?:^|\s)(?:--head|-H)(?:=|\s+)("[^"]+"|'[^']+'|\S+)/d.exec(args);
+  const flag = new RegExp(`(?:^|\\s)(?:${long}|${short})(?:=|\\s+)("[^"]+"|'[^']+'|\\S+)`, "d").exec(args);
   if (!flag) return undefined;
   const [start, finish] = flag.indices[1];
-  return unquote(command.slice(end + start, end + finish)).replace(/^[^:]*:/, "");
+  return unquote(command.slice(end + start, end + finish));
+};
+// the branch `--head` names, its owner aside
+const headOf = (command, hidden, end) => flagOf(command, hidden, end, "--head", "-H")?.replace(/^[^:]*:/, "");
+
+// why a stacked branch's PR can't open or merge into `target` (its
+// `--base`, or baseRefName), if it can't: its gates read only what it adds
+// to the open branch below it (lib's stackedOn, L221), so a PR into main
+// would carry that branch's commits unread (round 1's F11)
+const offStack = (cwd, target, fix) => {
+  const below = stackedOn(cwd)?.name;
+  if (!below || target === below) return null;
+  return `${branchOf(cwd)} is built on ${below}, still open on origin, and its gates read only what it adds to ${below}, so its PR ${target ? `into ${target}` : "into the default branch"} would carry ${below}'s commits unread: ${fix(below)}`;
 };
 
 // a turn-down stops the whole command, so it says so: a push or an edit of
@@ -195,20 +217,8 @@ const shapeOf = (text, cwd) => {
 const FIXED_WORDS = ["fixed in the survey", "fixed elsewhere"];
 const REVIEWERS_WORDS = [...FIXED_WORDS, "conceded", "turned down", "ruled by the user"];
 // the user outranks the reviewer: a case put to them, when no pass of the
-// reviewer runs to weigh it, closes by their ruling in the body alone,
-// quoted (`ruled by the user: "<their words>"`) from a message they typed
-// in this session (lib's userTyped, as a dictated survey's quote is): the
-// author's word alone ended a `[recheck]` finding with no fix and no
-// reader (round 1 F30)
-const RULED = "ruled by the user";
-const userRuled = (line, transcript) => {
-  const words = line.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
-  try {
-    return Boolean(words && transcript && userTyped(transcript, words));
-  } catch {
-    return false;
-  }
-};
+// reviewer runs to weigh it, closes by their ruling in the body alone
+// (lib's userRuled)
 // a later pass's polish, marked `[polish]` in the review, needs no fix: it
 // closes on the body's list (`listed`) or in an issue (the `change` skill's
 // Review, 2026-11-26). Only a later pass's (its header's `recheck <n>` or
@@ -220,13 +230,11 @@ const laterPass = (path) => {
   return Boolean(pass?.recheck || pass?.pass);
 };
 const closingOf = (line) => line.split("→").at(-1).trim();
-// finding `id`'s first line in `review` (its path and text), and whether
-// its fix owes a recheck: in a critical review every finding but a
-// `[polish]` one (critical-reviewer.md, Output), in any other one marked
-// `[recheck]`
-const findingLine = (review, id) => lines(review.text).find((line) => new RegExp(`^(?:- )?${id}\\b`).test(line)) ?? "";
+// whether finding `id`'s fix in `review` (its path and text) owes a
+// recheck: in a critical review every finding but a `[polish]` one
+// (critical-reviewer.md, Output), in any other one marked `[recheck]`
 const owesRecheck = (review, id) => {
-  const line = findingLine(review, id);
+  const line = findingLine(review.text, id);
   return review.path.includes("/critical-review-") ? !line.includes("[polish]") : line.includes("[recheck]");
 };
 const wordOf = (line) => REVIEWERS_WORDS.find((word) => closingOf(line).startsWith(word));
@@ -244,18 +252,20 @@ const wordOf = (line) => REVIEWERS_WORDS.find((word) => closingOf(line).startsWi
 const unclosed = (cwd, section, id, review, transcript) => {
   const named = section.filter((line) => new RegExp(`\\b${id}\\b`).test(line));
   if (!named.length) return "no line names it";
-  const words = lines(review.text)
-    .filter((line) => line.includes("→") && new RegExp(`^(?:- )?${id}\\b`).test(line))
+  const words = findingLines(review.text, id)
+    .filter((line) => line.includes("→"))
     .map(wordOf);
   const whys = named.map((named) => {
     const line = closingOf(named);
     if (POLISH.test(line)) {
-      if (!lines(review.text).some((line) => new RegExp(`^(?:- )?${id}\\b.*\\[polish\\]`).test(line)))
+      if (!findingLines(review.text, id).some((line) => line.includes("[polish]")))
         return "`listed` and `filed in #<n>` close only a finding the review marks `[polish]`: fix this one";
       return laterPass(review.path) ? null : "`listed` and `filed in #<n>` close only a later pass's `[polish]` (its header's `recheck <n>` or `pass <n>`), and the first look's are fixed: fix this one";
     }
     const word = wordOf(line);
-    if (word === RULED && userRuled(line, transcript)) return null;
+    if (word === RULED && userRuled(rulingOn(named, id) ?? "", transcript)) return null;
+    if (word === RULED && userRuled(line, transcript))
+      return "its ruling follows another finding's id on its line, so it closes that one: give each finding its own line, its ruling after its id";
     if (word === RULED && !words.includes(word))
       return "`ruled by the user:` closes it with the user's own words in quotes (`ruled by the user: \"<their words>\"`, 8 characters or more), as they typed them in this session, and the review's own word on it doesn't say it either";
     if (word && words.includes(word)) return null;
@@ -275,9 +285,6 @@ const unclosed = (cwd, section, id, review, transcript) => {
   return whys.includes(null) ? null : whys[0];
 };
 
-// a finding's ids in a review's text, by its letter
-const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)\\b`, "gm"))].map((id) => id[1]))];
-
 // the UX or critical review beside the change review: a valid header, of a
 // commit on the branch, or why not; null with no file
 const otherReview = (cwd, work, kind, title, letter, pass) => {
@@ -289,14 +296,6 @@ const otherReview = (cwd, work, kind, title, letter, pass) => {
     return { path, reason: `its header has no commit and count: its first line reads \`# ${title}: <branch> @ <short sha>, ${pass}, <r> to recheck\`` };
   if (!onBranch(cwd, sha)) return { path, reason: `it read ${sha}, no commit on this branch` };
   return { path, ok: true, text, ids: idsOf(text, letter), toRecheck };
-};
-// whether the survey's `Stakes:` names money, sign-in or security (the
-// `change` skill, Survey); a survey with no such line (a dictated one)
-// isn't at stakes
-const atStakes = (cwd, work) => {
-  const path = stateFile(cwd, "survey", work.key);
-  const stakes = existsSync(path) ? readFileSync(path, "utf8").match(/^Stakes:\s*(.*)$/m)?.[1] : undefined;
-  return stakes !== undefined && !/^none\b/.test(stakes);
 };
 // the branch's UX review, which a PR body with Before / after needs, and
 // the critical review, which a survey at stakes needs. It went unread here
@@ -346,9 +345,9 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
 // `reopened`)
 const owedOf = (one, section, transcript) => {
   const ruled = one.ids.filter((id) => {
-    const line = findingLine(one, id);
+    const line = findingLine(one.text, id);
     const open = owesRecheck(one, id) && (!line.includes("→") || /^(?:open|held|reopened)\b/.test(closingOf(line)));
-    return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(closingOf(named), transcript));
+    return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(rulingOn(named, id) ?? "", transcript));
   });
   return Math.max(0, one.toRecheck - ruled.length);
 };
@@ -375,8 +374,10 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
 };
 
 // gh pr create: the PR's branch (not a prototype, and the one checked
-// out), then the review, the body's shape and its Change section, and
-// notReady unless it opens as a draft. The branch is settled before a
+// out), the review and the body's file; then, unless it opens as a draft,
+// the body's shape and its Change section, and notReady. A draft leaves
+// those to gh pr ready (L215; signal 1a670584: a draft's create took tries
+// over a body ready would check again). The branch is settled before a
 // checkout with no work to gate (a detached HEAD, a prototype) stands
 // aside, so neither opens another branch's PR unchecked
 const createGate = (command, hidden, match, input) => {
@@ -394,6 +395,8 @@ const createGate = (command, hidden, match, input) => {
     );
   const work = workOf(cwd, input);
   if (!work) return;
+  const stacked = offStack(cwd, flagOf(command, hidden, end, "--base", "-B"), (below) => `open it into ${below}, with \`--base ${below}\`.`);
+  if (stacked) return turnDownCreate(stacked);
 
   const draft = /(?:^|\s)(?:--draft|-d)(?=\s|=|$)/.test(argsOf(hidden, end));
   const found = review(cwd, work, input);
@@ -409,6 +412,7 @@ const createGate = (command, hidden, match, input) => {
     return turnDownCreate(
       `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as the \`change\` skill's PR body step says.`,
     );
+  if (draft) return;
   const { problems, section, seen } = shapeOf(readFileSync(body, "utf8"), cwd);
   if (problems.length)
     return turnDownCreate(
@@ -417,7 +421,6 @@ const createGate = (command, hidden, match, input) => {
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDownCreate(why);
 
-  if (draft) return;
   const unready = notReady(cwd, work, found, section, seen, input.transcript_path);
   if (unready) return turnDownCreate(`${unready} Or open it as a draft (\`--draft\`) and mark it ready once that's done.`);
 };
@@ -435,23 +438,68 @@ const stepOf = (command, hidden, match, input) => {
   return { args, elsewhere, cwd, bare: !args.trim() && !elsewhere };
 };
 
-// gh pr ready, run bare from the PR's own checkout: the review, the body's
-// closings as edited onto the PR, and notReady. --undo puts a PR back in
-// draft, which waits for nothing
+// the checkout of PR `number` of the repo checked out in `cwd`, where gh
+// looks it up too: gh names its branch, and git's worktree list the folder
+// that branch is checked out in (L214; signal 04f44cc7, a ready that took
+// three tries). A fork's PR, a branch checked out in no worktree, or gh
+// with no answer leaves it unfound, saying why
+const prCheckout = (cwd, number) => {
+  if (!githubOrigin(cwd)) return { why: `${cwd} has no GitHub origin to look PR ${number} up in` };
+  let pr;
+  try {
+    pr = JSON.parse(
+      execFileSync("gh", ["pr", "view", number, "--json", "headRefName,isCrossRepository,baseRefName"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }),
+    );
+  } catch {
+    return { why: `\`gh pr view ${number}\` gave no answer` };
+  }
+  if (pr.isCrossRepository) return { why: `PR ${number} is from a fork, checked out in no worktree here` };
+  const tree = git(cwd, "worktree", "list", "--porcelain")
+    .split(/\n\n+/)
+    .find((one) => one.split("\n").includes(`branch refs/heads/${pr.headRefName}`));
+  if (!tree) return { why: `PR ${number}'s branch, ${pr.headRefName}, is checked out in no worktree of this repo` };
+  return { cwd: tree.match(/^worktree (.+)$/m)[1], base: pr.baseRefName };
+};
+
+// a field of the branch's PR (or PR `number`) on GitHub, as its body or
+// baseRefName: null in a checkout with no GitHub origin, where gh finds no
+// PR either; undefined when gh gives no answer
+const prField = (cwd, number, field) => {
+  if (!githubOrigin(cwd)) return null;
+  try {
+    const args = ["pr", "view", ...(number ? [number] : []), "--json", field];
+    return JSON.parse(execFileSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }))[field] ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+// a body's text as GitHub keeps it: its line ends and the space at its ends aside
+const flat = (text) => text.replace(/\r\n/g, "\n").trim();
+
+// gh pr ready, from the PR's own checkout, bare or by its number (found in
+// the repo's worktrees: prCheckout): the review, the body's closings as
+// edited onto the PR, and notReady. --undo puts a PR back in draft, which
+// waits for nothing
 const readyGate = (command, hidden, match, input) => {
-  const { args, cwd, bare } = stepOf(command, hidden, match, input);
+  const step = stepOf(command, hidden, match, input);
+  const { args, bare } = step;
   if (/(?:^|\s)--undo(?=\s|$)/.test(args)) return;
 
-  // The gate reads the reviews and notes of the branch checked out where
-  // it runs (stepOf's bare), so a PR named another way is turned down. Its
-  // words give the one form that works from any folder, as an agent's
-  // shell starts in its session's on every call: agents read "bare, as its
-  // own command" as no `cd`, and stopped (2026-11-26, doc-lookups)
-  if (!bare)
+  // The gate reads the reviews and notes of the PR's branch where it's
+  // checked out: where gh pr ready runs, when bare, or the worktree its
+  // number's branch is in. A PR named another way (a URL, -R, GH_REPO)
+  // could be another repo's, so it's turned down. Its words give the forms
+  // that work from any folder, as an agent's shell starts in its session's
+  // on every call: agents read "bare, as its own command" as no `cd`, and
+  // stopped (2026-11-26, doc-lookups)
+  const number = !step.elsewhere && args.trim().match(/^#?(\d+)$/)?.[1];
+  const where = bare ? { cwd: step.cwd } : number ? prCheckout(step.cwd, number) : {};
+  if (!where.cwd)
     return turnDown(
-      `Run \`cd <the PR's own checkout> && gh pr ready\`, with no number, as one command: the gate checks the reviews and doc notes of the branch checked out where gh pr ready runs, so it takes no PR named another way (a number, a URL, -R, --repo, GH_REPO). A worktree's checkout is its folder (\`git worktree list\` names each).`,
+      `Run \`gh pr ready <number>\` from a checkout of the PR's repo, or \`cd <the PR's own checkout> && gh pr ready\`, as one command: the gate checks the reviews and doc notes of the PR's branch where it's checked out (\`git worktree list\` names each), so it takes no PR named another way (a URL, -R, --repo, GH_REPO)${where.why ? `; here ${where.why}` : ""}.`,
       "ready",
     );
+  const cwd = where.cwd;
   const branch = branchOf(cwd);
   if (prototypeBranch(branch)) return prototypeTurnDown(branch, "ready");
   const work = workOf(cwd, input);
@@ -464,12 +512,22 @@ const readyGate = (command, hidden, match, input) => {
       "ready",
     );
 
-  // a later pass may have found more since the PR opened: the body, as
-  // edited onto the PR (`gh pr edit --body-file`), closes it too
+  // the body's file, in the skill's shape and closing every finding (a
+  // later pass may have found more since the PR opened), and the PR's body
+  // on GitHub the same text, as a draft opened on round 1 alone (L215)
   const body = stateFile(cwd, "pr-body", work.key);
-  const { section, seen } = existsSync(body) ? shapeOf(readFileSync(body, "utf8"), cwd) : {};
-  const why = section && unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
-  if (why) return turnDown(`${why} Then \`gh pr edit --body-file ${body}\`, as its own command.`, "ready");
+  const edit = `Then \`gh pr edit${number ? ` ${number}` : ""} --body-file ${body}\`, as its own command.`;
+  if (!existsSync(body))
+    return turnDown(`Write the PR body for ${work.branch} to ${body}, as the \`change\` skill's PR body step says. ${edit}`, "ready");
+  const text = readFileSync(body, "utf8");
+  const { problems, section, seen } = shapeOf(text, cwd);
+  if (problems.length)
+    return turnDown(`The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}. ${edit}`, "ready");
+  const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
+  if (why) return turnDown(`${why} ${edit}`, "ready");
+  const posted = prField(cwd, number, "body");
+  if (posted === undefined) return turnDown(`\`gh pr view${number ? ` ${number}` : ""} --json body\` gave no answer, so the PR's body on GitHub is unread: run gh pr ready again once gh answers.`, "ready");
+  if (posted !== null && flat(posted) !== flat(text)) return turnDown(`The PR's body on GitHub isn't ${body}, the one checked here. ${edit}`, "ready");
 
   const unready = notReady(cwd, work, found, section, seen, input.transcript_path);
   if (unready) return turnDown(unready, "ready");
@@ -496,7 +554,7 @@ const mergeGate = (command, hidden, match, input) => {
   // a process batch, run bare from its own checkout: its log is the
   // approval (batchUnapproved)
   if (here && !elsewhere && !has(words, "-R", "--repo=") && named.length === 0 && processBatch(branchOf(cwd))) {
-    const why = batchUnapproved(cwd, input);
+    const why = (stackedOn(cwd) && offStack(cwd, prField(cwd, null, "baseRefName"), (below) => `retarget it first, \`gh pr edit --base ${below}\``)) || batchUnapproved(cwd, input);
     if (!why) return;
     return turnDown(
       `A process batch merges by the agent only when the user's verdicts in its log approve every change (the dotfiles' docs/process.md, Landing), and ${branchOf(cwd)}'s can't: ${why}. Fix that, or leave the PR for the user to merge.`,
@@ -519,6 +577,10 @@ const mergeGate = (command, hidden, match, input) => {
       `Only the user merges a ${DOTFILES} PR: no message the user typed in this session asks to merge #${number} (a relay or your own words don't count). Leave it for them to merge on GitHub, or merge it once they ask for #${number} by its number.`,
       "merge",
     );
+  // a stacked PR merges into the branch below it, where it's checked out here
+  const where = prCheckout(cwd, number);
+  const stacked = where.cwd && offStack(where.cwd, where.base, (below) => `retarget it first, \`gh pr edit ${number} --base ${below}\`, and tell the user why.`);
+  if (stacked) return turnDown(stacked, "merge");
 };
 
 // the log a process batch adds its verdicts to
