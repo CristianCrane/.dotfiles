@@ -1797,6 +1797,13 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: f (F7)");
   const f7 = git(state.repo, "rev-parse", "--short", "HEAD");
   assert.ok(closings(state.repo).stdout.includes(`- Review: F7 f → fixed in ${f7}\n`), "a plain open closes on a commit after the review");
+  // a tag counts where it's set, after the id, not in a finding's words
+  const tags = (findings) => {
+    review(head, "", findings);
+    return closings(state.repo).stdout.trim().split("\n").at(-1);
+  };
+  assert.equal(tags("F7. f marks `[recheck]` where `[polish]` belongs\n"), `- Review: F7 f marks \`[recheck]\` where \`[polish]\` belongs → fixed in ${f7}`);
+  assert.match(tags("F7. [recheck] f\n"), /^F7: open in .*: it owes a recheck/);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");

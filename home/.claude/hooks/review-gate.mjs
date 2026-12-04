@@ -239,13 +239,16 @@ const laterPass = (path) => {
   return Boolean(pass?.recheck || pass?.pass);
 };
 const closingOf = (line) => line.split("→").at(-1).trim();
+// whether the review marks finding `id` `[tag]`: in the tags that open
+// its line, after its id, not in its words (a finding about `[recheck]`
+// read as owing one; recheck 1 F18)
+const tagged = (review, id, tag) =>
+  findingLines(review.text, id).some((line) => (line.match(new RegExp(`^(?:- )?${id}\\.?\\s*((?:\\[[^\\]]*\\]\\s*)*)`))?.[1] ?? "").includes(`[${tag}]`));
 // whether finding `id`'s fix in `review` (its path and text) owes a
 // recheck: in a critical review every finding but a `[polish]` one
 // (critical-reviewer.md, Output), in any other one marked `[recheck]`
-const owesRecheck = (review, id) => {
-  const line = findingLine(review.text, id);
-  return review.path.includes("/critical-review-") ? !line.includes("[polish]") : line.includes("[recheck]");
-};
+const owesRecheck = (review, id) =>
+  review.path.includes("/critical-review-") ? !tagged(review, id, "polish") : tagged(review, id, "recheck");
 const wordOf = (line) => REVIEWERS_WORDS.find((word) => closingOf(line).startsWith(word));
 
 // why no line of the Change section closes finding `id` of `review` (its
@@ -267,7 +270,7 @@ const unclosed = (cwd, section, id, review, transcript) => {
   const whys = named.map((named) => {
     const line = closingOf(named);
     if (POLISH.test(line)) {
-      if (!findingLines(review.text, id).some((line) => line.includes("[polish]")))
+      if (!tagged(review, id, "polish"))
         return "`listed` and `filed in #<n>` close only a finding the review marks `[polish]`: fix this one";
       return laterPass(review.path) ? null : "`listed` and `filed in #<n>` close only a later pass's `[polish]` (its header's `recheck <n>` or `pass <n>`), and the first look's are fixed: fix this one";
     }
@@ -338,7 +341,7 @@ const closingFor = (cwd, review, id) => {
   const from = !fixedWord(cwd, said) && read && onBranch(cwd, read) ? read : base(cwd);
   const named = lines(git(cwd, "log", "--format=%h %s", `${from}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
   if (named) return `fixed in ${named.split(" ")[0]}`;
-  if (laterPass(review.path) && findingLines(review.text, id).some((line) => line.includes("[polish]"))) return "listed";
+  if (laterPass(review.path) && tagged(review, id, "polish")) return "listed";
   return null;
 };
 
