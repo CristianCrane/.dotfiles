@@ -297,17 +297,24 @@ const unclosed = (cwd, section, id, review, transcript) => {
 // the review's own last word on finding `id` of `review`, after its
 // line's last →, if any
 const saidOf = (review, id) => findingLines(review.text, id).filter((line) => line.includes("→")).map(closingOf).at(-1);
+// whether the review's word `said` on a finding is that it's fixed: its
+// `fixed`, `fixed in <sha>`, or a `fixed in <sha>` of the branch further
+// on (`(a) fixed in 1ecdb36; (b) …`)
+const fixedWord = (cwd, said) => {
+  if (/^fixed\b/.test(said ?? "")) return true;
+  const sha = said?.match(/\bfixed in ([0-9a-f]{7,40})\b/)?.[1];
+  return Boolean(sha && onBranch(cwd, sha));
+};
 // why finding `id` of `review` is open whatever the branch's commits say,
-// or null: the review still says it stands (`open`, `held`,
-// `reopened`), or it owes a recheck the review hasn't given its word on
-// (round 1 F11: a commit naming it read as its closing, so --closings
-// passed what the PR gate holds)
+// or null: it owes a recheck (`[recheck]`) the review hasn't given its
+// word on, the gate's own hold (round 1 F11: a commit naming it read as
+// its closing, so --closings passed what the PR gate holds). A finding
+// owing none closes on a fix commit after the review, its `open`
+// notwithstanding, as agent-gate runs no pass for it (round 1 recheck 1
+// F18)
 const stillOpen = (cwd, review, id) => {
   const said = saidOf(review, id);
-  const stands = said?.match(/^(open|held|reopened)\b/)?.[1];
-  if (stands) return `its review still says \`${stands}\`: fix it, its commit's subject naming ${id}, and its reviewer's next pass gives its word, or put your case to that pass`;
-  const sha = said?.match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
-  const worded = said && (REVIEWERS_WORDS.some((word) => said.startsWith(word)) || (sha && onBranch(cwd, sha)));
+  const worded = REVIEWERS_WORDS.some((word) => said?.startsWith(word)) || fixedWord(cwd, said);
   if (!worded && owesRecheck(review, id)) return `it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming ${id}, and its reviewer's next pass gives its word`;
   return null;
 };
@@ -316,17 +323,20 @@ const stillOpen = (cwd, review, id) => {
 // words for one, .dotfiles#80's 3722ae54): none while stillOpen; else the
 // review's own word after its last → when it's one a line closes with
 // (REVIEWERS_WORDS, or a `fixed in <sha>` on the branch), else `fixed in
-// <sha>` from the newest commit after the review's own that names it in
-// its subject (one the review read can't close it), else `listed` for a
-// later pass's `[polish]`
+// <sha>` from the newest commit that names it in its subject: after the
+// review's own, unless the review says it's fixed (a commit it read and
+// still holds open can't close it; one it read and called fixed does,
+// as the UX review's `→ fixed` names no sha), else `listed` for a later
+// pass's `[polish]`
 const closingFor = (cwd, review, id) => {
   if (stillOpen(cwd, review, id)) return null;
   const said = saidOf(review, id);
-  const sha = said?.match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
-  if (said && (REVIEWERS_WORDS.some((word) => said.startsWith(word)) || (sha && onBranch(cwd, sha)))) return said;
+  const sha = said?.match(/\bfixed in ([0-9a-f]{7,40})\b/)?.[1];
+  if (REVIEWERS_WORDS.some((word) => said?.startsWith(word)) || (sha && onBranch(cwd, sha))) return said;
   const subject = new RegExp(`\\b${id}\\b`);
   const read = passOf(review.path)?.sha;
-  const named = lines(git(cwd, "log", "--format=%h %s", `${read && onBranch(cwd, read) ? read : base(cwd)}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
+  const from = !fixedWord(cwd, said) && read && onBranch(cwd, read) ? read : base(cwd);
+  const named = lines(git(cwd, "log", "--format=%h %s", `${from}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
   if (named) return `fixed in ${named.split(" ")[0]}`;
   if (laterPass(review.path) && findingLines(review.text, id).some((line) => line.includes("[polish]"))) return "listed";
   return null;
