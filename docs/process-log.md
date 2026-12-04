@@ -28,6 +28,25 @@ Kept from step 3 on: per kind of call and reach, the matching verdicts in a row,
 
 ## Entries
 
+### 2026-12-04: fast path, process reviews of .dotfiles#78, #80 and #82
+
+The user's verdict, 2026-12-04 (relayed by the main session): "Yes to 1-7", on the curator's list (`~/.claude/process/curator/fast-2026-12-04d.md`), from the process reviews of .dotfiles#78, #80 and #82. L227 and L228 are yes in what they teach, but not built in this batch: a probe showed a PreToolUse hook on SendMessage in the main session does fire, and its context reaches the main session only beside the result, after the resume has run, while a deny does stop the send. So "a line before the send goes" can't be a line: its form (a line after, or a first send turned down) is the user's, built in a later batch.
+
+- L226 yes · environment → dotfiles · global · recommended yes
+  A change a person sees waits for its design review: the survey's `Seen by:` names who reads what it changes, or `none`; the change-reviewer hunts a wrong call against lib's `seen()`; the edit gate turns down an edit while Seen by names a reader and the design review's file isn't written · signals be19102c · caught by change skill step 3, Design review · repeat of L158
+- L227 yes · environment → dotfiles · global · recommended yes
+  The main session sees what resuming an idle agent costs before it sends; form held for the user's call (above) · signals 55bb0e31 · caught by no rule · repeat of —
+- L228 yes · environment → dotfiles · global · recommended yes
+  A resume to an agent past its plan review repeats L211's check (a new want is its own change); form held with L227's · signals a3d4f619 · caught by main-session.md, "A new want while work runs" · repeat of L211
+- L229 yes · environment → dotfiles · global · recommended yes
+  change-check nudges when a script (a program's write, `sed -i`, `perl -i`) rewrites a tracked file: read its diff now, Edit next time; louder for a `$` in a string replacement. It stays after the run, as PreToolUse's context lands there too. Ends if its weekly count doesn't fall from 59 in two weeks · signals b2f2e83b · caught by change skill Build, "Edit through Edit, read first" · repeat of L177, L195
+- L230 yes · environment → dotfiles · global · recommended yes
+  A held reviewer may write scratch files in its own folder (SubagentStart names it), redirects there included; its output written there is still turned down with the right path · signals f8414091 · caught by no rule (a gate that misreads) · repeat of —
+- L231 yes · environment → dotfiles · global · recommended yes
+  `review-gate.mjs --closings` prints the PR body's closing line per finding, and a turned-down closing comes back with the line it takes; `gh pr create` takes a body its own command writes by heredoc (.dotfiles#49's first ask) · signals 3722ae54, 46648085 · caught by no rule · repeat of L179
+- L232 yes · environment → dotfiles · global · recommended yes
+  The churn measure starts after the first review ends, with that review's own cost a number apart, and counts only our gates' turn-downs, not Claude Code's own; process.md's starting point is restated, measured so · signals 72b41db5 · caught by no rule (a measure that misreads) · repeat of —
+
 ### 2026-12-04: fast path, no caps on the process layer
 
 The user's verdict, 2026-12-04, in the main session: on the main session's proposal to drop the process reviewer's 150k cap, "yes. im also ok with investing more budget into honing our process - its important. by the same reasoning of arbitrarily stopping leads i dont want to arbitrarily cap process budget when were trying to focus on improving it. that doesnt make sense to me". No curator run: the main session put it to the user, and the user widened it. Its decision is D47
