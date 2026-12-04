@@ -484,6 +484,25 @@ const planReview = (cwd, key) => {
   return existsSync(path) ? { path, ok: true, files: passOf(path).files } : { path, ok: false, reason: "missing" };
 };
 
+// the repo's worktrees, the main checkout first (as git lists them):
+// prune-merged's, and review-gate's lookup of a branch's checkout
+export const worktrees = (cwd) =>
+  git(cwd, "worktree", "list", "--porcelain")
+    .split("\n\n")
+    .filter(Boolean)
+    .map((block) => {
+      const fields = Object.fromEntries(
+        lines(block).map((line) => [line.split(" ")[0], line.slice(line.indexOf(" ") + 1)]),
+      );
+      return {
+        path: fields.worktree,
+        head: fields.HEAD,
+        branch: fields.branch?.replace(/^refs\/heads\//, ""),
+        skip: "bare" in fields || "prunable" in fields,
+        locked: "locked" in fields,
+      };
+    });
+
 // the checkout a file in a git dir's claude/ folder belongs to: the git
 // dir's parent, or, for a linked worktree's, the folder its `gitdir` names
 export const checkoutOf = (file) => {

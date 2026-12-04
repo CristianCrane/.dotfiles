@@ -86,6 +86,7 @@ import {
   userRuled,
   WORD,
   workOf,
+  worktrees,
 } from "./lib.mjs";
 import { pathsOf } from "./readers.mjs";
 
@@ -530,17 +531,10 @@ const prCheckout = (cwd, number) => {
     return { why: `\`gh pr view ${number}\` gave no answer` };
   }
   if (pr.isCrossRepository) return { why: `PR ${number} is from a fork, checked out in no worktree here` };
-  const tree = checkoutOf(cwd, pr.headRefName);
+  const tree = worktrees(cwd).find((one) => one.branch === pr.headRefName)?.path;
   if (!tree) return { why: `PR ${number}'s branch, ${pr.headRefName}, is checked out in no worktree of this repo` };
   return { cwd: tree, base: pr.baseRefName };
 };
-
-// the folder of the repo's worktree `branch` is checked out in, or undefined
-const checkoutOf = (cwd, branch) =>
-  git(cwd, "worktree", "list", "--porcelain")
-    .split(/\n\n+/)
-    .find((one) => one.split("\n").includes(`branch refs/heads/${branch}`))
-    ?.match(/^worktree (.+)$/m)[1];
 
 // a field of the branch's PR (or PR `number`) on GitHub, as its body or
 // baseRefName: null in a checkout with no GitHub origin, where gh finds no
@@ -710,7 +704,7 @@ const GATES = { create: createGate, ready: readyGate, merge: mergeGate };
 // (L231)
 const closings = (branch) => {
   const here = process.cwd();
-  const cwd = branch && branch !== branchOf(here) ? checkoutOf(here, branch) : here;
+  const cwd = branch && branch !== branchOf(here) ? worktrees(here).find((one) => one.branch === branch)?.path : here;
   if (!cwd) return [`review-gate: ${branch} is checked out in no worktree of this repo`];
   const work = workOf(cwd, {});
   const found = work && review(cwd, work);
