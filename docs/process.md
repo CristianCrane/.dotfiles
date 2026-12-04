@@ -165,7 +165,7 @@ The main measure is learning (D2, D23): **repeats per week**, signals whose less
 
 **Repeated work** (D44): the share of agent cost spent on named jobs done by hand should fall as their scripts land, against its baseline, 2026-11-18 to 12-02 (`~/.claude/process/repeats/2026-12-02.md`), with the share of cost in no job beside it: a large share means the finder is missing jobs. After 8 weeks without a fall, the design is revisited.
 
-The whole layer's spend is measured and shown weekly, not capped (D47): `usage.mjs --week` gives the cost by agent type, and the weekly review reads it (token-review.md).
+The whole layer's spend is measured and shown weekly, not capped (D47): `usage.mjs --week` gives the cost by agent type and each process review's cost, so one far over the others shows, and the weekly review reads them (token-review.md).
 
 ### The off switch
 

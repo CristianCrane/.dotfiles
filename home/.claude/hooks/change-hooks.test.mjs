@@ -3579,6 +3579,21 @@ describe("usage", () => {
     assert.match(failing.stdout, /^weighted per merged PR {2,}- {2,}-$/m);
   });
 
+  // D47: each process review's cost, its own agents in it, listed with no cap so one far over the others shows
+  test("--week: each process review this week, with its cost, the costliest first", () => {
+    const { agent, windows, gh } = scratch();
+    agent("r1", [wrote("m1", { cacheRead: 100_000 })], { description: "Process review o/r#8", spawnDepth: 1 }, "process-reviewer");
+    agent("r2", [wrote("m2", { cacheRead: 1_000_000 })], { description: "Process review o/r#7", spawnDepth: 1 }, "process-reviewer");
+    agent("x2", [wrote("m3", { cacheRead: 500_000 })], { description: "Explore", spawnDepth: 2, parentAgentId: "r2" }, "Explore");
+    agent("b1", [wrote("m4", { cacheRead: 3_000_000 })], { description: "Build", spawnDepth: 1 }, "builder");
+    windows([50]);
+    const week = gh(`echo '[]'`);
+    const ran = week(["--week", "--since", day(-6)]);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^Process reviews this week .*:\n {2}Process review o\/r#7 {2,}75k {2,}32\.6%\n {2}Process review o\/r#8 {2,}5k {2,}2\.2%\n\n/m);
+    assert.doesNotMatch(ran.stdout.split("Process reviews this week")[1].split("\n\n")[0], /Build|Explore/);
+  });
+
   // round 1 F9, F13: a PR built in phases is one workstream, measured across its phases' agents
   test("--week: the churn rows, of each PR an agent opened, across the phases that made its commits", () => {
     const { gh, home } = scratch();

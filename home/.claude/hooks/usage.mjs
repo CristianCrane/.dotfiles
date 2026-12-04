@@ -931,7 +931,8 @@ const stepsByType = (period, { agents, steps, loads }) => {
 
 // The weekly review's measures (the header says which are estimates): the
 // 7 days from `day` beside the 7 before, then this week's merged PRs per
-// repo, its costliest workstreams, its cost per agent type, and the
+// repo, its costliest workstreams, its cost per agent type, each process
+// review's cost, and the
 // plan's seven_day windows that overlap it, each with the ledger's
 // weighted tokens per 1% of it.
 const week = (day) => {
@@ -972,6 +973,9 @@ const week = (day) => {
   const head = ({ from, to }) => `${stamp(from).slice(0, 10)}..${stamp(later(to, -1)).slice(0, 10)}`;
   const first = messages.map((row) => row.at).sort()[0];
   const types = Map.groupBy(now.rows, (row) => (row.agent ? (agents.get(row.agent)?.type ?? "unknown") : "main sessions"));
+  // each process review, with the agents it started: listed, not capped
+  // (D47), so one far over the others shows beside them
+  const reviews = costliest(workstreams(now.rows.filter((row) => row.agent && agents.get(lineage(agents, row.agent).at(-1))?.type === "process-reviewer"), book));
   // each seven_day window that overlaps this week, at its highest reading
   const windows = new Map();
   for (const reading of readings().filter((reading) => reading.seven_day)) {
@@ -1012,6 +1016,9 @@ const week = (day) => {
         type === "main sessions" ? "" : String(new Set(rows.map((row) => row.agent)).size),
       ]),
     ),
+    "",
+    "Process reviews this week (weighted, share; each one, to set beside the others):",
+    ...(reviews.length ? columns(reviews.map(({ label, cost }) => [`  ${label.slice(0, 60)}`, short(cost), percent(cost, now.all)])) : ["  none"]),
     "",
     "Steps by agent type this week (each agent's latest steps row; single reads: a step whose one call reads, builders 47% in the 2026-11-22 usage audit; docs: the Markdown read, outside a git dir and /tmp, and rereading it as a share of the cost):",
     ...stepsByType(now.period, book),
