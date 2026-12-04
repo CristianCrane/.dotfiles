@@ -5305,9 +5305,28 @@ describe("skills-back", () => {
     assert.deepEqual(
       restores.map(({ steps: files, ...restore }) => ({ ...restore, steps: [...files] })),
       [
-        { invoked: ["testing", "change"], lost: [{ name: "testing", how: "gone" }, { name: "change", how: "gone" }], again: ["change"], followed: true, steps: [["change", "/h/.claude/skills/change/survey.md"]] },
-        { invoked: ["testing", "change"], lost: [{ name: "change", how: "cut" }], again: [], followed: false, steps: [] },
-        { invoked: ["testing", "change"], lost: null, again: [], followed: false, steps: [["change", "/h/.claude/skills/change/survey.md"]] },
+        { invoked: ["testing", "change"], read: [], lost: [{ name: "testing", how: "gone" }, { name: "change", how: "gone" }], again: ["change"], followed: true, steps: [["change", ["/h/.claude/skills/change/survey.md"]]] },
+        { invoked: ["testing", "change"], read: [], lost: [{ name: "change", how: "cut" }], again: [], followed: false, steps: [] },
+        { invoked: ["testing", "change"], read: [], lost: null, again: [], followed: false, steps: [["change", ["/h/.claude/skills/change/survey.md"]]] },
+      ],
+    );
+  });
+
+  // skills-prune's change review (F10), 2026-12-04: a ux-reviewer, with no
+  // Skill tool, reads the `ui` skill's files, and none of 10 had it back
+  test("a skill loaded by reading its SKILL.md: every file of it read is named, and it's lost unless re-attached", () => {
+    const ui = (file) => `/h/.claude/skills/ui/${file}`;
+    const read = [ui("SKILL.md"), ui("examples.md"), ui("design.md"), ui("examples.md")].map((file_path) => call("Read", { file_path }));
+    assert.equal(
+      back(read, { agent: "a1" }).text,
+      "You were working from /h/.claude/skills/ui/SKILL.md, /h/.claude/skills/ui/examples.md and /h/.claude/skills/ui/design.md: read each again unless it's whole in your context.",
+    );
+    const restores = steps.restoresOf([...read, boundary, call("Read", { file_path: ui("SKILL.md") }), boundary, file(ui("SKILL.md")), call("Bash", { command: "ls" })]);
+    assert.deepEqual(
+      restores.map(({ read: by, lost, again, steps: files }) => ({ by, lost, again, files: [...files] })),
+      [
+        { by: ["ui"], lost: [{ name: "ui", how: "gone" }], again: ["ui"], files: [["ui", [ui("SKILL.md"), ui("examples.md"), ui("design.md")]]] },
+        { by: ["ui"], lost: [], again: [], files: [["ui", [ui("examples.md"), ui("design.md")]]] },
       ],
     );
   });

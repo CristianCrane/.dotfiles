@@ -1,6 +1,6 @@
 // After a compaction, tells whoever is working (an agent or the main
 // session) to load again each skill it loaded that isn't whole in its
-// context, and to read again the skill step file it was working from.
+// context, and to read again the skill files it was working from.
 // Claude Code re-attaches the skills a
 // conversation invoked, each cut at 20,000 characters (the vendor's 5,000
 // tokens: https://code.claude.com/docs/en/skills.md), so the `change` and
@@ -9,7 +9,11 @@
 // in the main session; steps.mjs's restoresOf over every transcript on
 // disk). Then the work went on from the summary's memory of the skill. A
 // step file it read (the `change` skill's survey.md, review.md, …) comes
-// back as a file when Claude Code picks it, else only in the summary.
+// back as a file when Claude Code picks it, else only in the summary, and so
+// does a skill an agent with no Skill tool loaded by reading its SKILL.md
+// (the ux-reviewer's `ui` skill: of the ux-reviewers that read it from
+// 2026-11-25 to 2026-12-04 and then compacted, none of 10 had it back, the
+// change review of skills-prune found).
 //
 // From SessionStart (matcher compact), in the main session and in agents,
 // whose input carries `agent_id` there. It runs before this compaction's
@@ -17,7 +21,7 @@
 // on disk after the hook in each compaction seen live (the main session's and
 // an agent's twice, 2026-12-04), so it can't see what came back. It names
 // what was loaded before the compaction and asks for what isn't whole, and
-// is silent when no skill was loaded and no step file read.
+// is silent when no skill was loaded and no skill file read.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { context, hook, list } from "./lib.mjs";
@@ -29,7 +33,7 @@ const KEEP = /"name":"(?:Skill|Read)"|"invoked_skills"|<command-name>/;
 const named = (names) => `the ${list(names.map((name) => `\`${name}\``))} skill${names.length > 1 ? "s" : ""}`;
 const shown = (path) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 
-// the skills loaded and the step file of each read last, up to now
+// the skills loaded and each one's files to read again, up to now
 const loaded = (text) => {
   const rows = [];
   for (const line of text.split("\n"))
@@ -43,7 +47,7 @@ const loaded = (text) => {
 // the words for Claude, or null when nothing was loaded
 const words = ({ invoked, steps }) => {
   const said = [];
-  const files = [...steps.values()].map(shown);
+  const files = [...steps.values()].flat().map(shown);
   if (invoked.length)
     said.push(
       `Before this compaction you loaded ${named(invoked)}. If ${invoked.length > 1 ? "one" : "it"} isn't whole in your context now (missing, or ending "[... ${SKILL_CUT}"), invoke it again with the Skill tool before your next step.`,
