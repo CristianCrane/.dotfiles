@@ -5213,3 +5213,43 @@ test("lib: base() measures a stacked branch from the open branch below it", () =
   commit(repo, "d.txt", "d\n");
   assert.equal(lib.base(repo), main, "a branch on main alone: main");
 });
+
+// a stacked branch's PR opens and merges into the branch below it, the one
+// its gates measure from, so what merges is what they read (round 1's F11)
+test("review-gate: a stacked branch's PR goes into the branch below it", () => {
+  const repo = scratchDir();
+  git(repo, "init", "-qb", "main");
+  commit(repo, "a.txt", "a\n");
+  const origin = withOrigin(repo);
+  git(repo, "config", "--add", `url.${origin}.insteadOf`, "https://github.com/CristianCrane/.dotfiles");
+  git(repo, "config", "remote.origin.url", "https://github.com/CristianCrane/.dotfiles");
+  git(repo, "checkout", "-qb", "below");
+  commit(repo, "b.txt", "b\n");
+  git(repo, "push", "-q", "origin", "below");
+  git(repo, "checkout", "-qb", BRANCH);
+  commit(repo, "c.txt", "c\n");
+  git(repo, "fetch", "-q", "origin");
+  const transcript = join(scratchDir(), "t.jsonl");
+  writeFileSync(transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: "merge #12 please" } })}\n`);
+  const gh = (baseRefName) => fakeCommand("gh", `echo '${JSON.stringify({ headRefName: BRANCH, isCrossRepository: false, baseRefName })}'`);
+  const run = (command, baseRefName = "main") => {
+    const ran = runHook("review-gate", { tool_input: { command }, cwd: repo, session_id: "s", transcript_path: transcript }, { env: { ...process.env, PATH: `${gh(baseRefName).bin}:${process.env.PATH}` } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const STACKED = /feature is built on below, still open on origin, and its gates read only what it adds to below, so its PR into (?:the default branch|main) would carry below's commits unread/;
+  assert.match(run("gh pr create --draft --body-file b.md"), STACKED, "no --base");
+  assert.match(run("gh pr create --draft --base main --body-file b.md"), STACKED);
+  assert.match(run("gh pr create --draft --base main --body-file b.md"), /open it into below, with `--base below`/);
+  assert.doesNotMatch(run("gh pr create --draft --base below --body-file b.md") ?? "", STACKED, "into the branch below");
+  assert.match(run("gh pr merge 12"), /retarget it first, `gh pr edit 12 --base below`/);
+  assert.match(run("gh pr merge 12"), STACKED);
+  assert.equal(run("gh pr merge 12", "below"), null, "the user asked, into the branch below");
+  git(repo, "checkout", "-qb", "process-batch-x");
+  assert.match(run("gh pr merge"), /^A process batch merges by the agent only when .* and process-batch-x's can't: process-batch-x is built on below, .*retarget it first, `gh pr edit --base below`/s, "a batch's bare merge");
+  assert.doesNotMatch(run("gh pr merge", "below") ?? "", STACKED, "a batch into the branch below goes on to its log's check");
+  git(repo, "checkout", "-q", BRANCH);
+  git(repo, "push", "-q", "origin", "below:main");
+  git(repo, "fetch", "-q", "origin");
+  assert.equal(run("gh pr merge 12"), null, "the branch below merged: main");
+});

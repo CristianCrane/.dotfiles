@@ -357,6 +357,7 @@ export const TURNED_DOWN = [
   [/has no plan review/, "an edit before the plan review"],
   [/the user rules on .*a call only they make/s, "an edit before the user's call"],
   [/holds a ruling on .*in words the user typed in no message/s, "an edit before the user's call"],
+  [/is built on \S+, still open on origin, and its gates read only/, "a stacked branch's PR into another branch than the one below it"],
   [/runs only commands that read/, "a command that writes"],
   [/isn't one\. Put anything else you'd note in that file itself/, "a reviewer's write outside its own file"],
   // Claude Code's own (HARNESS)

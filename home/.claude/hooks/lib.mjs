@@ -995,8 +995,10 @@ export const originBase = (cwd) => {
 // a branch stacked on another open one: the closest branch on origin that
 // HEAD contains and the default branch doesn't, leaving out the branch's
 // own name (L221: a stacked branch was measured from main, so its gates read
-// the branch below's commits as its own); null when there's none
-const stackedOn = (cwd) => {
+// the branch below's commits as its own), as { name, sha }; null when
+// there's none. Its PR merges into that branch (review-gate's createGate
+// and mergeGate), so what merges is what its gates read
+export const stackedOn = (cwd) => {
   const main = originDefault(cwd);
   if (!main) return null;
   try {
@@ -1009,7 +1011,7 @@ const stackedOn = (cwd) => {
       const ahead = Number(git(cwd, "rev-list", "--count", `${ref}..HEAD`));
       if (!best || ahead < best.ahead) best = { ref, ahead };
     }
-    return best && git(cwd, "rev-parse", best.ref);
+    return best && { name: best.ref.replace(/^refs\/remotes\/origin\//, ""), sha: git(cwd, "rev-parse", best.ref) };
   } catch {
     return null;
   }
@@ -1018,7 +1020,7 @@ const stackedOn = (cwd) => {
 // what the branch is measured against: where it left the branch below it on
 // origin, or the default branch
 export const base = (cwd) => {
-  const found = stackedOn(cwd) ?? originBase(cwd);
+  const found = stackedOn(cwd)?.sha ?? originBase(cwd);
   if (found) return found;
   for (const ref of DEFAULT_BRANCHES) {
     try {

@@ -48,6 +48,7 @@ import {
   argsOf,
   atStakes,
   base,
+  stackedOn,
   branchOf,
   deny,
   dirOf,
@@ -85,15 +86,27 @@ const DOTFILES = "CristianCrane/.dotfiles";
 
 const PR_STEP = prStep("create", "ready", "merge");
 
-// the branch `--head` names, if any, in this gh command's own arguments:
-// found in the masked text (so a title or body that mentions --head doesn't
-// count) and read from the original
-const headOf = (command, hidden, end) => {
+// the value a flag (`long` or `short`) takes, if any, in this gh
+// command's own arguments: found in the masked text (so a title or body
+// that mentions it doesn't count) and read from the original
+const flagOf = (command, hidden, end, long, short) => {
   const args = argsOf(hidden, end);
-  const flag = /(?:^|\s)(?:--head|-H)(?:=|\s+)("[^"]+"|'[^']+'|\S+)/d.exec(args);
+  const flag = new RegExp(`(?:^|\\s)(?:${long}|${short})(?:=|\\s+)("[^"]+"|'[^']+'|\\S+)`, "d").exec(args);
   if (!flag) return undefined;
   const [start, finish] = flag.indices[1];
-  return unquote(command.slice(end + start, end + finish)).replace(/^[^:]*:/, "");
+  return unquote(command.slice(end + start, end + finish));
+};
+// the branch `--head` names, its owner aside
+const headOf = (command, hidden, end) => flagOf(command, hidden, end, "--head", "-H")?.replace(/^[^:]*:/, "");
+
+// why a stacked branch's PR can't open or merge into `target` (its
+// `--base`, or baseRefName), if it can't: its gates read only what it adds
+// to the open branch below it (lib's stackedOn, L221), so a PR into main
+// would carry that branch's commits unread (round 1's F11)
+const offStack = (cwd, target, fix) => {
+  const below = stackedOn(cwd)?.name;
+  if (!below || target === below) return null;
+  return `${branchOf(cwd)} is built on ${below}, still open on origin, and its gates read only what it adds to ${below}, so its PR ${target ? `into ${target}` : "into the default branch"} would carry ${below}'s commits unread: ${fix(below)}`;
 };
 
 // a turn-down stops the whole command, so it says so: a push or an edit of
@@ -382,6 +395,8 @@ const createGate = (command, hidden, match, input) => {
     );
   const work = workOf(cwd, input);
   if (!work) return;
+  const stacked = offStack(cwd, flagOf(command, hidden, end, "--base", "-B"), (below) => `open it into ${below}, with \`--base ${below}\`.`);
+  if (stacked) return turnDownCreate(stacked);
 
   const draft = /(?:^|\s)(?:--draft|-d)(?=\s|=|$)/.test(argsOf(hidden, end));
   const found = review(cwd, work, input);
@@ -433,7 +448,7 @@ const prCheckout = (cwd, number) => {
   let pr;
   try {
     pr = JSON.parse(
-      execFileSync("gh", ["pr", "view", number, "--json", "headRefName,isCrossRepository"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }),
+      execFileSync("gh", ["pr", "view", number, "--json", "headRefName,isCrossRepository,baseRefName"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }),
     );
   } catch {
     return { why: `\`gh pr view ${number}\` gave no answer` };
@@ -443,17 +458,17 @@ const prCheckout = (cwd, number) => {
     .split(/\n\n+/)
     .find((one) => one.split("\n").includes(`branch refs/heads/${pr.headRefName}`));
   if (!tree) return { why: `PR ${number}'s branch, ${pr.headRefName}, is checked out in no worktree of this repo` };
-  return { cwd: tree.match(/^worktree (.+)$/m)[1] };
+  return { cwd: tree.match(/^worktree (.+)$/m)[1], base: pr.baseRefName };
 };
 
-// the PR's body on GitHub, of the branch's PR (or PR `number`): null in a
-// checkout with no GitHub origin, where gh finds no PR either; undefined
-// when gh gives no answer
-const postedBody = (cwd, number) => {
+// a field of the branch's PR (or PR `number`) on GitHub, as its body or
+// baseRefName: null in a checkout with no GitHub origin, where gh finds no
+// PR either; undefined when gh gives no answer
+const prField = (cwd, number, field) => {
   if (!githubOrigin(cwd)) return null;
   try {
-    const args = ["pr", "view", ...(number ? [number] : []), "--json", "body"];
-    return JSON.parse(execFileSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 })).body ?? undefined;
+    const args = ["pr", "view", ...(number ? [number] : []), "--json", field];
+    return JSON.parse(execFileSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }))[field] ?? undefined;
   } catch {
     return undefined;
   }
@@ -510,7 +525,7 @@ const readyGate = (command, hidden, match, input) => {
     return turnDown(`The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}. ${edit}`, "ready");
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDown(`${why} ${edit}`, "ready");
-  const posted = postedBody(cwd, number);
+  const posted = prField(cwd, number, "body");
   if (posted === undefined) return turnDown(`\`gh pr view${number ? ` ${number}` : ""} --json body\` gave no answer, so the PR's body on GitHub is unread: run gh pr ready again once gh answers.`, "ready");
   if (posted !== null && flat(posted) !== flat(text)) return turnDown(`The PR's body on GitHub isn't ${body}, the one checked here. ${edit}`, "ready");
 
@@ -539,7 +554,7 @@ const mergeGate = (command, hidden, match, input) => {
   // a process batch, run bare from its own checkout: its log is the
   // approval (batchUnapproved)
   if (here && !elsewhere && !has(words, "-R", "--repo=") && named.length === 0 && processBatch(branchOf(cwd))) {
-    const why = batchUnapproved(cwd, input);
+    const why = (stackedOn(cwd) && offStack(cwd, prField(cwd, null, "baseRefName"), (below) => `retarget it first, \`gh pr edit --base ${below}\``)) || batchUnapproved(cwd, input);
     if (!why) return;
     return turnDown(
       `A process batch merges by the agent only when the user's verdicts in its log approve every change (the dotfiles' docs/process.md, Landing), and ${branchOf(cwd)}'s can't: ${why}. Fix that, or leave the PR for the user to merge.`,
@@ -562,6 +577,10 @@ const mergeGate = (command, hidden, match, input) => {
       `Only the user merges a ${DOTFILES} PR: no message the user typed in this session asks to merge #${number} (a relay or your own words don't count). Leave it for them to merge on GitHub, or merge it once they ask for #${number} by its number.`,
       "merge",
     );
+  // a stacked PR merges into the branch below it, where it's checked out here
+  const where = prCheckout(cwd, number);
+  const stacked = where.cwd && offStack(where.cwd, where.base, (below) => `retarget it first, \`gh pr edit ${number} --base ${below}\`, and tell the user why.`);
+  if (stacked) return turnDown(stacked, "merge");
 };
 
 // the log a process batch adds its verdicts to
