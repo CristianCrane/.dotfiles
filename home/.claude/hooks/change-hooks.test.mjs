@@ -2484,6 +2484,7 @@ describe("catch-up", () => {
   // test's; what it said (its systemMessage, or "")
   const start = ({ home }, env = {}) => {
     const ran = runHook("catch-up", { hook_event_name: "SessionStart", session_id: "s", cwd: scratchDir(), source: "startup" }, {
+      args: ["--hook"],
       env: { ...process.env, HOME: home, ...env },
     });
     assert.equal(ran.status, 0, ran.stderr);
@@ -2681,6 +2682,71 @@ describe("catch-up", () => {
     assert.match(start(indexed), /caught up/);
     assert.equal(head(indexed.repo), tip2);
     assert.equal(status(indexed.repo), "");
+  });
+
+  // rebuild's run (bare, no --hook): every outcome said in words for a
+  // rebuild, never stopping it (L217)
+  const rebuilt = ({ home }, env = {}) => {
+    const ran = runHook("catch-up", undefined, { env: { ...process.env, HOME: home, ...env } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+  };
+
+  test("rebuild's run: up to date, caught up, stuck, offline, broken: each said, exit 0", () => {
+    const state = live();
+    assert.equal(rebuilt(state), "~/.dotfiles is up to date with origin/main.");
+    const was = head(state.repo);
+    const tip = state.merged("home.nix", "{}\n");
+    assert.equal(rebuilt(state), `~/.dotfiles caught up with origin/main: 1 commit, ${was.slice(0, 7)}..${tip.slice(0, 7)}; home.nix changed: this rebuild applies it.`);
+    state.merged("c.txt", "c\n");
+    git(state.repo, "checkout", "-qb", "side");
+    assert.equal(
+      rebuilt(state),
+      "~/.dotfiles is 1 commit behind origin/main and was left as it is: it's on side, not main: once it's back on main, the next `rebuild` or session start catches it up. Building what's here.",
+    );
+    git(state.repo, "checkout", "-q", "main");
+    git(state.repo, "remote", "set-url", "origin", join(state.dir, "gone.git"));
+    assert.match(rebuilt(state), /^Couldn't reach origin \(.+\), so this goes by its last fetch\. ~\/\.dotfiles caught up with origin\/main: 1 commit, /);
+    const broken = live({ dotfiles: false });
+    symlinkSync(scratchDir(), join(broken.home, ".dotfiles"));
+    assert.match(rebuilt(broken), /^~\/\.dotfiles wasn't caught up: .+\. Building what's here\.$/);
+  });
+
+  test("rebuild's run waits for a session's run to let go of the lock", () => {
+    const state = live();
+    state.merged("c.txt", "c\n");
+    const held = join(state.repo, ".git/claude/catch-up.lock");
+    mkdirSync(held, { recursive: true });
+    const holder = spawn("sh", ["-c", `echo $ > '${held}/pid'; sleep 1; rm -rf '${held}'`]);
+    try {
+      assert.match(rebuilt(state), /caught up/);
+    } finally {
+      holder.kill();
+    }
+  });
+
+  // rebuild.sh catches up, then runs the rebuild.sh that brought (a fake
+  // sudo stands for nixos-rebuild)
+  test("rebuild.sh catches ~/.dotfiles up, then builds from the new rebuild.sh", () => {
+    const state = live();
+    const hooks = join(state.repo, "home/.claude/hooks");
+    mkdirSync(hooks, { recursive: true });
+    copyHooks(hooks);
+    copyFileSync(join(HOOKS, "../../../rebuild.sh"), join(state.repo, "rebuild.sh"));
+    git(state.repo, "add", "-A");
+    git(state.repo, "commit", "-qm", "rebuild");
+    git(state.repo, "push", "-q", "origin", "main");
+    git(join(state.dir, "other"), "pull", "-q", "origin", "main");
+    const script = readFileSync(join(HOOKS, "../../../rebuild.sh"), "utf8").replace(/^exec sudo /m, "echo new rebuild.sh\nexec sudo ");
+    state.merged("rebuild.sh", script);
+    const { bin, log } = fakeCommand("sudo", "");
+    const ran = spawnSync("bash", [join(state.home, ".dotfiles/rebuild.sh"), "wsl"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: state.home, PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^~\/\.dotfiles caught up with origin\/main: 1 commit, .*\nnew rebuild\.sh\n$/);
+    assert.equal(readFileSync(log, "utf8"), `nixos-rebuild switch --flake ${state.home}/.dotfiles#wsl\n`);
   });
 });
 
