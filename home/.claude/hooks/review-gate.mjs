@@ -443,11 +443,12 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
 // the text a heredoc writes into `file` (`cat > <file> <<'EOF'`) in a
 // simple command before `before`, the gh command's start, or undefined:
 // the gate runs before the command, so that file isn't written yet
-// (.dotfiles#49's first ask, L231)
+// (.dotfiles#49's first ask, L231). Only one that truncates (`>`, `>|`):
+// `>>` adds to what the file holds, which the heredoc alone isn't (F15)
 const heredocInto = (command, cwd, file, before) =>
   pathsOf(command, cwd)
     .filter((one) => one.start < before && one.heredocs.length === 1)
-    .findLast((one) => one.redirects.some((redirect) => /^>>?$/.test(redirect.op) && redirect.path === file))?.heredocs[0];
+    .findLast((one) => one.redirects.some((redirect) => /^>\|?$/.test(redirect.op) && redirect.path === file))?.heredocs[0];
 
 // gh pr create: the PR's branch (not a prototype, and the one checked
 // out), the review and the body's file; then, unless it opens as a draft,

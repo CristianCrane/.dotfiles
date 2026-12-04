@@ -1830,6 +1830,8 @@ test("review-gate: gh pr create reads a body its own command writes by heredoc",
   assert.match(reason(`cat > ${file} <<'EOF'\n${prBody(full, undefined, { problem: null })}EOF\ngh pr create --body-file ${file}`), /isn't in the shape .*no `\*\*Problem:\*\*`/, "the heredoc's text is what's checked");
   assert.match(reason(`gh pr create --draft --body-file ${file}\ncat > ${file} <<'EOF'\n${BODY(full)}EOF`), /^Write the PR body for /, "a heredoc after the create isn't written yet");
   assert.match(reason(`cat > /tmp/other.md <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a heredoc into another file");
+  assert.equal(reason(`cat >| ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --body-file ${file}`), null, "`>|` truncates as `>` does");
+  assert.match(reason(`cat >> ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "`>>` appends to what the file holds, so the heredoc isn't the body (F15)");
 });
 
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
