@@ -5242,8 +5242,8 @@ describe("skills-back", () => {
     ];
     assert.equal(
       back(rows, { agent: "a1" }).text,
-      'Before this compaction you loaded the `change` and `ui` skills. If one isn\'t whole in your context now (missing, or ending "[... skill content truncated"), ' +
-        "invoke it again with the Skill tool before your next step. You were working from /elsewhere/.claude/skills/change/review.md and " +
+      "Before this compaction you loaded the `change` and `ui` skills. Before your next step, invoke again with the Skill tool each one that isn't whole in your context now " +
+        '(missing, or ending "[... skill content truncated"). You were working from /elsewhere/.claude/skills/change/review.md and ' +
         "/elsewhere/.claude/skills/ui/design.md: read each again unless it's whole in your context.",
     );
   });
@@ -5282,8 +5282,8 @@ describe("skills-back", () => {
     ];
     assert.equal(
       back(rows).text,
-      'Before this compaction you loaded the `mattpocock-skills:retro` and `change` skills. If one isn\'t whole in your context now (missing, or ending "[... skill content truncated"), ' +
-        "invoke it again with the Skill tool before your next step. You were working from /h/.claude/skills/change/review.md: read it again unless it's whole in your context.",
+      "Before this compaction you loaded the `mattpocock-skills:retro` and `change` skills. Before your next step, invoke again with the Skill tool each one that isn't whole in your context now " +
+        '(missing, or ending "[... skill content truncated"). You were working from /h/.claude/skills/change/review.md: read it again unless it\'s whole in your context.',
     );
   });
 

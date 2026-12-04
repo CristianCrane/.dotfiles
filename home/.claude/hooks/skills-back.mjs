@@ -48,9 +48,14 @@ const loaded = (text) => {
 const words = ({ invoked, steps }) => {
   const said = [];
   const files = [...steps.values()].flat().map(shown);
+  // and in brackets, what a skill that isn't whole looks like
+  const whole = `whole in your context now (missing, or ending "[... ${SKILL_CUT}")`;
   if (invoked.length)
     said.push(
-      `Before this compaction you loaded ${named(invoked)}. If ${invoked.length > 1 ? "one" : "it"} isn't whole in your context now (missing, or ending "[... ${SKILL_CUT}"), invoke it again with the Skill tool before your next step.`,
+      `Before this compaction you loaded ${named(invoked)}. ` +
+        (invoked.length > 1
+          ? `Before your next step, invoke again with the Skill tool each one that isn't ${whole}.`
+          : `If it isn't ${whole}, invoke it again with the Skill tool before your next step.`),
     );
   if (files.length) said.push(`You were working from ${list(files)}: read ${files.length > 1 ? "each" : "it"} again unless it's whole in your context.`);
   return said.length ? said.join(" ") : null;
