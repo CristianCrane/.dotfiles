@@ -43,6 +43,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
   argsOf,
+  atStakes,
   base,
   branchOf,
   deny,
@@ -276,14 +277,6 @@ const otherReview = (cwd, work, kind, title, letter, pass) => {
     return { path, reason: `its header has no commit and count: its first line reads \`# ${title}: <branch> @ <short sha>, ${pass}, <r> to recheck\`` };
   if (!onBranch(cwd, sha)) return { path, reason: `it read ${sha}, no commit on this branch` };
   return { path, ok: true, text, ids: idsOf(text, letter), toRecheck };
-};
-// whether the survey's `Stakes:` names money, sign-in or security (the
-// `change` skill, Survey); a survey with no such line (a dictated one)
-// isn't at stakes
-const atStakes = (cwd, work) => {
-  const path = stateFile(cwd, "survey", work.key);
-  const stakes = existsSync(path) ? readFileSync(path, "utf8").match(/^Stakes:\s*(.*)$/m)?.[1] : undefined;
-  return stakes !== undefined && !/^none\b/.test(stakes);
 };
 // the branch's UX review, which a PR body with Before / after needs, and
 // the critical review, which a survey at stakes needs. It went unread here

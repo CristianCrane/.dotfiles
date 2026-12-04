@@ -381,6 +381,15 @@ export const stateFile = (cwd, kind, key) => {
   return path;
 };
 
+// whether the survey's `Stakes:` names money, sign-in or security (the
+// `change` skill, Survey); a survey with no such line (a dictated one)
+// isn't at stakes
+export const atStakes = (cwd, work) => {
+  const path = stateFile(cwd, "survey", work.key);
+  const stakes = existsSync(path) ? readFileSync(path, "utf8").match(/^Stakes:\s*(.*)$/m)?.[1] : undefined;
+  return stakes !== undefined && !/^none\b/.test(stakes);
+};
+
 // the checked-out commit's full sha; "" before the first commit
 const headSha = (cwd) => {
   try {
