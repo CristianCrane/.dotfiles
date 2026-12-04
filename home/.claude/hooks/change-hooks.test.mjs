@@ -1942,9 +1942,11 @@ test("dictated: a settings change the user typed out skips the reviews, and noth
   assert.match(editTo(setUp({ origin: { kind: "peer", from: "a1" }, isMeta: true }), deny("Skill(x:pr)")), /isn't in a message the user typed/);
   assert.match(editTo(setUp({ survey: `dictated: "${SAID}" .claude/settings.json\nPlan: none\n` }), deny("Skill(x:pr)")), /has no plan review/);
 
-  // committed, it needs no review to leave draft
+  // committed, it needs no review to leave draft, only its body (L215)
   writeFileSync(join(plain.repo, ".claude/settings.json"), json(deny("Skill(x:pr)")));
   git(plain.repo, "commit", "-qam", "deny");
+  assert.match(run("review-gate", plain, { command: "gh pr ready" }), /^Write the PR body for /);
+  write(plain.repo, "pr-body", prBody(git(plain.repo, "rev-parse", "HEAD"), "Review: none, dictated\n"));
   assert.equal(run("review-gate", plain, { command: "gh pr ready" }), null, "a dictated change has no review to wait for");
   writeFileSync(join(plain.repo, ".claude/settings.json"), json({ ...deny("Skill(x:pr)"), env: { A: "1" } }));
   git(plain.repo, "commit", "-qam", "env");
