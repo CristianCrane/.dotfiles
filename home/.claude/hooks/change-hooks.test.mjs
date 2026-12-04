@@ -646,6 +646,8 @@ const STATES = {
       // a design is fixed in place, with no commit: its own count opens its pass
       passDesign:{ "ux-review-design": "# UX review: feature @ abc1234, first pass, 1 to recheck\n" },
       passDesignDone: { "ux-review-design": "# UX review: feature @ abc1234, pass 2, 0 to recheck\n" },
+      // L213: a change with a path map names it in its design review's brief
+      designMapped: { paths: "- Bill: refunded → the Refunds heading\n" },
       passCriticalPlan: { "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
       // L210: a critical plan pass names the survey's Design it reads, and
       // runs again only on one changed since
@@ -976,6 +978,10 @@ const CASES = [
   ["passUx", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesignDone", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["designMapped", "ux-reviewer: design, map <out>/paths-feature.md, output <out>/ux-review-design-feature.md", THROUGH],
+  ["designMapped", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /^The change has a path map, \/.*\/paths-feature\.md: name it in the design review's prompt/],
+  ["designMapped", "ux-reviewer: paths, map <out>/paths-feature.md, output <out>/ux-review-paths-feature.md", THROUGH],
+  ["designMapped", "ux-reviewer: shots, output <out>/ux-review-feature.md", THROUGH],
   ["passCriticalPlan", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass of the survey's Design, and a plan pass runs again only on a Design changed since/],
   ["criticalFirst", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],

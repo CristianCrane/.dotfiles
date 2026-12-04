@@ -49,6 +49,12 @@ const pastCap = (type, prompt) => {
   // the change-reviewer's prompt names the plan review too, in a round
   const out = outputs.find((one) => one.kind === "review") ?? outputs[0];
   if (!out) return `The ${type}'s prompt names no output path (${REVIEW_KINDS[type].map((kind) => `${kind}-…`).join(" or ")} beside the survey, absolute): name it, as the \`change\` skill says, so this gate can read its passes.`;
+  // a design review reads the change's whole path map, so a mapped state
+  // no shot shows is its finding (L213; empire-cleaning #601 and #599, a
+  // design review briefed on one screen of the change's two)
+  const map = out.kind === "ux-review-design" && out.path.replace("/ux-review-design-", "/paths-");
+  if (map && existsSync(map) && !String(prompt).includes(map))
+    return `The change has a path map, ${map}: name it in the design review's prompt, so the review reads every state it maps, and one no shot shows is a finding (the \`change\` skill's Design review).`;
   const pass = passOf(out.path);
   // a critical plan pass reads the survey's Design as it is now, named in
   // its prompt for its header (L210), and runs again only on a Design

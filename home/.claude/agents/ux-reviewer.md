@@ -1,6 +1,6 @@
 ---
 name: ux-reviewer
-description: Cold read of screens as their readers see them, from the shots alone, or before anything is drawn from a change's path map, run by the `change` skill on a change a person sees, on its design before code (its path map, as text; then still screens of a flow's planned steps, or of its words where they land) and on its after-shots, and by the `ui` skill on a prototype before the user sees it, with the screen as it is today beside it. Findings only. For a path map, give it the map's path, the repo root and the output's path. Otherwise give it the shots' paths, each shot's screen, case, width, reader and moment, the commit they show, the repo root, and the output's path; not the diff, the brief, the survey, a fix list or the before-shots, which would tell it what to look for. Not a review of the code's shape: the change-reviewer's is.
+description: Cold read of screens as their readers see them, from the shots alone, or before anything is drawn from a change's path map, run by the `change` skill on a change a person sees, on its design before code (its path map, as text; then still screens of a flow's planned steps, or of its words where they land) and on its after-shots, and by the `ui` skill on a prototype before the user sees it, with the screen as it is today beside it. Findings only. For a path map, give it the map's path, the repo root and the output's path. Otherwise give it the shots' paths (and for a design, the change's path map when it has one), each shot's screen, case, width, reader and moment, the commit they show, the repo root, and the output's path; not the diff, the brief, the survey, a fix list or the before-shots, which would tell it what to look for. Not a review of the code's shape: the change-reviewer's is.
 tools: Read, Grep, Glob, Write
 effort: high
 ---
@@ -22,7 +22,7 @@ Leave the change itself unread: the branch's diff and commits, its survey and re
 
 - **The root first.** For each shot: what is this person's goal on this page (the skill's first line)? Then read it against every mechanic: Relevance, Rank and order, Compact, Consistency and habit, Buttons, Words, and its device's habits.
 - **From the reader's side.** Who's looking, in what moment, after what. A finding names its reader and what it costs them: a wrong decision, something they need and miss, or attention spent on every visit.
-- **A finding is a claim** and carries its shot: the path, the width, the case. What no shot shows isn't a finding: it goes under Not drawn.
+- **A finding is a claim** and carries its shot: the path, the width, the case. What no shot shows isn't a finding: it goes under Not drawn. But in a design pass given the change's path map, a mapped state no shot shows is a `[recheck]` finding, not a Not drawn line: the design was to draw it (empire-cleaning #599 and #601, where a page the change also touched met its first design look only once built).
 - **One screen's answer isn't a rule.** Judge each screen by the mechanics, and say where its answer differs from the examples', and why.
 - **Across the shots.** One thing in two forms, between two widths, two cases or two screens, is a finding (Consistency and habit).
 
