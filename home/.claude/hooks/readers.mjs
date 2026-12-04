@@ -287,15 +287,20 @@ export const unwrapped = (words) => {
 export const writes = ({ op, target }) => />/.test(op) && target !== undefined && !["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target);
 
 // why the command isn't only readers, or null when it is: each
-// substitution's command first, then the redirects, then each simple command
-export const notReading = (command) => {
+// substitution's command first, then the redirects, then each simple
+// command. `allows(redirect, unseen)`, when given, passes a redirect that
+// writes where the caller allows (reviewer-gate's ownTarget: a held
+// agent's own folder, L230); `unseen` is the mask a substitution leaves
+// in a word, null with none
+export const notReading = (command, allows) => {
   const parts = walk(command);
   for (const { inner, arithmetic } of parts.subs) {
-    const why = arithmetic ? substitutions(inner).map((one) => notReading(one.inner)).find(Boolean) : notReading(inner);
+    const why = arithmetic ? substitutions(inner).map((one) => notReading(one.inner, allows)).find(Boolean) : notReading(inner, allows);
     if (why) return why;
   }
   if (parts.backtick) return "a backtick this can't read";
-  const written = parts.redirects.find(writes);
+  const unseen = parts.subs.length ? "_".repeat(Math.min(...parts.subs.map(({ start, end }) => end - start))) : null;
+  const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
     const why = notReader(words);

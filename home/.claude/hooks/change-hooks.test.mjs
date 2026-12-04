@@ -1395,6 +1395,38 @@ test("reviewer-gate: the repeats-labeller and repeats-finder write only under th
   }
 });
 
+// L230: every held agent writes scratch files in its own folder, by an
+// edit or a redirect, as SubagentStart tells it to; its output written
+// there is turned down, naming where it goes. A target hidden by a `$`
+// or a substitution, or relative, still isn't read as its folder
+test("reviewer-gate: a held agent writes scratch files in its own folder, but not its output", () => {
+  const home = scratchDir();
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  for (const agent_type of ["change-reviewer", "ux-reviewer", "curator", "process-reviewer", "repeats-labeller", "repeats-finder", "critical-reviewer"]) {
+    const run = (tool_input) => {
+      const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type, scratchpad_dir: root, tool_input }, { env: { ...process.env, HOME: home } });
+      return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+    };
+    assert.equal(run({ file_path: join(own, "notes.md"), content: "a list\n" }), "", agent_type);
+    assert.equal(run({ command: `rg -n x ${home} > ${own}/hits.txt 2>&1` }), "", agent_type);
+    assert.equal(run({ command: `git log --oneline | head -5 >> ${own}/log.txt` }), "", agent_type);
+    for (const header of ["# Change review: feature @ abc1234, round 1, 0 to recheck", "# UX review: feature @ abc1234, pass 1, 0 to recheck", "# Process review: o/r#7, x", "# Curator: fast path, 2026-12-04"])
+      assert.match(run({ file_path: join(own, "review.md"), content: `${header}\n` }), new RegExp(`^${own}/review\\.md opens with \`# [A-Za-z ]+:\`: it's your output, not a scratch file\\. The ${agent_type} writes it as `), `${agent_type}: ${header}`);
+    assert.equal(run({ file_path: join(own, "review.txt"), content: "# Change review: x @ abc1234, round 1\n" }), "", "only a .md reads as output");
+    assert.match(run({ file_path: join(root, "x.md"), content: "x" }), new RegExp(`, and scratch files in its own folder, ${own}\\. .* isn't one\\.`), agent_type);
+  }
+  const run = (command) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", scratchpad_dir: root, tool_input: { command } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  for (const command of [`rg x > ${root}/x.txt`, `rg x > $D/x.txt`, `rg x > ${own}/$(echo a).txt`, "rg x > hits.txt", `rg x > ${own}/../x.txt`])
+    assert.match(run(command), /^The change-reviewer runs only commands that read: .*, or a file in your own scratch folder, at most\. Here `>/, command);
+  // with no scratch folder given, a redirect stays a write
+  const bare = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", tool_input: { command: `rg x > ${own}/x.txt` } });
+  assert.match(JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason, /writes a file/);
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1472,7 +1504,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     assert.match(said, why, command);
   }
   for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
-    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and scratch files in its own folder, ${own}\\. `), file_path);
   // a plan pass's header records the Design it read, by Write or Edit
   // (round 1's F10: one without it turned off L210's wait and cap)
   const review = join(claude, "critical-review-feature.md");

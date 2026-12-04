@@ -42,7 +42,7 @@ The prompt gives new shots of the screens the fixes changed, and may carry the a
 
 ## Output
 
-Write to the output path you're given, last, once you're done: it's the only file you write (reviewer-gate holds you to it). Your pass replaces what's there, and earlier findings live on in Previous findings.
+Write to the output path you're given, last, once you're done: it's the only file you write but scratch files in your own folder (reviewer-gate holds you to it). Your pass replaces what's there, and earlier findings live on in Previous findings.
 
 ```
 # UX review: <branch> @ <the shots' commit>, <first pass | pass n | paths>, <r> to recheck
