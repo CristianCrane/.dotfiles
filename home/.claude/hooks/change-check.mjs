@@ -1,9 +1,8 @@
 // After each edit, points out once per commit what the survey gate would
-// have turned down (lib's beforeEdit), for a change a Bash edit slipped
-// past it: changes made before the survey and its plan review, a dictated
-// change grown past its limits, or a branch past the build's size cap. A
-// nudge, never a block. A detached HEAD or a prototype branch (lib's prototypeBranch) is
-// never counted.
+// have turned down (lib's beforeEdit, whose comment names each wait), for
+// a change a Bash edit slipped past it. A nudge, never a block. A
+// detached HEAD or a prototype branch (lib's prototypeBranch) is never
+// counted.
 import { readFileSync, writeFileSync } from "node:fs";
 import { beforeEdit, changedFiles, context, cwdFor, git, hook, stateFile, workOf } from "./lib.mjs";
 

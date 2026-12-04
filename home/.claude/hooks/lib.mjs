@@ -636,8 +636,11 @@ export const dictatedHolds = (cwd, work, input, pending) => {
   }
 };
 
-// what an edit waits for: the survey, then the plan review (unless the
-// change is dictated and holds); `missing` says the first one not done yet.
+// what an edit waits for, in this order: the survey; its plan review
+// (unless the change is dictated and holds); the user's ruling on each
+// finding marked theirs (userCallsMissing, L208); at stakes, the critical
+// plan pass of the Design as it is now (designMissing, L210); and the
+// build's size cap (pastCap). `missing` says the first one not done yet.
 // On main in a checkout whose origin is on GitHub no survey is enough: a
 // change there reaches main by PR (`branchFirst`), and edits made on main
 // would leave the checkout diverged from it. A file git ignores there reaches
