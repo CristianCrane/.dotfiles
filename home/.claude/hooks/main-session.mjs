@@ -53,7 +53,8 @@ const git = (dir, args, encoding = "utf8") => {
   throw new Error(said ?? ran.error?.message ?? "git failed");
 };
 
-// "a", "a and b", "a, b and c" ("or" for `and`: "a or b")
+// "a", "a and b", "a, b and c" ("or" for `and`: "a or b"): lib.mjs's
+// `list`, copied, as this file imports nothing of ours (above)
 const list = (items, and = "and") =>
   items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}`;
 

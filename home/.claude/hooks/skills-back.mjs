@@ -20,14 +20,12 @@
 // is silent when no skill was loaded and no step file read.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { context, hook } from "./lib.mjs";
+import { context, hook, list } from "./lib.mjs";
 import { agentTranscript, restoresOf, SKILL_CUT } from "./steps.mjs";
 
 // only the lines restoresOf can use are parsed: a builder's transcript runs to 77 MB
 const KEEP = /"name":"(?:Skill|Read)"|"invoked_skills"|<command-name>/;
 
-// "a", "a and b", "a, b and c"
-const list = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 const named = (names) => `the ${list(names.map((name) => `\`${name}\``))} skill${names.length > 1 ? "s" : ""}`;
 const shown = (path) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
 

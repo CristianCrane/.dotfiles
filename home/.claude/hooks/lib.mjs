@@ -39,6 +39,10 @@ export const projectOf = (cwd) => {
 
 export const lines = (text) => text.split("\n").filter(Boolean);
 
+// "a", "a and b", "a, b and c" ("or" for `and`: "a or b")
+export const list = (items, and = "and") =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}`;
+
 // a JSONL file's text as its rows, and how many of its lines couldn't be
 // read (cut short by a crash, or a run of NULs, as a WSL crash leaves)
 export const jsonLines = (text) => {
