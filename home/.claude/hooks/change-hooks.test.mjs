@@ -3517,8 +3517,9 @@ describe("usage", () => {
       "builder",
     );
     const said = run(["--agent", "a1"]).stdout.split("\n");
-    assert.ok(said.includes("- **Skills a compaction lost:** the `ui` skill, not brought back once and cut short once, loaded again once; the `change` skill, not brought back once and cut short once, loaded again each time."), said.join("\n"));
-    assert.ok(said.includes("- **Its agents lost skills at a compaction:** code review (plan): the `change` skill, not brought back once, never loaded again."), said.join("\n"));
+    assert.ok(said.includes("- **3 compactions:** 3m; 2 of them lost skills (1 didn't bring back `change` or `ui`, 1 cut `change` and `ui` short), loaded again each time (1 in part)."), said.join("\n"));
+    assert.ok(said.includes("- **Skills loaded:** `change`, `ui`."), said.join("\n"));
+    assert.ok(said.includes("- **Its agents lost skills at a compaction:** code review (plan): 1 compaction, didn't bring back `change`, never loaded again."), said.join("\n"));
     // a compaction that lost nothing, or a row recorded before compactions held `skills`: no bullet
     const quiet = scratch();
     quiet.agent("q1", [skill("q1a", -10, "change"), boundary(-9), back(-9, { change: false }), ls("q1b", -8)], { description: "Quiet", spawnDepth: 1 }, "builder");

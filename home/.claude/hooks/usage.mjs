@@ -130,7 +130,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, lock, projectOf, unread } from "./lib.mjs";
+import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, list, lock, projectOf, unread } from "./lib.mjs";
 import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
@@ -539,24 +539,37 @@ const turned = (items, waits = []) =>
     .sort((a, b) => b.n - a.n || Math.max(0, ...b.lost) - Math.max(0, ...a.lost))
     .map(({ about, n, lost, never }) => `${about} ${times(n)}${lost.length ? ` (retried after ${lost.map(duration).join(", ")})` : ""}${never ? `, ${never === n ? "" : `${never} `}never retried` : ""}`)
     .join("; ");
-// The skills `compactions` lost (each one's `skills`, steps.mjs's profileOf),
-// a skill a part: "the `change` skill, not brought back 3 times and cut
-// short 5, loaded again 6 times". The skills never loaded again lead, then
-// those loaded again some times, then each time. Empty when none was lost
-// (or the row was recorded before compactions held `skills`)
-const skillsLost = (compactions) =>
-  [...Map.groupBy(compactions.flatMap((item) => item.skills ?? []), (skill) => skill.name)]
-    .map(([name, all]) => {
-      const gone = all.filter((skill) => skill.how === "gone").length;
-      const cut = all.length - gone;
-      const again = all.filter((skill) => skill.again).length;
-      const how = [gone && `not brought back ${times(gone)}`, cut && `cut short ${gone && cut > 2 ? cut : times(cut)}`].filter(Boolean).join(" and ");
-      const back = !again ? "never loaded again" : all.length === 1 ? "loaded again after it" : again === all.length ? "loaded again each time" : `loaded again ${times(again)}`;
-      return { rank: !again ? 0 : again < all.length ? 1 : 2, text: `the \`${name}\` skill, ${how}, ${back}` };
-    })
-    .sort((a, b) => a.rank - b.rank)
-    .map(({ text }) => text)
-    .join("; ");
+// What `compactions` did to the skills loaded before them (each one's
+// `skills`, steps.mjs's profileOf), the compactions alike said once: "each
+// lost skills (4 cut `change` short, 3 didn't bring back `change` or
+// `testing`), never loaded again". Empty when none lost one (or the row was
+// recorded before compactions held `skills`)
+const skillsLost = (compactions) => {
+  const lossy = compactions.filter((item) => item.skills?.length);
+  if (!lossy.length) return "";
+  const named = (skills, and) => list(skills.map(({ name }) => `\`${name}\``), and);
+  const what = (skills) => {
+    const cut = skills.filter((skill) => skill.how === "cut");
+    const gone = skills.filter((skill) => skill.how === "gone");
+    return [cut.length && `cut ${named(cut)} short`, gone.length && `didn't bring back ${named(gone, "or")}`].filter(Boolean).join(" and ");
+  };
+  const alike = [...Map.groupBy(lossy, (item) => what(item.skills))];
+  const n = lossy.length;
+  const which = n === compactions.length ? (n === 1 ? "" : "each ") : `${n} of them `;
+  const lost = alike.length === 1 ? `${which}${alike[0][0]}` : `${which}lost skills (${alike.map(([text, list]) => `${list.length} ${text}`).join(", ")})`;
+  // again: compactions whose lost skills were all loaded again; some: some of them
+  const again = lossy.filter((item) => item.skills.every((skill) => skill.again)).length;
+  const some = lossy.filter((item) => item.skills.some((skill) => skill.again)).length - again;
+  const back =
+    again + some === 0
+      ? "never loaded again"
+      : again === n
+        ? n === 1 ? "loaded again after it" : "loaded again each time"
+        : again + some === n
+          ? !again ? `some loaded again ${n === 1 ? "after it" : "each time"}` : `loaded again each time (${some} in part)`
+          : `loaded again after ${again + some} of ${n}${some ? ` (${some} in part)` : ""}`;
+  return `${lost}, ${back}`;
+};
 
 // the passes "Review passes" groups a pass with: its reviewer's, and a
 // ux-reviewer's by what it looked at but shots
@@ -743,7 +756,7 @@ const summary = (id, { agents, steps }) => {
   const slipped = [...Map.groupBy(slips, (item) => item.about)].sort((a, b) => b[1].length - a[1].length).map(([about, list]) => `${about.replace(/\.$/, "")} ${times(list.length)}`).join("; ");
   add(null, plural(slips.length, "slip"), slips.length && slipped);
   const compactions = of("compaction");
-  add(null, plural(compactions.length, "compaction"), compactions.length && duration(sumOf(compactions, "ms")));
+  add(null, plural(compactions.length, "compaction"), compactions.length && [duration(sumOf(compactions, "ms")), skillsLost(compactions)].filter(Boolean).join("; "));
   const messages = of("message");
   add(null, plural(messages.length, "message", "messages") + " mid-task", messages.length && listed(`from ${[...new Set(messages.map((item) => (item.sender ? `the ${item.sender}` : "its caller")))].join(" and ")}`, afterPR(messages)));
   // a row recorded before 2026-12-02 calls a signal a lesson
@@ -752,10 +765,9 @@ const summary = (id, { agents, steps }) => {
   const prs = of("pr");
   add(null, "The PR", prs.length && [...Map.groupBy(prs, (item) => `${item.action} ${item.number ?? ""}`)].map(([, list]) => `${{ create: "opened", edit: "edited", ready: "marked ready" }[list[0].action]}${list[0].number ? ` #${list[0].number}` : ""}${list.length > 1 ? ` ${times(list.length)}` : ""}`).join(", "));
   const skills = of("skill");
-  add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => item.name))].join(", "));
+  add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => `\`${item.name}\``))].join(", "));
   const theirs = below.flatMap((agent) => (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : [])).filter((item) => item.what === "turned down");
   add(null, `Its agents were turned down ${times(theirs.length)}`, theirs.length && turned(theirs));
-  add(null, "Skills a compaction lost", skillsLost(compactions));
   // each agent below by the name "Review passes" gives it, else its type
   const whoIs = (agent) => {
     const item = items.find((one) => one.agent === agent);
@@ -763,9 +775,9 @@ const summary = (id, { agents, steps }) => {
     return `${(DOING[passKey(item)] ?? [item.reviewer])[0]} (${passName(item, steps.get(agent)?.findings, reviews)})`;
   };
   const theirsLost = below
-    .map((agent) => [agent, skillsLost((Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : []).filter((item) => item.what === "compaction"))])
-    .filter(([, text]) => text)
-    .map(([agent, text]) => `${whoIs(agent)}: ${text}`);
+    .map((agent) => [agent, (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : []).filter((item) => item.what === "compaction")])
+    .filter(([, theirs]) => skillsLost(theirs))
+    .map(([agent, theirs]) => `${whoIs(agent)}: ${plural(theirs.length, "compaction")}, ${skillsLost(theirs)}`);
   add(null, "Its agents lost skills at a compaction", theirsLost.join("; "));
 
   const ordered = [...bullets.filter(([cost]) => cost !== null).sort((a, b) => b[0] - a[0]), ...bullets.filter(([cost]) => cost === null)];
