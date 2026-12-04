@@ -46,7 +46,10 @@
 // F15 lists each). Closing the first would turn down `git diff $mb`. In
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
 // a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
-// either.
+// either. And since a held reviewer writes in its own folder (L230), a
+// reader can run what it wrote there: a git config in a repo there
+// (`diff.external`, `core.pager`) runs under `git -C <own>/r diff`
+// (round 1 F13, by git-config(1), not run).
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
