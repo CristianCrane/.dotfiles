@@ -115,10 +115,7 @@
 // keeps every reading so that two in one window can be set against the
 // ledger's tokens between them. What is known to skew it:
 // - WEIGHTS takes the plan to count tokens as API prices do, which nobody
-//   has confirmed, and leaves the model out: a Haiku workstream beside an
-//   Opus ledger would read about 5 times high. Small while one model is
-//   nearly all of the ledger (claude-opus-5-5 was 98.3% of its weighted
-//   tokens on 2026-11-11).
+//   has confirmed.
 // - Use on other devices is in the used % and not in the ledger, so every
 //   share here reads high by that much.
 // - A session or agent still running has no rows for its tokens since its
@@ -139,14 +136,34 @@ import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
 const COUNTS = ["cacheRead", "cacheWrite", "output", "input"];
-// what a token of each kind costs beside an input token, at API prices: a
-// cache write at the 5-minute cache's rate, and its 1-hour part at that
-// cache's. A cache read is 0.05 on Opus 5.5 (platform.claude.com/docs/en/about-claude/pricing:
-// "Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at
-// 0.05x the base input price"), and the plan's own readings fit it best: used %
-// against weighted tokens over 77 half-hour bins on 10 days, rms 0.95 at 0.05
-// against 1.18 at 0.1 (the 2026-11-22 usage audit; process-log L152)
-const WEIGHTS = { cacheRead: 0.05, cacheWrite: 1.25, cacheWrite1h: 2, output: 5, input: 1 };
+// what a token of each kind costs beside an Opus 5.5 input token, at each
+// model's API prices ($/MTok, platform.claude.com/docs/en/about-claude/pricing,
+// read 2026-12-04): input, a 5-minute cache write, a 1-hour one, a cache hit,
+// output. Haiku 5.5's prices step up for a prompt over 100k tokens. A model
+// the table doesn't know weighs as Opus. Opus's cache hit at 0.05 of its input
+// fits the plan's own readings best: used % against weighted tokens over 77
+// half-hour bins on 10 days, rms 0.95 at 0.05 against 1.18 at 0.1 (the
+// 2026-11-22 usage audit; process-log L152)
+const PRICES = {
+  "claude-opus-5-5": [4, 5, 8, 0.2, 20],
+  "claude-sonnet-5-5": [2, 2.5, 4, 0.1, 10],
+  "claude-haiku-5-5": [0.1, 0.125, 0.2, 0.01, 0.5],
+  "claude-haiku-5-5 long": [0.5, 0.625, 1, 0.05, 2.5],
+  "claude-fable-5-2": [8, 10, 16, 0.2, 40],
+  "claude-fable-5-1": [10, 12.5, 20, 0.25, 50],
+};
+const LONG = 100_000;
+const WEIGHTS = Object.fromEntries(
+  Object.entries(PRICES).map(([model, prices]) => {
+    const [input, cacheWrite, cacheWrite1h, cacheRead, output] = prices.map((price) => price / PRICES["claude-opus-5-5"][0]);
+    return [model, { input, cacheWrite, cacheWrite1h, cacheRead, output }];
+  }),
+);
+const weightsOf = (row) => {
+  const prompt = row.prompt ?? row.input + row.cacheRead + row.cacheWrite;
+  const model = prompt > LONG && WEIGHTS[`${row.model} long`] ? `${row.model} long` : row.model;
+  return WEIGHTS[model] ?? WEIGHTS["claude-opus-5-5"];
+};
 const READINGS = join(USAGE, "windows.jsonl");
 // ~/.claude, the dotfiles' home/.claude
 const CLAUDE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -304,11 +321,17 @@ const windowsNow = () => {
   });
 };
 
-// what a message cost, in input tokens; a row with no split (recorded
-// before it) is weighed by who wrote it, as the header says
-export const cost = (row) =>
-  COUNTS.reduce((sum, count) => sum + row[count] * WEIGHTS[count], 0) +
-  (row.cacheWrite1h ?? (row.agent ? 0 : row.cacheWrite)) * (WEIGHTS.cacheWrite1h - WEIGHTS.cacheWrite);
+// what a message cost, in Opus 5.5 input tokens, by its model (`prompt`,
+// when given, is the prompt its tokens answered, for Haiku's long-prompt
+// prices); a row with no split (recorded before it) is weighed by who wrote
+// it, as the header says
+export const cost = (row) => {
+  const weights = weightsOf(row);
+  return (
+    COUNTS.reduce((sum, count) => sum + row[count] * weights[count], 0) +
+    (row.cacheWrite1h ?? (row.agent ? 0 : row.cacheWrite)) * (weights.cacheWrite1h - weights.cacheWrite)
+  );
+};
 
 const weighed = (rows) => rows.reduce((sum, row) => sum + cost(row), 0);
 

@@ -3352,6 +3352,31 @@ describe("usage", () => {
     );
   });
 
+  test("cost: a row weighed by its model's API prices, in Opus 5.5 input tokens", () => {
+    const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`);
+    const row = { input: 1000, cacheRead: 10_000, cacheWrite: 1000, cacheWrite1h: 0, output: 100 };
+    // Opus 5.5: 1000 + 10,000 × 0.05 + 1000 × 1.25 + 100 × 5
+    near(cost({ ...row, model: "claude-opus-5-5" }), 3250);
+    near(cost({ ...row, model: "claude-sonnet-5-5" }), 1625);
+    near(cost({ ...row, model: "claude-fable-5-2" }), 6000);
+    near(cost({ ...row, model: "claude-fable-5-1" }), 7500);
+    // Haiku's prices step up past a 100k-token prompt
+    near(cost({ ...row, model: "claude-haiku-5-5" }), 93.75);
+    near(cost({ ...row, cacheRead: 200_000, model: "claude-haiku-5-5" }), 2843.75);
+    near(cost({ input: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, prompt: 200_000, model: "claude-haiku-5-5" }), 62.5);
+    // a 1-hour write at its own price; a model the table doesn't know weighs as Opus
+    near(cost({ ...row, cacheWrite1h: 1000, model: "claude-sonnet-5-5" }), 500 + 250 + 1000 + 250);
+    near(cost({ ...row, model: "claude-next-9" }), 3250);
+    near(cost(row), 3250);
+    // a step's tokens carry its model, and its output the prompt it answered
+    const { steps: [step] } = steps.callsOf(
+      [{ type: "assistant", timestamp: now, message: { id: "h1", model: "claude-haiku-5-5", content: [], usage: { input_tokens: 0, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 0, output_tokens: 100 } } }],
+      cost,
+    );
+    near(step.reread, 2500);
+    near(step.output, 62.5);
+  });
+
   test("--week: the week's measures beside the week before's, each message weighed by its cache", () => {
     const { agent, session, windows, gh, home } = scratch();
     // main: 1M cache read and 100k 1-hour writes, 250k weighted; a1 175k with 5-minute writes; b1's row
