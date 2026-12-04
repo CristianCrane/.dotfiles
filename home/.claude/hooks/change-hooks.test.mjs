@@ -3231,7 +3231,9 @@ describe("usage", () => {
     const window = (used_percentage, resets_at) => ({ used_percentage, resets_at });
     for (const [limits, windows] of [
       // the line the user agreed to
-      [{ five_hour: window(18, 1796408400), seven_day: window(54, 1796616000) }, " | 5h: 18% (1:20 PM) | week: 54% (Sun 11:00 PM)"],
+      [{ five_hour: window(18, 1796408400), seven_day: window(54, 1796554800) }, " | 5h: 18% (1:20 PM) | week: 54% (Sun 6:00 AM)"],
+      // a reset late in New York's day is still that day there, not UTC's next
+      [{ seven_day: window(54, 1796616000) }, " | week: 54% (Sun 11:00 PM)"],
       // as the docs' example has them: fractions round as ctx does, a half to the even number
       [{ seven_day: window(41.2, 1794740400), five_hour: window(23.5, 1794389400) }, " | 5h: 24% (4:30 AM) | week: 41% (Sun 6:00 AM)"],
       [{ five_hour: window(2.5, 1794389400) }, " | 5h: 2% (4:30 AM)"],
