@@ -3776,7 +3776,7 @@ describe("usage", () => {
     assert.equal(prompt({ agent_id: "x" }), "");
     assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
     const said = prompt();
-    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time/);
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time.* and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed\.$/);
     // the user's call of 2026-12-02: the next message, in this session or another, hears nothing new
     assert.equal(prompt(), "");
     assert.equal(prompt({ session_id: "s10" }), "");
