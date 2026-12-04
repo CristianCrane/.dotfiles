@@ -54,6 +54,7 @@ import { availableParallelism, homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as lib from "./lib.mjs";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
@@ -1882,6 +1883,44 @@ test("dictated: a settings change the user typed out skips the reviews, and noth
   writeFileSync(join(plain.repo, ".claude/settings.json"), json({ ...deny("Skill(x:pr)"), env: { A: "1" } }));
   git(plain.repo, "commit", "-qam", "env");
   assert.match(run("review-gate", plain, { command: "gh pr ready" }), /its survey is dictated, but it changes `env\.A`/);
+});
+
+// L208: a finding the plan or critical review marks `[the user's]` holds
+// edits outside the git dir until the user rules on it in words they typed
+// in this session, recorded on the survey's line for it or the review's;
+// nothing else in a review holds them
+test("survey-gate: a `[the user's]` finding holds the build until the user rules", () => {
+  const RULING = "keep the old price for now";
+  const setUp = ({ plan = "F1. [the user's] the price rule departs from their pick — a.ts\nF2. [recheck] a missing guard — a.ts\n", critical, survey = "", said = "hi" } = {}) => {
+    const { repo, transcript } = scratchRepo({ said });
+    write(repo, "survey", `Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n${survey}`);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n## Findings\n${plan}`);
+    if (critical) write(repo, "critical-review", `# Critical review: ${BRANCH} @ abc1234, plan, 1 to recheck\n## Findings\n${critical}`);
+    return { repo, transcript };
+  };
+  const edit = ({ repo, transcript }, file = join(repo, "b.txt")) => {
+    const ran = runHook("survey-gate", { tool_input: { file_path: file, content: "x\n" }, cwd: repo, session_id: "s", transcript_path: transcript });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do; the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
+
+  const marked = setUp();
+  assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
+  assert.equal(edit(marked, stateFile(marked.repo, "survey", BRANCH)), null, "the survey's own edit goes through");
+  assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
+  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), HELD, "a ruling the user never typed");
+  assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
+  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
+  assert.equal(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: `ok, ${RULING}, thanks` })), null, "the survey's line, in their words");
+  assert.equal(
+    edit(setUp({ plan: `F1. [the user's] the price rule — a.ts\n## Previous findings\n- F1 [the user's] the price rule → ruled by the user: "${RULING}"\n`, said: RULING })),
+    null,
+    "the review's own line for it",
+  );
+  const critical = setUp({ plan: "F1. [recheck] a — a.ts\n", critical: "C1. [the user's] shown, sure: refunds go to the old card — a.ts\nC2. shown, sure: a double charge — a.ts\n" });
+  assert.match(edit(critical), /^Before this edit, the user rules on C1 in \/.*\/critical-review-feature\.md, each marked/, "a critical review's, C2 not held");
+  assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
 });
 
 // a prototype branch (the change skill's rule) skips the survey and the

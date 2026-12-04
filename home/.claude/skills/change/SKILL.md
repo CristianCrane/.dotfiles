@@ -57,7 +57,7 @@ Run the `change-reviewer` agent in **plan** mode, with the survey's path and the
 
 **At stakes**, run the `critical-reviewer` agent beside it in **plan** mode, briefed as its description says and with nothing more: the commit is the one the plan starts from, its output's path is `critical-review-…` beside the survey, and any ports it's given are a share of yours. Its findings (`C<n>`) are fixed on the survey as the plan review's are, its diff pass checks them, and Build waits for both.
 
-Post the survey in chat, then go on, unless it has Big work to ask about, or departs from what the user picked (a prototype, an option they chose): put each departure to them then, not at the PR (empire-cleaning #435: three waited from the plan review to the PR, and held it there).
+Post the survey in chat, then go on, unless it has Big work to ask about, departs from what the user picked (a prototype, an option they chose), or a review marks a finding `[the user's]`: put each to them then, not at the PR (empire-cleaning #435: three waited from the plan review to the PR, and held it there; #599: ~8M of 21M went on stand-ins for two answers the user then dropped). A `[the user's]` finding holds edits until the survey has a line naming it with `ruled by the user: "<their words>"`, as they typed them.
 
 ## 3. Design review
 

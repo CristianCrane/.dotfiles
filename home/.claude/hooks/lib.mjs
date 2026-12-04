@@ -656,6 +656,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
     };
   const plan = planReview(cwd, work.key);
   if (!plan.ok && docSweep(cwd, work, pending)) return { survey: found, missing: null };
+  const waits = () => userCallsMissing(cwd, work, found, input) ?? pastCap(cwd, work, plan, found, pending);
   if (!plan.ok) {
     const dictated = dictatedHolds(cwd, work, input, pending);
     if (dictated?.holds) return { survey: found, missing: null };
@@ -666,7 +667,43 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
         : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as the \`change\` skill's Plan review step says, with survey ${found.path} and output ${plan.path}`,
     };
   }
-  return { survey: found, missing: pastCap(cwd, work, plan, found, pending) };
+  return { survey: found, missing: waits() };
+};
+
+// A call only the user makes (L208; empire-cleaning #599, where ~8M of
+// 21M went on two stand-ins for answers the user then dropped): a finding
+// whose first line the plan or critical review marks `[the user's]` holds
+// the build until the user rules on it, in words they typed in this
+// session (userRuled): a line of the survey naming its id, or of the
+// review's own for it, carries `ruled by the user: "<their words>"`. The
+// ids still open in each review, by path. What it can't hold: an answer
+// the user gave in another session, which they say again here
+export const USERS = "[the user's]";
+export const userCallsOpen = (cwd, key, transcript) => {
+  const surveyPath = stateFile(cwd, "survey", key);
+  const survey = existsSync(surveyPath) ? lines(readFileSync(surveyPath, "utf8")) : [];
+  const ruled = (line) => line.includes(RULED) && userRuled(line.slice(line.indexOf(RULED)), transcript);
+  return [
+    ["plan-review", "F"],
+    ["critical-review", "C"],
+  ].flatMap(([kind, letter]) => {
+    const path = stateFile(cwd, kind, key);
+    if (!existsSync(path)) return [];
+    const text = readFileSync(path, "utf8");
+    const ids = idsOf(text, letter).filter(
+      (id) =>
+        findingLine(text, id).includes(USERS) &&
+        !findingLines(text, id).some(ruled) &&
+        !survey.some((line) => new RegExp(`\\b${id}\\b`).test(line) && ruled(line)),
+    );
+    return ids.length ? [{ path, ids }] : [];
+  });
+};
+const userCallsMissing = (cwd, work, found, input) => {
+  const open = userCallsOpen(cwd, work.key, input.transcript_path);
+  if (!open.length) return null;
+  const named = open.map(({ path, ids }) => `${ids.join(", ")} in ${path}`).join("; ");
+  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do; the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
 };
 
 // how a comment line starts: `#` in HASH files, `//` in SLASHES files;

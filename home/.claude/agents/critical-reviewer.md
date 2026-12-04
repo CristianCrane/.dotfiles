@@ -33,7 +33,7 @@ Read the code, the repo's design records and docs, the survey, and your own earl
 
 ## Output
 
-Write to the output path you're given, last, once you're done: your pass replaces what's there, and earlier findings live on in Previous findings. Each finding has an id, `C<n>`, run on from the highest in the file. Every finding owes a recheck, unmarked, but a later pass's `[polish]`: the header's `<r> to recheck` counts those your passes haven't seen fixed. The author copies each closing word into the PR's Change, as the `change` skill's PR body says.
+Write to the output path you're given, last, once you're done: your pass replaces what's there, and earlier findings live on in Previous findings. Each finding has an id, `C<n>`, run on from the highest in the file. Every finding owes a recheck, unmarked, but a later pass's `[polish]`: the header's `<r> to recheck` counts those your passes haven't seen fixed. Mark `[the user's]`, after its id, one only the user can settle (a departure from what they picked, a business call): the edit gate holds the build until the survey records their ruling in their words (empire-cleaning #599). The author copies each closing word into the PR's Change, as the `change` skill's PR body says.
 
 ```
 # Critical review: <branch> @ <short sha>, <plan | diff | recheck n>, <r> to recheck
