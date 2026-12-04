@@ -1813,6 +1813,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   // a label after a comma starts a part, and a backtick with no closer is
   // plain text (recheck 3 F22, F21)
   assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}, (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h},(b) open: still\n`), /^F7: open in .*: it owes a recheck/, "without its space too (recheck 4 F23)");
   assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");

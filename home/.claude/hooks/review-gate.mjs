@@ -319,10 +319,11 @@ const unclosed = (cwd, section, id, review, transcript) => {
 const saidOf = (review, id) => findingLines(review.text, id).filter((line) => arrowAt(line) >= 0).map(closingOf).at(-1);
 // a closing's parts, split at `;` or before a label, each without its
 // `(a)` / `(b), (c)` labels: `(a) fixed in 1ecdb36; (b) open: …` is two,
-// and so is `(a) fixed in 1ecdb36, (b) open: …` (recheck 3 F22)
+// and so is `(a) fixed in 1ecdb36, (b) open: …`, with or without its space
+// (recheck 3 F22, recheck 4 F23)
 const partsOf = (closing) =>
   (closing ?? "")
-    .split(/\s*;\s*|(?<!\([a-z]\),?)[,.]?\s+(?=\([a-z]\)[,\s])/)
+    .split(/\s*;\s*|(?<!\([a-z]\),?)(?:[,.]\s*|\s+)(?=\([a-z]\)[,\s])/)
     .map((part) => part.trim().replace(/^(?:\([a-z]\)[,\s]*)+/, ""));
 // whether any part of a closing still holds its finding
 const STANDS = /^(?:open|held|reopened)\b/;
