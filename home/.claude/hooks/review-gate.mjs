@@ -59,6 +59,7 @@ import {
   deny,
   dirOf,
   findingLine,
+  tagsOf,
   findingLines,
   flagsOf,
   git,
@@ -238,12 +239,23 @@ const laterPass = (path) => {
   const pass = passOf(path);
   return Boolean(pass?.recheck || pass?.pass);
 };
-const closingOf = (line) => line.split("→").at(-1).trim();
+// where a line's word begins: its last → outside a `code` span, or -1
+// (a review that quotes `→ open:` in its word isn't saying open; recheck 2
+// F18's own line)
+const arrowAt = (line) => {
+  let at = -1;
+  let code = false;
+  for (const [i, char] of [...line].entries()) {
+    if (char === "`") code = !code;
+    else if (char === "→" && !code) at = i;
+  }
+  return at;
+};
+const closingOf = (line) => [...line].slice(arrowAt(line) + 1).join("").trim();
 // whether the review marks finding `id` `[tag]`: in the tags that open
 // its line, after its id, not in its words (a finding about `[recheck]`
 // read as owing one; recheck 1 F18)
-const tagged = (review, id, tag) =>
-  findingLines(review.text, id).some((line) => (line.match(new RegExp(`^(?:- )?${id}\\.?\\s*((?:\\[[^\\]]*\\]\\s*)*)`))?.[1] ?? "").includes(`[${tag}]`));
+const tagged = (review, id, tag) => findingLines(review.text, id).some((line) => tagsOf(line, id).tags.includes(`[${tag}]`));
 // whether finding `id`'s fix in `review` (its path and text) owes a
 // recheck: in a critical review every finding but a `[polish]` one
 // (critical-reviewer.md, Output), in any other one marked `[recheck]`
@@ -265,10 +277,11 @@ const unclosed = (cwd, section, id, review, transcript) => {
   const named = section.filter((line) => new RegExp(`\\b${id}\\b`).test(line));
   if (!named.length) return "no line names it";
   const words = findingLines(review.text, id)
-    .filter((line) => line.includes("→"))
+    .filter((line) => arrowAt(line) >= 0)
     .map(wordOf);
   const whys = named.map((named) => {
     const line = closingOf(named);
+    if (holds(line)) return `its closing still holds it (\`${partsOf(line).find((part) => STANDS.test(part)).match(STANDS)[0]}\`): fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`;
     if (POLISH.test(line)) {
       if (!tagged(review, id, "polish"))
         return "`listed` and `filed in #<n>` close only a finding the review marks `[polish]`: fix this one";
@@ -299,14 +312,25 @@ const unclosed = (cwd, section, id, review, transcript) => {
 
 // the review's own last word on finding `id` of `review`, after its
 // line's last →, if any
-const saidOf = (review, id) => findingLines(review.text, id).filter((line) => line.includes("→")).map(closingOf).at(-1);
+const saidOf = (review, id) => findingLines(review.text, id).filter((line) => arrowAt(line) >= 0).map(closingOf).at(-1);
+// a closing's parts, split at `;`, each without its `(a)` / `(b), (c)`
+// labels: `(a) fixed in 1ecdb36; (b) open: …` is two
+const partsOf = (closing) => (closing ?? "").split(";").map((part) => part.trim().replace(/^(?:\([a-z]\)[,\s]*)+/, ""));
+// whether any part of a closing still holds its finding
+const STANDS = /^(?:open|held|reopened)\b/;
+const holds = (closing) => partsOf(closing).some((part) => STANDS.test(part));
+// the `fixed in <sha>` a review's word `said` opens with, its first part's
+// (recheck 2 F19: one quoted further on, `reopened: g undoes what was fixed
+// in X`, isn't its word)
+const fixedSha = (said) => partsOf(said)[0].match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
 // whether the review's word `said` on a finding is that it's fixed: its
-// `fixed`, `fixed in <sha>`, or a `fixed in <sha>` of the branch further
-// on (`(a) fixed in 1ecdb36; (b) …`)
+// first part says `fixed` (`fixed`, `fixed in <sha>` of the branch, `(a)
+// fixed in X`), and no part still holds it. Its other parts may say more
+// in its own words (`…; the definition's fault (F12) is fixed in Y`)
 const fixedWord = (cwd, said) => {
-  if (/^fixed\b/.test(said ?? "")) return true;
-  const sha = said?.match(/\bfixed in ([0-9a-f]{7,40})\b/)?.[1];
-  return Boolean(sha && onBranch(cwd, sha));
+  if (!/^fixed\b/.test(partsOf(said)[0]) || holds(said)) return false;
+  const sha = fixedSha(said);
+  return !sha || onBranch(cwd, sha);
 };
 // why finding `id` of `review` is open whatever the branch's commits say,
 // or null: it owes a recheck (`[recheck]`) the review hasn't given its
@@ -334,8 +358,7 @@ const stillOpen = (cwd, review, id) => {
 const closingFor = (cwd, review, id) => {
   if (stillOpen(cwd, review, id)) return null;
   const said = saidOf(review, id);
-  const sha = said?.match(/\bfixed in ([0-9a-f]{7,40})\b/)?.[1];
-  if (REVIEWERS_WORDS.some((word) => said?.startsWith(word)) || (sha && onBranch(cwd, sha))) return said;
+  if (REVIEWERS_WORDS.some((word) => said?.startsWith(word)) || (fixedWord(cwd, said) && fixedSha(said))) return said;
   const subject = new RegExp(`\\b${id}\\b`);
   const read = passOf(review.path)?.sha;
   const from = !fixedWord(cwd, said) && read && onBranch(cwd, read) ? read : base(cwd);
@@ -352,10 +375,7 @@ const closingLine = (cwd, review, id) => {
   const closing = closingFor(cwd, review, id);
   if (!closing) return null;
   const label = review.path.includes("/ux-review-") ? "UX review" : review.path.includes("/critical-review-") ? "Critical review" : "Review";
-  const finding = findingLine(review.text, id)
-    .replace(new RegExp(`^(?:- )?${id}\\.?\\s*`), "")
-    .replace(/^(?:\[[^\]]*\]\s*)+/, "")
-    .split(/\s+[—→]\s+/)[0];
+  const finding = tagsOf(findingLine(review.text, id), id).words.split(/\s+[—→]\s+/)[0];
   const words = finding.length > 80 ? `${finding.slice(0, 79).trimEnd()}…` : finding;
   return `- ${label}: ${id} ${words} → ${closing}`;
 };
@@ -426,7 +446,7 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
 const owedOf = (one, section, transcript) => {
   const ruled = one.ids.filter((id) => {
     const line = findingLine(one.text, id);
-    const open = owesRecheck(one, id) && (!line.includes("→") || /^(?:open|held|reopened)\b/.test(closingOf(line)));
+    const open = owesRecheck(one, id) && (arrowAt(line) < 0 || /^(?:open|held|reopened)\b/.test(closingOf(line)));
     return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(rulingOn(named, id) ?? "", transcript));
   });
   return Math.max(0, one.toRecheck - ruled.length);

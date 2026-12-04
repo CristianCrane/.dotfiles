@@ -1804,6 +1804,12 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   };
   assert.equal(tags("F7. f marks `[recheck]` where `[polish]` belongs\n"), `- Review: F7 f marks \`[recheck]\` where \`[polish]\` belongs → fixed in ${f7}`);
   assert.match(tags("F7. [recheck] f\n"), /^F7: open in .*: it owes a recheck/);
+  // a word is the review's after its last → outside code, and a sha it
+  // quotes past a part that holds the finding doesn't close it (recheck 2
+  // F18's line, F19)
+  assert.equal(tags(`- F7 [recheck] f → fixed in ${h}: a \`→ open:\` case\n`), `- Review: F7 f → fixed in ${h}: a \`→ open:\` case`);
+  assert.match(tags(`- F7 [recheck] f → reopened: g undoes what was fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}; (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");
@@ -1827,7 +1833,8 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   };
   assert.match(reason(`${lines.join("\n")}\n`), /has 1 to recheck/);
   // a closing copied wrong comes back with the line it takes
-  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed")}\n`);
+  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace("(b) fixed in the survey", "(b) open: still")}\n`);
+  assert.match(wrong, /F9: its closing still holds it \(`open`\)/, "a sha it quotes doesn't close a line that holds it (recheck 2 F19)");
   assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
   assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);
   assert.match(wrong, /`node ~\/\.claude\/hooks\/review-gate\.mjs --closings` prints each line\. /);
@@ -2126,6 +2133,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
   assert.equal(edit(marked, stateFile(marked.repo, "survey", BRANCH)), null, "the survey's own edit goes through");
   assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
+  assert.equal(edit(setUp({ plan: "F1. [recheck] a, not one to mark `[the user's]` — a.ts\n" })), null, "the mark quoted in its words isn't set (recheck 2 F20)");
   const UNHEARD = /^Before this edit, the survey \(.*survey-feature\.md\) holds a ruling on F1, marked `\[the user's\]`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here/;
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), UNHEARD, "a ruling the user never typed");
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");

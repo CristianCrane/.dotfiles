@@ -754,7 +754,7 @@ export const userCallsOpen = (cwd, key, transcript) => {
     const text = readFileSync(path, "utf8");
     const ids = idsOf(text, letter).filter(
       (id) =>
-        findingLine(text, id).includes(USERS) &&
+        tagsOf(findingLine(text, id), id).tags.includes(USERS) &&
         !findingLines(text, id).some(ruled(kind, id)) &&
         !survey.some(ruled(kind, id)),
     );
@@ -1006,6 +1006,14 @@ export const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(
 // the lines of a review's `text` that are finding `id`'s, and its first
 export const findingLines = (text, id) => lines(text).filter((line) => new RegExp(`^(?:- )?${id}\\b`).test(line));
 export const findingLine = (text, id) => findingLines(text, id)[0] ?? "";
+// a finding's `line` split at its tags, the ones that open it after its
+// id (`[recheck]`, `[polish]`, `[the user's]`), from the words after
+// them, so a tag counts only where it's set, not quoted in its words
+// (recheck 1 F18, recheck 2 F20)
+export const tagsOf = (line, id) => {
+  const opening = line.match(new RegExp(`^(?:- )?${id}\\.?\\s*((?:\\[[^\\]]*\\]\\s*)*)`));
+  return { tags: opening?.[1] ?? "", words: opening ? line.slice(opening[0].length) : line };
+};
 
 // whether `sha` names a commit the branch adds to its base
 export const onBranch = (cwd, sha) => {
