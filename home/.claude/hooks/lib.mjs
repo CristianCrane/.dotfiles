@@ -390,9 +390,18 @@ export const stateFile = (cwd, kind, key) => {
 export const fieldOf = (text, label) => String(text ?? "").match(new RegExp(`^${label}:[ \\t]*(.*)$`, "m"))?.[1].trim();
 
 // the `change` skill's step a turn-down sends its reader to, by the step's
-// name ("Review"): the one place that names it, so a step that moves is
-// one edit (skills-prune's plan review, F2)
-export const step = (name) => `the \`change\` skill's ${name}`;
+// name ("Review"), with the file that holds it, so a reader whose skill a
+// compaction cut reads the step whole: the one place that names it, so a
+// step that moves is one edit (skills-prune's plan review, F2)
+const STEP_FILES = {
+  Survey: "survey.md",
+  "Plan review": "review.md",
+  "Design review": "review.md",
+  Build: "build.md",
+  Review: "review.md",
+  "PR body": "pr-body.md",
+};
+export const step = (name) => `the \`change\` skill's ${name} step (\`~/.claude/skills/change/${STEP_FILES[name]}\`)`;
 
 // a survey's Expected files, or null: `~14` and `14` alike
 export const expectedOf = (text) => Number(fieldOf(text, "Expected files")?.match(/^~?(\d+)/)?.[1]) || null;
@@ -711,7 +720,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
       survey: found,
       missing: dictated
         ? `the survey for ${work.branch} is dictated, but ${dictated.why}. A dictated change is one Claude settings file the user named, that only makes Claude ask or refuse more, or sets the model or theme to a value the user named, each entry in the user's words; anything wider gets the full flow: a full survey (${found.path}) and its plan review (the change-reviewer agent in plan mode, output ${plan.path})`
-        : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as ${step("Plan review")} step says, with survey ${found.path} and output ${plan.path}`,
+        : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as ${step("Plan review")} says, with survey ${found.path} and output ${plan.path}`,
     };
   }
   return { survey: found, missing: waits() };

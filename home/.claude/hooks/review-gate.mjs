@@ -420,8 +420,8 @@ const criticalReview = (cwd, work) =>
 // a review not ready, in words for a turn-down
 const otherNotReady = (other, branch) =>
   other.path.includes("/ux-review-")
-    ? `The PR body has **Before / after:**, so ${branch} needs its UX review, and it isn't ready (${other.reason}), with output ${other.path}: run the \`ux-reviewer\` agent as ${step("Review")} step says.`
-    : `${branch}'s critical review (${other.path}) isn't ready (${other.reason}): finish it as ${step("Review")} step says.`;
+    ? `The PR body has **Before / after:**, so ${branch} needs its UX review, and it isn't ready (${other.reason}), with output ${other.path}: run the \`ux-reviewer\` agent as ${step("Review")} says.`
+    : `${branch}'s critical review (${other.path}) isn't ready (${other.reason}): finish it as ${step("Review")} says.`;
 
 // the reviews whose findings the body closes: the change review's, the
 // critical review's, and with Before / after (or once it exists) the UX
@@ -526,7 +526,7 @@ const createGate = (command, hidden, match, input) => {
   const found = review(cwd, work, input);
   if (!found.ok)
     return turnDownCreate(
-      `The change review for ${work.branch} isn't ready (${found.reason}). Run the change-reviewer agent as ${step("Review")} step says, with output ${found.path}. Answer each finding in the PR's Change section, then open the PR. (This checked ${work.branch}, checked out in ${cwd} when the command started.)`,
+      `The change review for ${work.branch} isn't ready (${found.reason}). Run the change-reviewer agent as ${step("Review")} says, with output ${found.path}. Answer each finding in the PR's Change section, then open the PR. (This checked ${work.branch}, checked out in ${cwd} when the command started.)`,
     );
 
   // the body comes from its file beside the review, is in the skill's
@@ -535,13 +535,13 @@ const createGate = (command, hidden, match, input) => {
   const heredoc = heredocInto(command, input.cwd, body, match.index);
   if (!command.includes(body) || (heredoc === undefined && !existsSync(body)))
     return turnDownCreate(
-      `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as ${step("PR body")} step says.`,
+      `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as ${step("PR body")} says.`,
     );
   if (draft) return;
   const { problems, section, seen } = shapeOf(heredoc ?? readFileSync(body, "utf8"), cwd);
   if (problems.length)
     return turnDownCreate(
-      `The PR body (${body}) isn't in the shape ${step("PR body")} step gives: ${problems.join("; ")}.`,
+      `The PR body (${body}) isn't in the shape ${step("PR body")} gives: ${problems.join("; ")}.`,
     );
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDownCreate(why);
@@ -631,7 +631,7 @@ const readyGate = (command, hidden, match, input) => {
   const found = review(cwd, work, input);
   if (!found.ok)
     return turnDown(
-      `The change review for ${work.branch} isn't ready (${found.reason}), with output ${found.path}: finish it as ${step("Review")} step says, then mark the PR ready.`,
+      `The change review for ${work.branch} isn't ready (${found.reason}), with output ${found.path}: finish it as ${step("Review")} says, then mark the PR ready.`,
       "ready",
     );
 
@@ -641,11 +641,11 @@ const readyGate = (command, hidden, match, input) => {
   const body = stateFile(cwd, "pr-body", work.key);
   const edit = `Then \`gh pr edit${number ? ` ${number}` : ""} --body-file ${body}\`, as its own command.`;
   if (!existsSync(body))
-    return turnDown(`Write the PR body for ${work.branch} to ${body}, as ${step("PR body")} step says. ${edit}`, "ready");
+    return turnDown(`Write the PR body for ${work.branch} to ${body}, as ${step("PR body")} says. ${edit}`, "ready");
   const text = readFileSync(body, "utf8");
   const { problems, section, seen } = shapeOf(text, cwd);
   if (problems.length)
-    return turnDown(`The PR body (${body}) isn't in the shape ${step("PR body")} step gives: ${problems.join("; ")}. ${edit}`, "ready");
+    return turnDown(`The PR body (${body}) isn't in the shape ${step("PR body")} gives: ${problems.join("; ")}. ${edit}`, "ready");
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDown(`${why} ${edit}`, "ready");
   const posted = prField(cwd, number, "body");

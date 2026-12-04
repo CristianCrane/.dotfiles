@@ -108,7 +108,7 @@ The `curator` agent type (D9): a fresh view, never the session that made the mis
 
 - whether it teaches anything, and which signals are the same lesson (a **repeat**);
 - the rule that should have caught it, or "no rule" (D23);
-- the form and place (Form, Place, the principles), and the exact words, or for an environment fix what it builds, where, and what it costs; a lesson whose place is a doc of a repo with a docs map is a forward: a note, in the `change` skill's note shape, that the change applying the yes adds to that repo's doc inbox (`~/.claude/process/doc-inbox/<project>.md`), for the doc curator's weekly sweep to place;
+- the form and place (Form, Place, the principles), and the exact words, or for an environment fix what it builds, where, and what it costs; a lesson whose place is a doc of a repo with a docs map is a forward: a note, in the `change` skill's note shape (its Build, `home/.claude/skills/change/build.md`), that the change applying the yes adds to that repo's doc inbox (`~/.claude/process/doc-inbox/<project>.md`), for the doc curator's weekly sweep to place;
 - what the change replaces or prunes.
 
 A signal teaches a **lesson** only when all four hold:

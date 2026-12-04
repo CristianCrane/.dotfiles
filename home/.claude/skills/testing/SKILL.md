@@ -1,6 +1,6 @@
 ---
 name: testing
-description: Test rules for any repo. Use before writing or editing a test, changing how tests run, or timing a run or chasing a test that fails or runs slow.
+description: Test rules for any repo. Use before writing or editing a test, changing how tests run or what a build ships, or timing a run or chasing a test that fails or runs slow.
 ---
 
 # Testing
@@ -21,9 +21,13 @@ A test is worth what it catches. Each rule here came from a test that passed wit
 - **A run's shared resources are named for the run** (its databases, its scratch folders, its ports), never for the checkout or the machine. Two runs in one checkout happen: named per checkout, the second recreated the first's databases under it, and 48 of 51 files failed (empire-cleaning #375), and two e2e runs took the same ports (empire-cleaning #558). So a run leases its ports, a free block it holds for as long as it lives, and nobody hands it one or picks one by hand. A port still picked by hand (a dev server, a repo whose runs don't lease) stays below 32768, where Linux hands out ports for outgoing connections, and outside the range the repo's runs lease (its docs say): hand-picked blocks above 32768 were refused with nothing listening four times (empire-cleaning, 2026-11-22 to 25).
 - **A project sets the time budget for its kind of test, and says why in its config.** A single test past it says so beside it, with why, and the issue that will bring it back when there is one; raising the project's budget to fit one slow test would hide a hang or a slowdown in all the others. The tests nearest the budget are the ones that fail under load, so read each one's duration from a run's report (Vitest's `--reporter=json`, Playwright's report): empire-cleaning's slowest server test passed 5 s with two checkouts' runs at once (PR #323).
 
+## What a build ships
+
+- **When a change touches what a build ships or the order things load in:** that a build leaves something out (test-only code kept out of production) is a claim too. Build it as the host does and count a marker, a string only that code holds, in both builds' output, while building: tree-shaking guessed at was wrong three times in one day. When load order changes, check the first paint too, throttled. The repo's own docs say how its host builds.
+
 ## Timing a run, or chasing a failure
 
-How a cause is shown is the global CLAUDE.md's Evidence and the `change` skill's Survey. For tests:
+How a cause is shown is the global CLAUDE.md's Evidence and the `change` skill's Survey (`~/.claude/skills/change/survey.md`). For tests:
 
 - **Runs already going.** Before timing, look for the repo's test runners by their command lines: `ps -eo pid,args | grep -E "[p]laywright|[v]itest"`, the brackets keeping grep from matching itself (`pgrep -af` matches the shell that runs it, so it always finds one: empire-cleaning de908e75).
 - **Before against after: in turns, on tests both share.** Other runs start and stop mid-measurement: on empire-cleaning PR #379 the load went from 9.2 to 12.2 as another checkout's run started, and five runs of one file drifted from 6.7 s to 9.6 s. So time the default branch and the change in turns, each in a worktree of its own, never one series and then the other. Time only tests both sides have: tests the change adds time themselves, not the change.

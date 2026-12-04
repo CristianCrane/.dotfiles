@@ -1054,7 +1054,7 @@ const CASES = [
   ["docs", "<repo>/docs/ux.md", docHeld("docs/ux.md", "an edit of it")],
   ["docs", "<repo>/docs/adr/0002-new.md", docHeld("docs/adr/0002-new.md", "an edit of it")],
   ["docs", "<repo>/docs/map.md", docHeld("docs/map.md", "an edit of it")],
-  ["docs", "sed -i s/a/b/ docs/ux.md", /Leave a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build says/],
+  ["docs", "sed -i s/a/b/ docs/ux.md", /Leave a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says/],
   ["docs", "<repo>/pkg/a.ts", THROUGH],
   ["docs", "sed -i s/a/b/ pkg/a.ts", THROUGH],
   ["docs", "cp docs/ux.md /tmp/ux.md", THROUGH],
@@ -2185,7 +2185,7 @@ test("survey-gate: a change a person sees waits for its design review", () => {
   };
   assert.match(
     edit("the user, reading usage.mjs --week"),
-    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
+    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review step \(`~\/\.claude\/skills\/change\/review\.md`\) says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
   );
   assert.equal(edit("the user, reading usage.mjs --week", true), null, "the design review is written");
   assert.equal(edit("none"), null, "no reader");
@@ -2208,7 +2208,7 @@ test("survey-gate: at stakes, edits wait for the critical plan pass of the Desig
   };
   const owed = (why) =>
     new RegExp(
-      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
+      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review step \\(\`~/\\.claude/skills/change/review\\.md\`\\) says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
     );
   assert.match(edit(), owed("it has no plan pass yet"));
   assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design ${DESIGN}, 1 to recheck\n`), null, "the plan pass of this Design");
@@ -2256,7 +2256,7 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : null;
   };
-  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build, "Edit through Edit, read first"\)\.$/;
+  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\), "Edit through Edit, read first"\)\.$/;
   assert.equal(bash("cat b.txt > /dev/null"), null, "a read");
   assert.equal(bash("sed -n 1p b.txt"), null, "sed that only reads");
   assert.equal(bash("cp a.txt elsewhere.txt"), null, "a copy, not a script");
@@ -4777,6 +4777,22 @@ describe("steps", () => {
     // and each of Claude Code's has a phrase of its own
     for (const text of bare) assert.equal(steps.TURNED_DOWN.filter(([phrase]) => phrase.test(text)).length, 1, text);
   });
+});
+
+// lib's step(): each step a gate names sends its reader to a file the
+// `change` skill has, with that step's heading in it
+test("step: each step's file is in the change skill, its heading there", () => {
+  const sources = readdirSync(HOOKS)
+    .filter((name) => name.endsWith(".mjs") && !name.includes(".test."))
+    .map((name) => readFileSync(join(HOOKS, name), "utf8"));
+  const named = new Set(sources.flatMap((text) => [...text.matchAll(/\bstep\("([^"]+)"\)/g)].map((m) => m[1])));
+  assert.ok(named.size >= 5, [...named].join(", "));
+  for (const name of named) {
+    const file = lib.step(name).match(/`~\/\.claude\/(skills\/change\/[^`]+)`/)?.[1];
+    assert.ok(file, `${name}: ${lib.step(name)}`);
+    const text = readFileSync(join(HOOKS, "..", file), "utf8");
+    assert.match(text, new RegExp(`^#+ (?:\\d+\\. )?${name}$`, "m"), `${name} in ${file}`);
+  }
 });
 
 // reads.mjs, the nudge when an agent's reads go one per turn, fed a
