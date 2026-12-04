@@ -2088,6 +2088,36 @@ test("prototype: a prototype-<name> branch's edits wait for nothing", () => {
   assert.match(edit(repo, "survey-gate"), /there is no survey for prototypes-later/, "only prototype-<name>");
 });
 
+// L229: a script's rewrite of a tracked file the branch changes is pointed
+// back to Edit, once per file per HEAD, louder for a `$` replacement
+test("change-check: a script that rewrites a tracked file gets a nudge to read its diff", () => {
+  const { repo } = scratchRepo();
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  writeFileSync(join(repo, "b.txt"), "B\n");
+  writeFileSync(join(repo, "new.txt"), "n\n");
+  const bash = (command) => {
+    const ran = runHook("change-check", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : null;
+  };
+  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build, "Edit through Edit, read first"\)\.$/;
+  assert.equal(bash("cat b.txt > /dev/null"), null, "a read");
+  assert.equal(bash("sed -n 1p b.txt"), null, "sed that only reads");
+  assert.equal(bash("cp a.txt elsewhere.txt"), null, "a copy, not a script");
+  assert.equal(bash("node - <<'EOF'\nrequire('fs').writeFileSync('new.txt', 'x')\nEOF"), null, "an untracked file");
+  assert.equal(bash("echo x > a.txt"), null, "a tracked file the branch doesn't change");
+  assert.match(bash("sed -i 's/B/C/' b.txt"), NUDGE);
+  assert.equal(bash("sed -i 's/C/D/' b.txt"), null, "told once per HEAD");
+  commit(repo, "b.txt", "E\n");
+  writeFileSync(join(repo, "b.txt"), "F\n");
+  assert.match(
+    bash("node - <<'EOF'\nconst fs = require('fs');\nconst t = fs.readFileSync('b.txt', 'utf8');\nfs.writeFileSync('b.txt', t.replace(/F/, 'G$&'));\nEOF"),
+    /^A script rewrote `b\.txt`.* Its `\.replace\(` puts a `\$` pattern in the replacement, which JS reads as the match/s,
+    "a new HEAD, and a `$&` replacement",
+  );
+});
+
 // a shell command's checkout is where its last cd leaves it, a cd in quoted
 // text not counting; an edit's, its file's
 test("cwdFor: a command's last cd, an edit's file", () => {
