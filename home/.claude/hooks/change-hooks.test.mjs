@@ -3154,7 +3154,8 @@ describe("usage", () => {
   });
 
   // each line is what settings.json's jq one-liner printed for that input,
-  // run under bash before --status replaced it (2026-11-11)
+  // run under bash before --status replaced it (2026-11-11), but for the
+  // colour a context nearly full has since (2026-12-04)
   test("--status: the status line the jq one-liner printed, input by input", () => {
     const { run } = scratch();
     const context = (used_percentage, total_input_tokens, total_output_tokens) => ({
@@ -3181,7 +3182,7 @@ describe("usage", () => {
       [context(0.5, 1, 1), line("Opus 5.5", 0, 2)],
       [context(2.5, 1, 1), line("Opus 5.5", 2, 2)],
       [context(3.5, 1, 1), line("Opus 5.5", 4, 2)],
-      [context(100, 1234567, 7654321), line("Opus 5.5", 100, 8888888)],
+      [context(100, 1234567, 7654321), "\x1b[36mOpus 5.5\x1b[0m | \x1b[31mctx: 100%\x1b[0m | tokens: 8888888"],
       ["", line("", 0, ""), 1],
       ["not json", line("", 0, ""), 1],
     ]) {
@@ -3239,7 +3240,10 @@ describe("usage", () => {
       [{ five_hour: window(2.5, 1794389400) }, " | 5h: 2% (4:30 AM)"],
       // summer: New York is 4 hours behind UTC, not 5
       [{ seven_day: window(0, 1783000800) }, " | week: 0% (Thu 10:00 AM)"],
-      [{ five_hour: window(100, 1796408400), seven_day: window(100, 1796616000) }, " | 5h: 100% (1:20 PM) | week: 100% (Sun 11:00 PM)"],
+      // nearly full: yellow from 75%, red from 90%, by the % as shown
+      [{ five_hour: window(74.4, 1796408400), seven_day: window(74.6, 1796616000) }, " | 5h: 74% (1:20 PM) | \x1b[33mweek: 75% (Sun 11:00 PM)\x1b[0m"],
+      [{ five_hour: window(89, 1796408400), seven_day: window(90, 1796616000) }, " | \x1b[33m5h: 89% (1:20 PM)\x1b[0m | \x1b[31mweek: 90% (Sun 11:00 PM)\x1b[0m"],
+      [{ five_hour: window(100, 1796408400), seven_day: window(100, 1796616000) }, " | \x1b[31m5h: 100% (1:20 PM)\x1b[0m | \x1b[31mweek: 100% (Sun 11:00 PM)\x1b[0m"],
       // before a session's first reply there are none, and nothing stands in for them
       [undefined, ""],
       [{}, ""],

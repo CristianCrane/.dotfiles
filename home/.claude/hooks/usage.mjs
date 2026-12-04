@@ -824,6 +824,11 @@ const reading = (limits) => {
   return Object.keys(row).length ? row : null;
 };
 
+// a part of the status line in yellow from 75% used and in red from 90%, as
+// terminals warn, so a context or a window nearly full shows at a glance (its
+// number says it too, for a reader who can't tell the colours apart)
+const tinted = (text, used) => (used >= 90 ? `\x1b[31m${text}\x1b[0m` : used >= 75 ? `\x1b[33m${text}\x1b[0m` : text);
+
 // The status line: the model in cyan, how full the context is, its tokens,
 // and each of the plan's windows the input has, its used % and when it
 // resets in the user's zone (absent until a session's first reply, and then
@@ -844,9 +849,13 @@ const status = () => {
   const row = reading(input?.rate_limits);
   const windows = WINDOWS.toSorted((a, b) => a.hours - b.hours)
     .filter(({ key }) => row?.[key])
-    .map(({ key, label, reset }) => ` | ${label}: ${wholeHalfEven(row[key].used)}% (${reset.format(new Date(row[key].resetsAt * 1000))})`)
+    .map(({ key, label, reset }) => {
+      const used = wholeHalfEven(row[key].used);
+      return ` | ${tinted(`${label}: ${used}% (${reset.format(new Date(row[key].resetsAt * 1000))})`, used)}`;
+    })
     .join("");
-  process.stdout.write(`\x1b[36m${model}\x1b[0m | ctx: ${wholeHalfEven(context?.used_percentage ?? 0)}% | tokens: ${tokens}${windows}`);
+  const ctx = wholeHalfEven(context?.used_percentage ?? 0);
+  process.stdout.write(`\x1b[36m${model}\x1b[0m | ${tinted(`ctx: ${ctx}%`, ctx)} | tokens: ${tokens}${windows}`);
   if (!input) process.exitCode = 1;
   try {
     if (!row) return;
