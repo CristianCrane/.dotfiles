@@ -14,10 +14,15 @@
 // `.replace(` call's replacement holds a `$` pattern (`$&`, `` $` ``,
 // `$'`, `$1`), which JS reads as the match or around it. Told once per
 // file per HEAD. It runs after the call, as a PreToolUse hook's context
-// lands beside the result too (probed 2026-12-04, L229). Its end: the
-// weekly count of its nudges, `rg -c 'A script rewrote '` over the week's
-// transcripts, set against 59; if it hasn't fallen in two weeks
-// (2026-12-18), it goes.
+// lands beside the result too (probed 2026-12-04, L229). Its end (L229):
+// the week to 2026-12-18 (.dotfiles#84) is counted as #78's was, by hand from its process
+// reviews (script edits that hit what they shouldn't: 59 among ~993 script
+// edits in #78's week), and if that hasn't fallen, it goes. Its own
+// firings count rewrites, not misses, so they sit beside that count, not
+// in place of it, read from hook results only:
+// `rg -c '"hookName":"PostToolUse:Bash".*A script rewrote '` over the
+// week's transcripts (the words alone match wherever they're read: this
+// file, its test, a review; round 1 F9b).
 import { readFileSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 import { base, beforeEdit, changedFiles, context, cwdFor, git, hook, lines, stateFile, topOf, workOf } from "./lib.mjs";
