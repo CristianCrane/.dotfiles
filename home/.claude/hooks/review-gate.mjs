@@ -293,19 +293,39 @@ const unclosed = (cwd, section, id, review, transcript) => {
   return whys.includes(null) ? null : whys[0];
 };
 
+// the review's own last word on finding `id` of `review`, after its
+// line's last →, if any
+const saidOf = (review, id) => findingLines(review.text, id).filter((line) => line.includes("→")).map(closingOf).at(-1);
+// why finding `id` of `review` is open whatever the branch's commits say,
+// or null: the review still says it stands (`open`, `held`,
+// `reopened`), or it owes a recheck the review hasn't given its word on
+// (round 1 F11: a commit naming it read as its closing, so --closings
+// passed what the PR gate holds)
+const stillOpen = (cwd, review, id) => {
+  const said = saidOf(review, id);
+  const stands = said?.match(/^(open|held|reopened)\b/)?.[1];
+  if (stands) return `its review still says \`${stands}\`: fix it, its commit's subject naming ${id}, and its reviewer's next pass gives its word, or put your case to that pass`;
+  const sha = said?.match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
+  const worded = said && (REVIEWERS_WORDS.some((word) => said.startsWith(word)) || (sha && onBranch(cwd, sha)));
+  if (!worded && owesRecheck(review, id)) return `it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming ${id}, and its reviewer's next pass gives its word`;
+  return null;
+};
 // the closing finding `id` of `review` takes, or null while it's open
 // (L231: builders looked each one up by hand, and copied the template's
-// words for one, .dotfiles#80's 3722ae54): the review's own word after
-// its last → when it's one a line closes with (REVIEWERS_WORDS, or a
-// `fixed in <sha>` on the branch), else `fixed in <sha>` from the newest
-// commit whose subject names it, else `listed` for a later pass's
-// `[polish]`. A review's `open`, `held` or `reopened` still stands
+// words for one, .dotfiles#80's 3722ae54): none while stillOpen; else the
+// review's own word after its last → when it's one a line closes with
+// (REVIEWERS_WORDS, or a `fixed in <sha>` on the branch), else `fixed in
+// <sha>` from the newest commit after the review's own that names it in
+// its subject (one the review read can't close it), else `listed` for a
+// later pass's `[polish]`
 const closingFor = (cwd, review, id) => {
-  const said = findingLines(review.text, id).filter((line) => line.includes("→")).map(closingOf).at(-1);
+  if (stillOpen(cwd, review, id)) return null;
+  const said = saidOf(review, id);
   const sha = said?.match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
   if (said && (REVIEWERS_WORDS.some((word) => said.startsWith(word)) || (sha && onBranch(cwd, sha)))) return said;
   const subject = new RegExp(`\\b${id}\\b`);
-  const named = lines(git(cwd, "log", "--format=%h %s", `${base(cwd)}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
+  const read = passOf(review.path)?.sha;
+  const named = lines(git(cwd, "log", "--format=%h %s", `${read && onBranch(cwd, read) ? read : base(cwd)}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
   if (named) return `fixed in ${named.split(" ")[0]}`;
   if (laterPass(review.path) && findingLines(review.text, id).some((line) => line.includes("[polish]"))) return "listed";
   return null;
@@ -697,7 +717,7 @@ const closings = (branch) => {
   if (!found?.ok) return [`review-gate: ${work ? `the change review for ${work.branch} isn't ready (${found.reason}, ${found.path})` : `${cwd} has no branch to read`}`];
   const { why, reviews } = reviewsOf(cwd, work, found, false);
   if (why) return [`review-gate: ${why}`];
-  const out = reviews.flatMap((one) => one.ids.map((id) => closingLine(cwd, one, id) ?? `${id}: open in ${one.path}, with no closing yet: fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`));
+  const out = reviews.flatMap((one) => one.ids.map((id) => closingLine(cwd, one, id) ?? `${id}: open in ${one.path}: ${stillOpen(cwd, one, id) ?? `no closing yet: fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`}`));
   return { out, open: out.some((line) => !line.startsWith("- ")) };
 };
 
