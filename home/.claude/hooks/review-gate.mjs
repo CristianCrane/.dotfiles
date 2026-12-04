@@ -1,14 +1,16 @@
 // `gh pr create` waits for the branch's change review (the `change` skill):
 // it is turned down until the review exists (a dictated change that holds
 // has none: lib's dictatedHolds) with a valid header, of a commit on the
-// branch, and until the PR body, read from its file, is in the skill's
-// shape (its parts, Check these's permalinks, Change collapsed, nothing
-// else) and closes in its Change section every finding of that review, of
-// the UX review (which a body with Before / after needs) and of the
-// critical review: as fixed, as `listed` or `filed in #<n>` for one marked
-// `[polish]`, as the user ruled in words they typed, or in the review's
-// own word on it, each review's for its own findings. A PR leaves draft (`gh pr ready`, or
-// `gh pr create` without `--draft`) once, besides that (notReady), no
+// branch, and the PR body's file exists: a draft opens on that (L215). A
+// PR leaves draft (`gh pr ready`, or `gh pr create` without `--draft`)
+// once the body, read from its file (and for gh pr ready, the same as the
+// PR's on GitHub), is in the skill's shape (its parts, Check these's
+// permalinks, Change collapsed, nothing else) and closes in its Change
+// section every finding of that review, of the UX review (which a body
+// with Before / after needs) and of the critical review: as fixed, as
+// `listed` or `filed in #<n>` for one marked `[polish]`, as the user ruled
+// in words they typed, or in the review's own word on it, each review's
+// for its own findings; and once, besides that (notReady), no
 // review owes a fix its recheck (a header's `<r> to recheck` above 0, less
 // what the user ruled on), the change review has read every commit since
 // its last pass whose subject names no finding it fixes nor `(CI)` (lib's unreadSince),
@@ -356,8 +358,10 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
 };
 
 // gh pr create: the PR's branch (not a prototype, and the one checked
-// out), then the review, the body's shape and its Change section, and
-// notReady unless it opens as a draft. The branch is settled before a
+// out), the review and the body's file; then, unless it opens as a draft,
+// the body's shape and its Change section, and notReady. A draft leaves
+// those to gh pr ready (L215; signal 1a670584: a draft's create took tries
+// over a body ready would check again). The branch is settled before a
 // checkout with no work to gate (a detached HEAD, a prototype) stands
 // aside, so neither opens another branch's PR unchecked
 const createGate = (command, hidden, match, input) => {
@@ -390,6 +394,7 @@ const createGate = (command, hidden, match, input) => {
     return turnDownCreate(
       `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as the \`change\` skill's PR body step says.`,
     );
+  if (draft) return;
   const { problems, section, seen } = shapeOf(readFileSync(body, "utf8"), cwd);
   if (problems.length)
     return turnDownCreate(
@@ -398,7 +403,6 @@ const createGate = (command, hidden, match, input) => {
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDownCreate(why);
 
-  if (draft) return;
   const unready = notReady(cwd, work, found, section, seen, input.transcript_path);
   if (unready) return turnDownCreate(`${unready} Or open it as a draft (\`--draft\`) and mark it ready once that's done.`);
 };
@@ -439,6 +443,21 @@ const prCheckout = (cwd, number) => {
   return { cwd: tree.match(/^worktree (.+)$/m)[1] };
 };
 
+// the PR's body on GitHub, of the branch's PR (or PR `number`): null in a
+// checkout with no GitHub origin, where gh finds no PR either; undefined
+// when gh gives no answer
+const postedBody = (cwd, number) => {
+  if (!githubOrigin(cwd)) return null;
+  try {
+    const args = ["pr", "view", ...(number ? [number] : []), "--json", "body"];
+    return JSON.parse(execFileSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 })).body ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+// a body's text as GitHub keeps it: its line ends and the space at its ends aside
+const flat = (text) => text.replace(/\r\n/g, "\n").trim();
+
 // gh pr ready, from the PR's own checkout, bare or by its number (found in
 // the repo's worktrees: prCheckout): the review, the body's closings as
 // edited onto the PR, and notReady. --undo puts a PR back in draft, which
@@ -475,12 +494,22 @@ const readyGate = (command, hidden, match, input) => {
       "ready",
     );
 
-  // a later pass may have found more since the PR opened: the body, as
-  // edited onto the PR (`gh pr edit --body-file`), closes it too
+  // the body's file, in the skill's shape and closing every finding (a
+  // later pass may have found more since the PR opened), and the PR's body
+  // on GitHub the same text, as a draft opened on round 1 alone (L215)
   const body = stateFile(cwd, "pr-body", work.key);
-  const { section, seen } = existsSync(body) ? shapeOf(readFileSync(body, "utf8"), cwd) : {};
-  const why = section && unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
-  if (why) return turnDown(`${why} Then \`gh pr edit --body-file ${body}\`, as its own command.`, "ready");
+  const edit = `Then \`gh pr edit${number ? ` ${number}` : ""} --body-file ${body}\`, as its own command.`;
+  if (!existsSync(body))
+    return turnDown(`Write the PR body for ${work.branch} to ${body}, as the \`change\` skill's PR body step says. ${edit}`, "ready");
+  const text = readFileSync(body, "utf8");
+  const { problems, section, seen } = shapeOf(text, cwd);
+  if (problems.length)
+    return turnDown(`The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}. ${edit}`, "ready");
+  const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
+  if (why) return turnDown(`${why} ${edit}`, "ready");
+  const posted = postedBody(cwd, number);
+  if (posted === undefined) return turnDown(`\`gh pr view${number ? ` ${number}` : ""} --json body\` gave no answer, so the PR's body on GitHub is unread: run gh pr ready again once gh answers.`, "ready");
+  if (posted !== null && flat(posted) !== flat(text)) return turnDown(`The PR's body on GitHub isn't ${body}, the one checked here. ${edit}`, "ready");
 
   const unready = notReady(cwd, work, found, section, seen, input.transcript_path);
   if (unready) return turnDown(unready, "ready");

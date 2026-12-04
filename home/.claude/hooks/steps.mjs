@@ -337,6 +337,7 @@ export const TURNED_DOWN = [
   [/isn't in the shape the `change` skill's PR body step/, "the PR body's layout"],
   [/PR body's Change section .*doesn't (?:close|answer) every finding/s, "the PR body not closing every finding"],
   [/Write the PR body for \S+ to/, "opening the PR without its body file"],
+  [/The PR's body on GitHub isn't /, "a PR whose body on GitHub wasn't its body file"],
   [/change review for \S+ isn't ready/, "the PR before its code review was ready"],
   [/critical review \(.*?\) isn't ready/, "the PR before its critical review was ready"],
   [/PR body has \*\*Before \/ after:\*\*, so .* needs its UX review/s, "the PR before the screenshots' review was ready"],

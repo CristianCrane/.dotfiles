@@ -272,13 +272,13 @@ const docHeld = (rel, how) =>
 
 // each state: the hook it feeds, and how its scratch repo is built
 const STATES = {
-  ready: ["review-gate", () => scratchRepo({ review: true })],
+  ready: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
   // the branch's doc notes: one the doc curator hasn't marked, or each marked
   // (also the not-ready state the command-parsing rows below gate on)
   notesOpen: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       write(state.repo, "doc-notes", NOTES_OPEN);
       return state;
     },
@@ -286,7 +286,7 @@ const STATES = {
   notesMarked: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       write(state.repo, "doc-notes", NOTES_MARKED);
       return state;
     },
@@ -296,7 +296,7 @@ const STATES = {
   staleReview: [
     "review-gate",
     () => {
-      const state = scratchRepo({ review: true });
+      const state = scratchRepo({ review: true, body: BODY });
       commit(state.repo, "late.md", "late\n");
       return state;
     },
@@ -311,7 +311,7 @@ const STATES = {
       [
         "review-gate",
         () => {
-          const state = scratchRepo({ review: true });
+          const state = scratchRepo({ review: true, body: BODY });
           writeFileSync(join(state.repo, "c.txt"), "c\n");
           git(state.repo, "add", ".");
           git(state.repo, "commit", "-qm", message);
@@ -325,13 +325,13 @@ const STATES = {
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
   // which skipped every merge; main's commit names F9 here, so only the
   // merge can be what's listed)
-  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true }))],
-  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true }), { edit: "b2\n", message: "Change: c, F9" })],
+  mergedMain: ["review-gate", () => mergedMain(scratchRepo({ review: true, body: BODY }))],
+  mergedEdited: ["review-gate", () => mergedMain(scratchRepo({ review: true, body: BODY }), { edit: "b2\n", message: "Change: c, F9" })],
   // ready, run from another repo's checkout (`cwd`, one with no review),
   // as an agent's shell starts in its session's folder: a leading cd is
   // where it runs (2026-11-26, the agents that stopped on "bare, as its own
   // command")
-  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true }), cwd: scratchRepo().repo })],
+  readyElsewhere: ["review-gate", () => ({ ...scratchRepo({ review: true, body: BODY }), cwd: scratchRepo().repo })],
   // ready to open as a draft: a review and a PR body
   createDraft: ["review-gate", () => scratchRepo({ review: true, body: BODY })],
   noReview: ["review-gate", () => scratchRepo({ body: BODY })],
@@ -828,41 +828,41 @@ const CASES = [
   ["answered", "gh pr create --draft --body-file <body>", THROUGH],
   ["answered", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   // dotfiles#9: each says what's wrong with its line
-  ["unanswered", "gh pr create --draft --body-file <body>", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F3: `answered` closes nothing/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F4: no line names it/],
+  ["unanswered", "gh pr ready", /F1: `fixed in deadbee0` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere \(main, another PR\) is `fixed elsewhere: <where>`/],
+  ["unanswered", "gh pr ready", /F2: it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`/],
+  ["unanswered", "gh pr ready", /F3: `answered` closes nothing/],
+  ["unanswered", "gh pr ready", /F4: no line names it/],
   // the reviewer has the last word (red on the old gate, which took any
   // `answered:` and read no reviewer's word)
-  ["unanswered", "gh pr create --draft --body-file <body>", /F5: it says `turned down`, but the review's own word on it doesn't/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F7: it says `conceded`, but the review's own word on it doesn't/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F8: it says `fixed in the survey`, but it owes a recheck/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F9: `fixed elsewhere` says where, after its colon/],
+  ["unanswered", "gh pr ready", /F5: it says `turned down`, but the review's own word on it doesn't/],
+  ["unanswered", "gh pr ready", /F7: it says `conceded`, but the review's own word on it doesn't/],
+  ["unanswered", "gh pr ready", /F8: it says `fixed in the survey`, but it owes a recheck/],
+  ["unanswered", "gh pr ready", /F9: `fixed elsewhere` says where, after its colon/],
   ["bodyFixed", "gh pr create --draft --body-file <body>", THROUGH],
-  ["stakesMoney", "gh pr create --draft --body-file <body>", /critical review \(.*critical-review-feature\.md\) isn't ready \(missing, and the survey's Stakes isn't `none`\)/],
+  ["stakesMoney", "gh pr ready", /critical review \(.*critical-review-feature\.md\) isn't ready \(missing, and the survey's Stakes isn't `none`\)/],
   ["stakesNone", "gh pr create --draft --body-file <body>", THROUGH],
   ["stakesNone", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["bodyFixed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["unanswered", "gh pr create --draft --body-file <body>", /F6: `answered` closes nothing/],
+  ["unanswered", "gh pr ready", /F6: `answered` closes nothing/],
   // a body with Before / after needs a UX review, its findings closed as
   // the change review's (red on the old gate, which read no UX review)
   ["uxClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["uxClosed", "gh pr ready", THROUGH],
   ["uxClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["uxUnclosed", "gh pr create --draft --body-file <body>", /U1: `answered` closes nothing: .*; U2: no line names it/],
-  ["uxOpen", "gh pr create --draft --body-file <body>", /U1: no line names it/],
+  ["uxUnclosed", "gh pr ready", /U1: `answered` closes nothing: .*; U2: no line names it/],
+  ["uxOpen", "gh pr ready", /U1: no line names it/],
   ["uxOpen", "gh pr ready", /U1: no line names it\. .*Then `gh pr edit --body-file /],
   // a [recheck] finding's fix opens a draft, and waits for its recheck to leave draft
   ["uxFixed", "gh pr create --draft --body-file <body>", THROUGH],
   ["uxFixed", "gh pr ready", /ux-review-feature\.md has 1 to recheck: a reviewer still owes those fixes a read/],
-  ["uxChangeWord", "gh pr create --draft --body-file <body>", /U1: it says `turned down`, but the review's own word on it doesn't/],
-  ["uxElsewhere", "gh pr create --draft --body-file <body>", /it read 0000000, no commit on this branch/],
-  ["uxMissing", "gh pr create --draft --body-file <body>", /needs its UX review, and it isn't ready \(missing\)/],
+  ["uxChangeWord", "gh pr ready", /U1: it says `turned down`, but the review's own word on it doesn't/],
+  ["uxElsewhere", "gh pr ready", /it read 0000000, no commit on this branch/],
+  ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["criticalClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["criticalUnclosed", "gh pr create --draft --body-file <body>", /C1: no line names it/],
-  ["criticalSurvey", "gh pr create --draft --body-file <body>", /C1: it says `fixed in the survey`, but it owes a recheck/],
+  ["criticalUnclosed", "gh pr ready", /C1: no line names it/],
+  ["criticalSurvey", "gh pr ready", /C1: it says `fixed in the survey`, but it owes a recheck/],
 
   // what runs before gh: a prefix or wrapper is gated, a mention isn't
   ...[`FOO="a b"`, `FOO='a b'`, "env", "command", "time", "nohup", "exec"].map((prefix) => [
@@ -891,20 +891,19 @@ const CASES = [
   // the body's shape (the change skill's PR body step)
   ["bodyMore", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyMore", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyBare", "gh pr create --draft --body-file <body>", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
-  ["bodyExtra", "gh pr create --draft --body-file <body>", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
-  ["bodyFewLinks", "gh pr create --draft --body-file <body>", /has 0 permalink\(s\) .*, not 1 to 5/],
+  ["bodyBare", "gh pr ready", /no `\*\*Problem:\*\*`; `\*\*Fix:\*\*` has no sentence on its line/],
+  ["bodyExtra", "gh pr ready", /parts it doesn't have: `\*\*Evidence\*\*`, `\*\*Left open\*\*`, `## Summary`, `### Merge Danger`/],
+  ["bodyFewLinks", "gh pr ready", /has 0 permalink\(s\) .*, not 1 to 5/],
   ["bodyOneLink", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyOneLink", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyOtherRepo", "gh pr create --draft --body-file <body>", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
+  ["bodyOtherRepo", "gh pr ready", /permalinks to o\/other, not this PR's repo: link to github\.com\/o\/r/],
   ["bodyRepoCase", "gh pr create --draft --body-file <body>", THROUGH],
   ["bodyRepoCase", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["bodyLinksElsewhere", "gh pr create --draft --body-file <body>", /permalinks at 0000000, 1111111, no commit on this branch/],
-  ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [
-    state,
-    "gh pr create --draft --body-file <body>",
-    /no `## Change` collapsed as/,
-  ]),
+  ["bodyLinksElsewhere", "gh pr ready", /permalinks at 0000000, 1111111, no commit on this branch/],
+  ...["bodyOpen", "bodyNoBlank", "bodyUnclosed", "bodyShown"].map((state) => [state, "gh pr ready", /no `## Change` collapsed as/]),
+  // a draft opens on round 1 and the body's file alone: the body's shape
+  // and closings wait for gh pr ready (L215)
+  ...["unanswered", "stakesMoney", "uxMissing", "bodyBare", "bodyOpen"].map((state) => [state, "gh pr create --draft --body-file <body>", THROUGH]),
 
   // a prototype branch never becomes a PR; from its checkout, as from a
   // detached one, another branch's PR is turned down as from any (plan
@@ -935,8 +934,8 @@ const CASES = [
   ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
   ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
-  ["filedRecheck", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
-  ["filedFirstLook", "gh pr create --draft --body-file <body>", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
+  ["filedRecheck", "gh pr ready", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
+  ["filedFirstLook", "gh pr ready", /F1: `listed` and `filed in #<n>` close only a later pass's `\[polish\]`/],
 
   // agent-gate: the command is the Agent call's isolation, if any
   ["agent", "worktree", /Spawn it without `isolation`/],
@@ -1703,14 +1702,18 @@ test("survey-gate on main: a git-ignored file keeps the session's flow; a tracke
 
 // review-gate's gh pr ready <number>: gh names the PR's branch, and the
 // gate checks the worktree it's checked out in, from any checkout of the
-// repo (L214; the old gate turned every number down)
+// repo (L214; the old gate turned every number down); and the PR's body on
+// GitHub is the body file it checks (L215)
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
-  const { repo } = scratchRepo({ review: true });
+  const { repo, body } = scratchRepo({ review: true, body: BODY });
   withOrigin(repo);
   const elsewhere = join(scratchDir(), "main");
   git(repo, "worktree", "add", "-q", elsewhere, "main");
+  // gh's answer, the body as GitHub keeps it (no last newline) unless given
   const ready = (pr, command = "gh pr ready 12") => {
-    const { bin } = fakeCommand("gh", `echo '${JSON.stringify(pr)}'`);
+    const answer = join(scratchDir(), "pr.json");
+    writeFileSync(answer, JSON.stringify({ body: readFileSync(body, "utf8").trim(), ...pr }));
+    const { bin } = fakeCommand("gh", `cat '${answer}'`);
     const ran = runHook("review-gate", { tool_input: { command }, cwd: elsewhere, session_id: "s" }, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
@@ -1724,6 +1727,9 @@ test("review-gate: gh pr ready <number> checks the PR's own checkout, found by i
   assert.match(ready({ headRefName: "gone", isCrossRepository: false }) ?? "", /; here PR 12's branch, gone, is checked out in no worktree of this repo\./);
   assert.match(ready({ ...feature, isCrossRepository: true }) ?? "", /; here PR 12 is from a fork/);
   assert.match(ready(feature, "gh pr ready -R o/r 12") ?? "", NAMED);
+  write(repo, "doc-notes", NOTES_MARKED);
+  assert.equal(ready(feature), null);
+  assert.match(ready({ ...feature, body: "an older body" }) ?? "", /^The PR's body on GitHub isn't .*pr-body-feature\.md, the one checked here\. Then `gh pr edit 12 --body-file /);
 });
 
 // review-gate's merge rule: in a checkout of CristianCrane/.dotfiles, `gh
