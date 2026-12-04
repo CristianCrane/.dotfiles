@@ -34,7 +34,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { flagsOf, git, githubRepo, hook, lines, lock, run, topOf } from "./lib.mjs";
+import { flagsOf, git, githubRepo, hook, lines, lock, run, topOf, worktrees } from "./lib.mjs";
 
 // how long a worktree stays after its last use: empire-cleaning's live ones
 // had been used 0–6 minutes before, its stale ones 11–20 hours (2026-11-09)
@@ -64,24 +64,6 @@ const unstarted = (cwd, branch) => {
     return true;
   }
 };
-
-// the repo's worktrees, the main checkout first (as git lists them)
-const worktrees = (cwd) =>
-  git(cwd, "worktree", "list", "--porcelain")
-    .split("\n\n")
-    .filter(Boolean)
-    .map((block) => {
-      const fields = Object.fromEntries(
-        lines(block).map((line) => [line.split(" ")[0], line.slice(line.indexOf(" ") + 1)]),
-      );
-      return {
-        path: fields.worktree,
-        head: fields.HEAD,
-        branch: fields.branch?.replace(/^refs\/heads\//, ""),
-        skip: "bare" in fields || "prunable" in fields,
-        locked: "locked" in fields,
-      };
-    });
 
 // branch name → tip, under `prefix`
 const tips = (cwd, prefix) =>

@@ -576,23 +576,36 @@ const recordOf = (ids, { agents, steps }) => {
 // (a change built in phases has one top agent per phase: the change
 // skill, Phases) and the agents below each, or null when one was recorded
 // before `happened` was a list:
-// - `after`: the share of its cost spent from its first look at the diff
-//   (a review of the built work, in any phase) on: each top agent's own
-//   work and commits from then, and each agent below that started then.
-//   Null with no such look
+// - `firstLook`, `after`: the share of its cost spent in its first review
+//   of the built work, and after it ended (L232: the first review's own
+//   cost read as churn). The first review is the earliest review of the
+//   built work (not plan, paths, design or docs; in any phase) and every
+//   one that started before it ended (round 1, the critical diff pass and
+//   the UX first pass run beside each other), ending at the last of their
+//   ends (`at + ms`; a background reviewer's `ms` runs to its
+//   notification, steps.mjs's `ended`, and its steps row's `to` isn't one,
+//   as a resumed recheck moves it past every fix between). Each share takes
+//   each top agent's own work and commits in its span, and each agent
+//   below that started in it. Null with no such review
 // - `lateCatches`: the finding ids its commits answer (lib's FIXES; a
 //   plan's findings are fixed on the survey, not by a commit), and its
 //   commits that answer CI or follow a failed check
-// - `turnedDown`: its own turn-downs and its agents'
+// - `turnedDown`: its own turn-downs by our gates and its agents', not
+//   Claude Code's own (`by: "harness"`, steps.mjs)
 // - `atStakes`: whether a critical-reviewer looked, for the weekly split
 const churnOf = (ids, { agents, steps }) => {
   const roots = ids.map((id) => steps.get(id));
   if (!roots.length || !roots.every((root) => Array.isArray(root?.happened))) return null;
   const time = (at) => new Date(at).getTime();
   const items = roots.flatMap((root) => root.happened);
-  const first = items.filter((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look)).sort((a, b) => time(a.at) - time(b.at))[0];
+  const looks = items.filter((item) => item.what === "review" && !["plan", "paths", "design", "docs"].includes(item.look)).sort((a, b) => time(a.at) - time(b.at));
+  const first = looks[0];
   const at = first && time(first.at);
+  const endOf = (look) => time(look.at) + (look.ms ?? 0);
+  let end = first ? endOf(first) : 0;
+  for (const look of looks.slice(1)) if (time(look.at) < end) end = Math.max(end, endOf(look));
   let all = 0;
+  let during = 0;
   let after = 0;
   const turns = [];
   for (const [i, id] of ids.entries()) {
@@ -605,13 +618,21 @@ const churnOf = (ids, { agents, steps }) => {
       return started.get(up[up.indexOf(id) - 1]) ?? time(steps.get(agent).from);
     };
     all += root.cost + sumOf(under.map((agent) => steps.get(agent)), "cost");
-    if (first) after += sumOf(root.happened.filter((item) => time(item.at) >= at), "cost") + sumOf(under.filter((agent) => startedAt(agent) >= at).map((agent) => steps.get(agent)), "cost");
-    turns.push(...[root, ...under.map((agent) => steps.get(agent))].flatMap((row) => (Array.isArray(row.happened) ? row.happened : [])).filter((item) => item.what === "turned down"));
+    // the cost of its own items and of the agents below it that started in [from, to)
+    const spent = (from, to) =>
+      sumOf(root.happened.filter((item) => time(item.at) >= from && time(item.at) < to), "cost") +
+      sumOf(under.filter((agent) => startedAt(agent) >= from && startedAt(agent) < to).map((agent) => steps.get(agent)), "cost");
+    if (first) {
+      during += spent(at, end);
+      after += spent(end, Infinity);
+    }
+    turns.push(...[root, ...under.map((agent) => steps.get(agent))].flatMap((row) => (Array.isArray(row.happened) ? row.happened : [])).filter((item) => item.what === "turned down" && item.by !== "harness"));
   }
   const commits = items.filter((item) => item.what === "commit");
   const answered = new Set(commits.flatMap((item) => item.answers.filter((answer) => answer !== "CI")));
   return {
     cost: all,
+    firstLook: first ? during / (all || 1) : null,
     after: first ? after / (all || 1) : null,
     lateCatches: answered.size + commits.filter((item) => item.ciRed || item.answers.includes("CI")).length,
     turnedDown: turns.length,
@@ -905,10 +926,12 @@ export const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFix
 
 // The week's churn rows (churnOf), over the PRs whose opening agent last
 // stopped in `period`, each with all its phases (phasesOf): the median share
-// of cost from the first look at the diff on (all, and those at stakes),
-// and the late catches and turn-downs per workstream. Their starting point
-// is in docs/process.md, Measures
-const churnCells = (period, book) => {
+// of cost in the first review of the built work, and after it ended (all,
+// and those at stakes), and the late catches and our gates' turn-downs per
+// workstream. Their starting point is in docs/process.md, Measures. A week
+// that ended before steps were first recorded (`stepped`) counts no
+// workstream, as none was seen, not as none opened a PR (U10)
+const churnCells = (period, book, stepped) => {
   const inside = within(period);
   const opened = new Map();
   for (const row of book.steps.values())
@@ -922,12 +945,14 @@ const churnCells = (period, book) => {
     return sorted.length ? `${Math.round(100 * sorted[Math.floor(sorted.length / 2)])}%` : "-";
   };
   const per = (key) => (churns.length ? (sumOf(churns, key) / churns.length).toFixed(1) : "-");
+  const atStakes = churns.filter((one) => one.atStakes);
   return [
-    ["workstreams that opened a PR", String(churns.length)],
-    ["  cost after the first review, median", median(churns.map((one) => one.after))],
-    ["  the same at stakes", median(churns.filter((one) => one.atStakes).map((one) => one.after))],
-    ["  late catches per workstream", per("lateCatches")],
-    ["  turn-downs per workstream", per("turnedDown")],
+    ["workstreams that opened a PR", stepped && stepped < period.to ? String(churns.length) : "-"],
+    ["  share of their cost in the first review, median", median(churns.map((one) => one.firstLook))],
+    ["  share of their cost after it, median", median(churns.map((one) => one.after))],
+    ["    the same, at stakes (how many)", `${median(atStakes.map((one) => one.after))} (${atStakes.length})`],
+    ["  late catches each, mean", per("lateCatches")],
+    ["  gate turn-downs each, mean", per("turnedDown")],
   ];
 };
 
@@ -996,6 +1021,8 @@ const week = (day) => {
     { from, to: later(from, 7) },
     { from: later(from, -7), to: from },
   ];
+  // the first steps row's start: churn has no workstream before it (U1)
+  const stepped = [...steps.values()].reduce((earliest, row) => (earliest && earliest <= new Date(row.from) ? earliest : new Date(row.from)), null);
   const measured = periods.map((period) => {
     const rows = messages.filter(within(period));
     const main = rows.filter((row) => !row.agent);
@@ -1017,7 +1044,7 @@ const week = (day) => {
       ["  context compacted, median", compacted.length ? short(compacted[Math.floor(compacted.length / 2)]) : "-"],
       ["merged PRs", prs.why ? "-" : String(prs.count)],
       ["weighted per merged PR", prs.count ? short(all / prs.count) : "-"],
-      ...churnCells(period, book),
+      ...churnCells(period, book, stepped),
       ["progress summaries not counted", String(forks.filter(within(period)).length)],
     ];
     return { period, rows, all, prs, cells };
@@ -1046,10 +1073,11 @@ const week = (day) => {
     );
   });
   return [
-    `Week of ${head(periods[0])} beside the week before (${LEDGER}; weighted numbers are estimates, see usage.mjs's header):`,
+    `Week of ${head(periods[0])} beside the week before (weighted numbers are estimates: usage.mjs's header):`,
     ...columns([["", head(periods[0]), head(periods[1])], ...now.cells.map(([name], i) => [name, ...measured.map(({ cells }) => cells[i][1])])]),
     first && new Date(first) > periods[1].from && `The ledger's first row is ${stamp(first)}: the weeks before it read low.`,
-    errors && `${plural(errors, "recording")} failed: the ledger's "error" rows say why.`,
+    stepped && stepped > periods[1].from && `The churn rows count only workstreams from ${stamp(stepped)}, when steps were first recorded.`,
+    errors && `${plural(errors, "recording")} failed in the whole ledger, not only this week: its "error" rows say why.`,
     "",
     now.prs.why ? `Merged PRs: ${now.prs.why}` : `Merged PRs: ${[...now.prs.repos].map(([repo, n]) => `${repo} ${n}`).join(", ") || "none"}`,
     "",
@@ -1108,8 +1136,8 @@ const reviewDue = (input) => {
 // steps rows an older steps.mjs read (`readAgain`): of the PRs the gh account merged
 // in the last 7 days (and since process.json's `reviews.since`) that an
 // agent opened and that have no report yet, those with a late catch or a
-// turn-down (`churnOf`; a clean PR has nothing to explain), all of them,
-// the most churned tokens first (its cost after the first review), for the
+// gate turn-down (`churnOf`; a clean PR has nothing to explain), all of them,
+// the most churned tokens first (its cost after its first review ended), for the
 // order the main session starts them in, two at a time. The 7 days only
 // bound gh's search: each PR is named once, at the next prompt, so one
 // isn't missed while sessions run daily. Each with its phases' agents,
@@ -1209,7 +1237,7 @@ const phasesOf = (repo, number, shas, { agents, steps }) => {
 const shownPRs = () => new Set(existsSync(SHOWN) ? lines(readFileSync(SHOWN, "utf8")) : []);
 
 // how much a PR's work churned, for the ranking: the tokens it spent after
-// its first review, then its late catches and turn-downs together
+// its first review ended, then its late catches and gate turn-downs together
 const churned = ({ churn }) => [(churn.after ?? 0) * churn.cost || 0, churn.lateCatches + churn.turnedDown];
 const byChurn = (a, b) => churned(b)[0] - churned(a)[0] || churned(b)[1] - churned(a)[1];
 

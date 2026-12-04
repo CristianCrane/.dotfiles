@@ -97,6 +97,20 @@ const gh = (words) => {
   return ["view", "list", "diff", "checks", "status"].includes(action) ? null : `\`gh ${group} ${action ?? ""}\` isn't a view or list`;
 };
 
+// whether command `name` with `words` rewrites the files it names in
+// place: sed's (or gsed's) -i, alone, in a cluster or with a suffix, or
+// --in-place; perl's -i, alone or after switches that take no value
+// (`-pi`, `-i.bak`), not a letter of a value (`-MList::Util`,
+// `-Mstrict`). The sed check and change-check's script nudge both read
+// it (round 1 F16: change-check took `-[a-zA-Z]*i` for both)
+export const inPlace = (name, words) => {
+  const end = words.indexOf("--");
+  const flags = end < 0 ? words : words.slice(0, end);
+  if (/^g?sed$/.test(name)) return has(flags, "-i", "--in-place=");
+  if (name === "perl") return flags.some((word) => /^-[acnpsStTuUwWl]*i/.test(word));
+  return false;
+};
+
 // the readers, each with the check its words need (null when they read)
 const plain = () => null;
 const READERS = {
@@ -118,7 +132,7 @@ const READERS = {
   // ugrep: these run a command or a pager, or write a config file
   grep: (words) => has(words, "--filter=", "--save-config=", "--pager=", "--view=", "-Q", "--query=") && "this grep option runs a command or writes a file",
   sed: (words) => {
-    if (has(words, "-i", "--in-place=", "-f", "--file="))
+    if (inPlace("sed", words) || has(words, "-f", "--file="))
       return "sed edits a file in place, or runs a script file (to change your review, Write it whole)";
     const scripts = words.flatMap((word, at) => (words[at - 1] === "-e" ? [word] : word.startsWith("--expression=") ? [word.slice(13)] : []));
     if (!scripts.length) scripts.push(positional(words)[0] ?? "");
@@ -287,15 +301,20 @@ export const unwrapped = (words) => {
 export const writes = ({ op, target }) => />/.test(op) && target !== undefined && !["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target);
 
 // why the command isn't only readers, or null when it is: each
-// substitution's command first, then the redirects, then each simple command
-export const notReading = (command) => {
+// substitution's command first, then the redirects, then each simple
+// command. `allows(redirect, unseen)`, when given, passes a redirect that
+// writes where the caller allows (reviewer-gate's ownTarget: a held
+// agent's own folder, L230); `unseen` is the mask a substitution leaves
+// in a word, null with none
+export const notReading = (command, allows) => {
   const parts = walk(command);
   for (const { inner, arithmetic } of parts.subs) {
-    const why = arithmetic ? substitutions(inner).map((one) => notReading(one.inner)).find(Boolean) : notReading(inner);
+    const why = arithmetic ? substitutions(inner).map((one) => notReading(one.inner, allows)).find(Boolean) : notReading(inner, allows);
     if (why) return why;
   }
   if (parts.backtick) return "a backtick this can't read";
-  const written = parts.redirects.find(writes);
+  const unseen = parts.subs.length ? "_".repeat(Math.min(...parts.subs.map(({ start, end }) => end - start))) : null;
+  const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
     const why = notReader(words);
@@ -489,6 +508,39 @@ const receiverOf = (text, at) => {
   }
   return text.slice(start, end);
 };
+
+// commands whose last word is the one they write (`cp a b`, `ln -s a b`),
+// so a path among the others is only read
+const LAST_WRITES = /^(?:cp|install|ln|rsync|scp)$/;
+
+// The paths a shell command may write, in the order it names them, each
+// { path, glob, kind, name, words, raw, via }: `kind` says how,
+// - "redirect": a redirect that writes (`raw` is its text)
+// - "words": a word of a command that doesn't only read (readers'
+//   notReader), its last alone for LAST_WRITES; such a command may only
+//   name it (`git add a.js`, `node build.mjs`), so a caller that needs a
+//   real write reads `words` (`sed -i`)
+// - "program": a path an interpreter's program writes (programWrites)
+// `name` is its command's name, `words` its words, and `via` the names
+// of the commands that ran it (a shell's -c, a program's exec), outer
+// first. The one reader of a command's writes: doc-gate turns down a
+// doc's, change-check nudges a script's rewrite of a tracked file. A
+// path in a variable, or one a program builds, isn't read (pathsOf)
+export function* writtenBy(command, cwd, via = []) {
+  for (const one of pathsOf(command, cwd)) {
+    const name = one.words.find((word) => !/^\w+=/.test(word)) ?? "";
+    const of = { name, words: one.words, via };
+    for (const redirect of one.redirects) if (writes(redirect) && redirect.path) yield { path: redirect.path, glob: false, kind: "redirect", raw: redirect.raw, ...of };
+    if (!notReader(one.words)) continue;
+    for (const path of LAST_WRITES.test(name) ? one.paths.slice(-1) : one.paths) yield { ...path, kind: "words", ...of };
+    const program = programWrites(one.words, one.heredocs);
+    for (const token of program?.writes ?? []) {
+      const path = pathIn(token, one.dir);
+      if (path) yield { ...path, kind: "program", ...of };
+    }
+    for (const run of program?.runs ?? []) yield* writtenBy(run, one.dir, [...via, name]);
+  }
+}
 
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,

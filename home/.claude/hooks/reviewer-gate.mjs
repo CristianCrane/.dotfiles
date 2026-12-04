@@ -1,7 +1,8 @@
-// The change-reviewer reads, and writes its review: nothing else (and the
-// curator, the process-reviewer, the ux-reviewer and the repeated-work
-// labeller and finder, each of which writes only its own output; the
-// critical-reviewer, below: HELD). In
+// The change-reviewer reads, and writes its review and its own scratch
+// files: nothing else (and the curator, the process-reviewer, the
+// ux-reviewer and the repeated-work labeller and finder, each of which
+// writes only its own output and scratch files; the critical-reviewer,
+// below: HELD). In
 // empire-cleaning#374 it ran vitest in the author's checkout while the
 // author's quick tests ran there, and 36 of theirs failed; its file's "use
 // Bash for reading only" didn't hold it (CristianCrane/.dotfiles#17). Its
@@ -11,11 +12,15 @@
 //
 // Its Bash runs only when every command in it, substitutions included, is
 // a reader on readers.mjs's READERS (built from past reviewers' Bash calls), with
-// output to /dev/null, stdout, stderr or another fd at most. What this
+// output to /dev/null, stdout, stderr, another fd, or a file in its own
+// scratch folder (lib's ownScratch, which SubagentStart tells every agent
+// to use: L230, ~20 turn-downs a week of a redirect there) at most. What this
 // can't read (a VAR= prefix, a command it doesn't know) is turned down, as
 // is any error reading the call: lib's hook() would let it through. Its
 // Write (or Edit) goes only to a plan-review or review file beside a
-// survey in a git dir.
+// survey in a git dir, or to its own folder, unless what it writes there
+// opens as its output (OUTPUT), which is turned down naming where that
+// goes.
 //
 // The critical-reviewer runs things too, in a worktree of its own
 // (critical-reviewer.md, Your own copy), and twice ran them in the
@@ -41,7 +46,10 @@
 // F15 lists each). Closing the first would turn down `git diff $mb`. In
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
 // a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
-// either.
+// either. And since a held reviewer writes in its own folder (L230), a
+// reader can run what it wrote there: a git config in a repo there
+// (`diff.external`, `core.pager`) runs under `git -C <own>/r diff`
+// (round 1 F13, by git-config(1), not run).
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -68,12 +76,33 @@ const besideSurvey = (path, pattern) => {
 // a plan-review or review file beside a survey, in a git dir
 const ownReview = (path) => besideSurvey(path, /^(?:plan-review|review)-(.+)\.md$/);
 
-// the critical-reviewer's review or its tests' patch, beside a survey, or
-// a file in its own scratch folder
-const criticalOwns = (path, input) => {
-  const own = ownScratch(input);
-  return besideSurvey(path, /^critical-review-(.+)\.(?:md|patch)$/) || Boolean(own && inside(resolve(path), own));
+// the critical-reviewer's review or its tests' patch, beside a survey
+// (its own folder is every held agent's: the hook)
+const criticalOwns = (path) => besideSurvey(path, /^critical-review-(.+)\.(?:md|patch)$/);
+
+// whether a redirect writes into a path `mine` takes: its target read as
+// written, as a `$` or a substitution's mask (`unseen`) hides where it
+// goes. A relative target counts only where the caller resolved it
+// (pathsOf's `path`), as a `cd` can move it
+const ownTarget = (redirect, unseen, mine) => {
+  const { target } = redirect;
+  if (!target || target.includes("$") || (unseen && target.includes(unseen))) return false;
+  const path = redirect.path ?? (/^(?:\/|~(?:\/|$))/.test(target) ? resolve(target.replace(/^~(?=\/|$)/, homedir())) : null);
+  return Boolean(path && mine(path));
 };
+
+// the text a Write or Edit leaves in `file`
+const written = (file, input) => {
+  const { content, old_string, new_string = "", replace_all } = input.tool_input ?? {};
+  if (content !== undefined || old_string === undefined) return content;
+  const now = existsSync(file) ? readFileSync(file, "utf8") : "";
+  return replace_all ? now.split(old_string).join(new_string) : now.replace(old_string, () => new_string);
+};
+
+// the first line of a held agent's output (lib's passOf's review headers,
+// a process review's, the curator's, the repeats-finder's): one written in
+// its own folder is its output gone astray, as the gate read it (L230)
+const OUTPUT = /^# (?:(?:Change|UX|Critical|Process) review|Curator|Repeated work):/;
 
 // why a write of a critical review can't go as it is: a plan pass's
 // header records the Design it read (`design <hash>`), which the edit
@@ -84,13 +113,7 @@ const criticalOwns = (path, input) => {
 const criticalHeader = (path, input) => {
   const file = resolve(path);
   if (!/^critical-review-.+\.md$/.test(basename(file))) return;
-  const { content, old_string, new_string = "", replace_all } = input.tool_input ?? {};
-  let text = content;
-  if (text === undefined && old_string !== undefined) {
-    const now = existsSync(file) ? readFileSync(file, "utf8") : "";
-    text = replace_all ? now.split(old_string).join(new_string) : now.replace(old_string, () => new_string);
-  }
-  const head = String(text ?? "").split("\n", 1)[0];
+  const head = String(written(file, input) ?? "").split("\n", 1)[0];
   if (!/,\s*plan\b/.test(head) || /\bdesign [0-9a-f]{7}\b/.test(head)) return;
   const survey = join(dirname(file), basename(file).replace(/^critical-review-/, "survey-"));
   const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : "<the hash in your prompt>";
@@ -188,10 +211,10 @@ const criticalRuns = (command, input) => {
   if (backtick) return "a backtick this can't read";
   const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
   const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
-  const mine = (path) => inside(path, own) || criticalOwns(path, input);
+  const mine = (path) => inside(path, own) || criticalOwns(path);
   for (const one of pathsOf(text, input.cwd)) {
-    const written = one.redirects.find((redirect) => writes(redirect) && !(redirect.path && !unread(redirect.target) && mine(redirect.path)));
-    if (written) return `\`${written.raw}\` writes outside your own folder`;
+    const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
+    if (outside) return `\`${outside.raw}\` writes outside your own folder`;
     if (!notReader(one.words)) continue;
     const at = one.words.findIndex((word) => !/^\w+=/.test(word));
     const [name, ...args] = one.words.slice(at);
@@ -225,7 +248,7 @@ const under = (dir) => (path) => {
 
 // what a reader's turn-down says it may run
 const READS =
-  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission - <<'EOF'` (a heredoc, no script file), with output to /dev/null at most";
+  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission - <<'EOF'` (a heredoc, no script file), with output to /dev/null, or a file in your own scratch folder, at most";
 
 // the agent types held, each with the files it may write (owns), what its
 // turn-down says those are (writes), why a command of its is turned down
@@ -259,10 +282,7 @@ const HELD = {
   "critical-reviewer": {
     owns: criticalOwns,
     checks: criticalHeader,
-    writes: (input) => {
-      const own = ownScratch(input);
-      return `its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)${own ? `, and files in its own folder, ${own}` : ""}`;
-    },
+    writes: () => "its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)",
     runs: criticalRuns,
     ran: (why, input) => {
       const own = ownScratch(input);
@@ -290,17 +310,26 @@ hook((input) => {
   const name = `The ${input.agent_type}`;
   const { command, file_path, notebook_path } = input.tool_input ?? {};
   const path = file_path ?? notebook_path;
+  // every held agent keeps scratch files in its own folder, as
+  // SubagentStart tells it to (scratch-gate; L230: ~20 turn-downs a week)
+  const own = ownScratch(input);
+  const mine = (one) => Boolean(own && inside(resolve(one), own));
+  const owned = `${held.writes(input)}${own ? `, and scratch files in its own folder, ${own}` : ""}`;
   if (path !== undefined) {
+    if (mine(path)) {
+      const output = /\.md$/.test(path) && OUTPUT.exec(String(written(resolve(path), input) ?? ""));
+      return output ? deny(`${path} opens with \`${output[0]}\`: it's your output, not a scratch file. ${name} writes it as ${held.writes(input)}, where the gates and your caller read it.`) : undefined;
+    }
     if (held.owns(path, input)) {
       const why = held.checks?.(path, input);
       return why ? deny(why) : undefined;
     }
-    return deny(`${name} writes only ${held.writes(input)}. ${path} isn't one. Put anything else you'd note in that file itself.${SCRIPT.test(path) ? ` ${SCAN}` : ""}`);
+    return deny(`${name} writes only ${owned}. ${path} isn't one. Put anything else you'd note in your output itself.${SCRIPT.test(path) ? ` ${SCAN}` : ""}`);
   }
   if (command === undefined) return;
   let why;
   try {
-    why = (held.runs ?? notReading)(command, input);
+    why = held.runs ? held.runs(command, input) : notReading(command, (redirect, unseen) => ownTarget(redirect, unseen, mine));
   } catch {
     why = "this hook couldn't read the command";
   }

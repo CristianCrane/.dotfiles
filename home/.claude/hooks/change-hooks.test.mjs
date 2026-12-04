@@ -1395,6 +1395,38 @@ test("reviewer-gate: the repeats-labeller and repeats-finder write only under th
   }
 });
 
+// L230: every held agent writes scratch files in its own folder, by an
+// edit or a redirect, as SubagentStart tells it to; its output written
+// there is turned down, naming where it goes. A target hidden by a `$`
+// or a substitution, or relative, still isn't read as its folder
+test("reviewer-gate: a held agent writes scratch files in its own folder, but not its output", () => {
+  const home = scratchDir();
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  for (const agent_type of ["change-reviewer", "ux-reviewer", "curator", "process-reviewer", "repeats-labeller", "repeats-finder", "critical-reviewer"]) {
+    const run = (tool_input) => {
+      const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type, scratchpad_dir: root, tool_input }, { env: { ...process.env, HOME: home } });
+      return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+    };
+    assert.equal(run({ file_path: join(own, "notes.md"), content: "a list\n" }), "", agent_type);
+    assert.equal(run({ command: `rg -n x ${home} > ${own}/hits.txt 2>&1` }), "", agent_type);
+    assert.equal(run({ command: `git log --oneline | head -5 >> ${own}/log.txt` }), "", agent_type);
+    for (const header of ["# Change review: feature @ abc1234, round 1, 0 to recheck", "# UX review: feature @ abc1234, pass 1, 0 to recheck", "# Process review: o/r#7, x", "# Curator: fast path, 2026-12-04"])
+      assert.match(run({ file_path: join(own, "review.md"), content: `${header}\n` }), new RegExp(`^${own}/review\\.md opens with \`# [A-Za-z ]+:\`: it's your output, not a scratch file\\. The ${agent_type} writes it as `), `${agent_type}: ${header}`);
+    assert.equal(run({ file_path: join(own, "review.txt"), content: "# Change review: x @ abc1234, round 1\n" }), "", "only a .md reads as output");
+    assert.match(run({ file_path: join(root, "x.md"), content: "x" }), new RegExp(`, and scratch files in its own folder, ${own}\\. .* isn't one\\.`), agent_type);
+  }
+  const run = (command) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", scratchpad_dir: root, tool_input: { command } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  for (const command of [`rg x > ${root}/x.txt`, `rg x > $D/x.txt`, `rg x > ${own}/$(echo a).txt`, "rg x > hits.txt", `rg x > ${own}/../x.txt`])
+    assert.match(run(command), /^The change-reviewer runs only commands that read: .*, or a file in your own scratch folder, at most\. Here `>/, command);
+  // with no scratch folder given, a redirect stays a write
+  const bare = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", tool_input: { command: `rg x > ${own}/x.txt` } });
+  assert.match(JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason, /writes a file/);
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1472,7 +1504,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     assert.match(said, why, command);
   }
   for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
-    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+    assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and scratch files in its own folder, ${own}\\. `), file_path);
   // a plan pass's header records the Design it read, by Write or Edit
   // (round 1's F10: one without it turned off L210's wait and cap)
   const review = join(claude, "critical-review-feature.md");
@@ -1718,6 +1750,128 @@ test("survey-gate on main: a git-ignored file keeps the session's flow; a tracke
 // gate checks the worktree it's checked out in, from any checkout of the
 // repo (L214; the old gate turned every number down); and the PR's body on
 // GitHub is the body file it checks (L215)
+// L231: the gate knows each closing it asks for, so --closings prints the
+// body's lines, and a closing it turns down comes back with the line it
+// takes: the review's word, a commit that names the finding, or `listed`
+// for a later pass's polish; an open finding is named, exit 1. What the
+// review still holds stays open whatever a commit says: a recheck it owes,
+// and a commit it already read (round 1 F11). A plain `open` closes on a
+// commit after the review, as no pass comes for it, and the review's own
+// `fixed` closes on the commit it read (recheck 1 F18)
+test("review-gate: --closings prints each finding's line, and a turned-down closing gets the one it takes", () => {
+  const state = scratchRepo({
+    review: true,
+    header: "recheck 1, 1 to recheck",
+  });
+  commit(state.repo, "h.txt", "h\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: h (F8)");
+  const h = git(state.repo, "rev-parse", "--short", "HEAD");
+  commit(state.repo, "g.txt", "g\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g (F6)");
+  const head = git(state.repo, "rev-parse", "--short", "HEAD");
+  const review = (sha, previous, findings) => write(state.repo, "review", `# Change review: ${BRANCH} @ ${sha}, recheck 1, 1 to recheck\n## Previous findings\n${previous}## Findings\n${findings}`);
+  review(head, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n`, "F4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\nF6. g reads the wrong file — g.txt\n");
+  commit(state.repo, "e.txt", "e\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: e (F5)");
+  const fixed = git(state.repo, "rev-parse", "--short", "HEAD");
+  const closings = (cwd, ...args) => runHook("review-gate", undefined, { cwd, args: ["--closings", ...args] });
+
+  let ran = closings(state.repo);
+  assert.equal(ran.status, 1, "F3 is still open");
+  assert.deepEqual(ran.stdout.trim().split("\n"), [
+    `- Review: F1 a guard drops → fixed in ${head}`,
+    "- Review: F2 b says `turned down` → conceded: rare",
+    `F3: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F3, and its reviewer's next pass gives its word`,
+    `F7: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F7, or put your case to its reviewer's next pass`,
+    `- Review: F8 h → fixed in ${h}`,
+    `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,
+    "- Review: F4 d → listed",
+    `F5: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F5, and its reviewer's next pass gives its word`,
+    `F6: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F6, or put your case to its reviewer's next pass`,
+  ]);
+  commit(state.repo, "c.txt", "c\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: c (F3)");
+  const c = git(state.repo, "rev-parse", "--short", "HEAD");
+  assert.match(closings(state.repo).stdout, /^F3: open in .*: it owes a recheck/m, "a commit doesn't overrule the recheck it owes");
+  commit(state.repo, "f.txt", "f\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: f (F7)");
+  const f7 = git(state.repo, "rev-parse", "--short", "HEAD");
+  assert.ok(closings(state.repo).stdout.includes(`- Review: F7 f → fixed in ${f7}\n`), "a plain open closes on a commit after the review");
+  // a tag counts where it's set, after the id, not in a finding's words
+  const tags = (findings) => {
+    review(head, "", findings);
+    return closings(state.repo).stdout.trim().split("\n").at(-1);
+  };
+  assert.equal(tags("F7. f marks `[recheck]` where `[polish]` belongs\n"), `- Review: F7 f marks \`[recheck]\` where \`[polish]\` belongs → fixed in ${f7}`);
+  assert.match(tags("F7. [recheck] f\n"), /^F7: open in .*: it owes a recheck/);
+  // a word is the review's after its last → outside code, and a sha it
+  // quotes past a part that holds the finding doesn't close it (recheck 2
+  // F18's line, F19)
+  assert.equal(tags(`- F7 [recheck] f → fixed in ${h}: a \`→ open:\` case\n`), `- Review: F7 f → fixed in ${h}: a \`→ open:\` case`);
+  assert.match(tags(`- F7 [recheck] f → reopened: g undoes what was fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}; (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
+  // a label after a comma starts a part, and a backtick with no closer is
+  // plain text (recheck 3 F22, F21)
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}, (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h},(b) open: still\n`), /^F7: open in .*: it owes a recheck/, "without its space too (recheck 4 F23)");
+  assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
+  commit(state.repo, "g2.txt", "g\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
+  const g = git(state.repo, "rev-parse", "--short", "HEAD");
+  // the recheck gives its word on F3 and F5
+  review(c, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → fixed in ${c}\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n- F4 [polish] d\n- F5 [recheck] e reads the wrong file → fixed in ${fixed}\n- F6 g reads the wrong file\n`, "");
+  // from another worktree, by the branch's name
+  const elsewhere = join(scratchDir(), "main");
+  git(state.repo, "worktree", "add", "-q", elsewhere, "main");
+  ran = closings(elsewhere, BRANCH);
+  assert.equal(ran.status, 0, ran.stderr);
+  const lines = ran.stdout.trim().split("\n");
+  assert.deepEqual(lines.slice(2), [`- Review: F3 c → fixed in ${c}`, `- Review: F7 f → fixed in ${f7}`, `- Review: F8 h → fixed in ${h}`, `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,"- Review: F4 d → listed", `- Review: F5 e reads the wrong file → fixed in ${fixed}`, `- Review: F6 g reads the wrong file → fixed in ${g}`]);
+  assert.match(closings(elsewhere, "nope").stderr, /^review-gate: nope is checked out in no worktree of this repo/);
+  assert.match(closings(state.repo, "a", "b").stderr, /^Usage: /);
+
+  // its lines pasted, the closings pass (the recheck still owed holds it)
+  const reason = (body) => {
+    write(state.repo, "pr-body", prBody(git(state.repo, "rev-parse", "HEAD"), body));
+    const out = runHook("review-gate", { cwd: state.repo, tool_input: { command: `gh pr create --body-file ${stateFile(state.repo, "pr-body", BRANCH)}` } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  assert.match(reason(`${lines.join("\n")}\n`), /has 1 to recheck/);
+  // a closing copied wrong comes back with the line it takes
+  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace("(b) fixed in the survey", "(b) open: still")}\n`);
+  assert.match(wrong, /F9: its closing still holds it \(`open`\)/, "a sha it quotes doesn't close a line that holds it (recheck 2 F19)");
+  assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
+  assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);
+  assert.match(wrong, /`node ~\/\.claude\/hooks\/review-gate\.mjs --closings` prints each line\. /);
+  // a long finding's line is cut before a code span, not inside it, so the
+  // gate finds its → again (recheck 3 F21)
+  const head2 = git(state.repo, "rev-parse", "--short", "HEAD");
+  write(state.repo, "review", `# Change review: ${BRANCH} @ ${head2}, recheck 2, 0 to recheck\n## Previous findings\n- F10 the reader of each closing line in the body skips \`what sits after a quoted arrow\` → conceded: \`rare\` here\n## Findings\n`);
+  const long = closings(state.repo).stdout.trim();
+  assert.equal(long, "- Review: F10 the reader of each closing line in the body skips… → conceded: `rare` here");
+  assert.equal(reason(`${long}\n`), null);
+});
+
+// L231 (.dotfiles#49's first ask): a body the create's own command writes
+// by heredoc into its file is read from the heredoc, as the gate runs
+// before the command writes it
+test("review-gate: gh pr create reads a body its own command writes by heredoc", () => {
+  const { repo } = scratchRepo({ review: true });
+  const file = stateFile(repo, "pr-body", BRANCH);
+  const full = git(repo, "rev-parse", "HEAD");
+  const reason = (command) => {
+    const out = runHook("review-gate", { cwd: repo, tool_input: { command } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  for (const flags of ["--draft ", ""])
+    assert.equal(reason(`cat > ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create ${flags}--body-file ${file}`), null, `${flags}: its heredoc is the body`);
+  assert.match(reason(`cat > ${file} <<'EOF'\n${prBody(full, undefined, { problem: null })}EOF\ngh pr create --body-file ${file}`), /isn't in the shape .*no `\*\*Problem:\*\*`/, "the heredoc's text is what's checked");
+  assert.match(reason(`gh pr create --draft --body-file ${file}\ncat > ${file} <<'EOF'\n${BODY(full)}EOF`), /^Write the PR body for /, "a heredoc after the create isn't written yet");
+  assert.match(reason(`cat > /tmp/other.md <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a heredoc into another file");
+  assert.equal(reason(`cat >| ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --body-file ${file}`), null, "`>|` truncates as `>` does");
+  assert.match(reason(`cat >> ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "`>>` appends to what the file holds, so the heredoc isn't the body (F15)");
+});
+
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
   const { repo, body } = scratchRepo({ review: true, body: BODY });
   withOrigin(repo);
@@ -1991,6 +2145,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
   assert.equal(edit(marked, stateFile(marked.repo, "survey", BRANCH)), null, "the survey's own edit goes through");
   assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
+  assert.equal(edit(setUp({ plan: "F1. [recheck] a, not one to mark `[the user's]` — a.ts\n" })), null, "the mark quoted in its words isn't set (recheck 2 F20)");
   const UNHEARD = /^Before this edit, the survey \(.*survey-feature\.md\) holds a ruling on F1, marked `\[the user's\]`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here/;
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), UNHEARD, "a ruling the user never typed");
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
@@ -2014,6 +2169,29 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   const critical = setUp({ plan: "F1. [recheck] a — a.ts\n", critical: "C1. [the user's] shown, sure: refunds go to the old card — a.ts\nC2. shown, sure: a double charge — a.ts\n" });
   assert.match(edit(critical), /^Before this edit, the user rules on C1 in \/.*\/critical-review-feature\.md, each marked/, "a critical review's, C2 not held");
   assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
+});
+
+// L226: a change whose survey names a reader waits for its design's UX
+// review (.dotfiles#80's churn rows, built with none)
+test("survey-gate: a change a person sees waits for its design review", () => {
+  const edit = (seen, design = false) => {
+    const { repo } = scratchRepo();
+    write(repo, "survey", `Change: x\nStakes: none: no\n${seen === undefined ? "" : `Seen by: ${seen}\n`}Expected files: 1\n  b.txt\n`);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+    if (design) write(repo, "ux-review-design", `# UX review: ${BRANCH} @ abc1234, pass 1, 0 to recheck\n`);
+    const ran = runHook("survey-gate", { tool_input: { file_path: join(repo, "b.txt"), content: "x\n" }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  assert.match(
+    edit("the user, reading usage.mjs --week"),
+    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
+  );
+  assert.equal(edit("the user, reading usage.mjs --week", true), null, "the design review is written");
+  assert.equal(edit("none"), null, "no reader");
+  assert.equal(edit("none: a hook's internals"), null, "no reader, with why");
+  assert.equal(edit(undefined), null, "a survey from before L226");
+  assert.equal(lib.seenBy("Seen by:   Jen, on the Bill\n"), "Jen, on the Bill");
 });
 
 // L210: at stakes, edits wait for the critical plan pass of the survey's
@@ -2063,6 +2241,38 @@ test("prototype: a prototype-<name> branch's edits wait for nothing", () => {
   assert.equal(edit(repo, "change-check"), "");
   git(repo, "switch", "-qc", "prototypes-later");
   assert.match(edit(repo, "survey-gate"), /there is no survey for prototypes-later/, "only prototype-<name>");
+});
+
+// L229: a script's rewrite of a tracked file the branch changes is pointed
+// back to Edit, once per file per HEAD, louder for a `$` replacement
+test("change-check: a script that rewrites a tracked file gets a nudge to read its diff", () => {
+  const { repo } = scratchRepo();
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  writeFileSync(join(repo, "b.txt"), "B\n");
+  writeFileSync(join(repo, "new.txt"), "n\n");
+  const bash = (command) => {
+    const ran = runHook("change-check", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : null;
+  };
+  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build, "Edit through Edit, read first"\)\.$/;
+  assert.equal(bash("cat b.txt > /dev/null"), null, "a read");
+  assert.equal(bash("sed -n 1p b.txt"), null, "sed that only reads");
+  assert.equal(bash("cp a.txt elsewhere.txt"), null, "a copy, not a script");
+  assert.equal(bash("node - <<'EOF'\nrequire('fs').writeFileSync('new.txt', 'x')\nEOF"), null, "an untracked file");
+  assert.equal(bash("echo x > a.txt"), null, "a tracked file the branch doesn't change");
+  // one in-place test, readers' inPlace: a perl module's letters aren't its -i (round 1 F16)
+  assert.equal(bash("perl -MList::Util -ne 'print' b.txt"), null, "perl that only reads, with a module");
+  assert.match(bash("sed --in-place 's/B/C/' b.txt"), NUDGE);
+  assert.equal(bash("sed -i 's/C/D/' b.txt"), null, "told once per HEAD");
+  commit(repo, "b.txt", "E\n");
+  writeFileSync(join(repo, "b.txt"), "F\n");
+  assert.match(
+    bash("node - <<'EOF'\nconst fs = require('fs');\nconst t = fs.readFileSync('b.txt', 'utf8');\nfs.writeFileSync('b.txt', t.replace(/F/, 'G$&'));\nEOF"),
+    /^A script rewrote `b\.txt`.* Its `\.replace\(` puts a `\$` pattern in the replacement, which JS reads as the match/s,
+    "a new HEAD, and a `$&` replacement",
+  );
 });
 
 // a shell command's checkout is where its last cd leaves it, a cd in quoted
@@ -3182,7 +3392,8 @@ describe("usage", () => {
         commit("m6", -44),
         stepped("m7", -40, 1000, sent("doc-curator")),
         stepped("m8", -39, 1000, sent("change-reviewer", "review-x.md")),
-        { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
+        // round 1 answers when r1 ends, its last step 38 minutes ago
+        { type: "user", timestamp: minutes(-38), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
         stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m10", -30),
         // a second curator run on the fix's note: one name twice reads "docs ×2"
@@ -3224,12 +3435,18 @@ describe("usage", () => {
     // the record: each agent's items, a review joined to its agent's cost and findings
     const record = JSON.parse(run(["--record", "a1"]).stdout);
     assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "churn", "below"]);
-    // churn: from round 1 (m8, 39 minutes ago) on, its own work and commits and
-    // the agents it started then; no commit names a finding; its 3 turn-downs
-    // and its reviewer's 2
+    // churn: the first review is round 1 (m8, 39 minutes ago) to its call's
+    // end (`at + ms`, its answer 38 minutes ago; the critical pass starts then,
+    // not inside it): its own work and commits in it and r1, which started in it;
+    // after it, the rest; no commit names a finding; its 3 turn-downs and its
+    // reviewer's 2
     const total = record.cost + record.below.reduce((sum, one) => sum + one.cost, 0);
-    const later = record.happened.filter((item) => item.at >= round1At(record)).reduce((sum, item) => sum + (item.cost ?? 0), 0) + record.below[0].cost;
-    assert.deepEqual(record.churn, { cost: total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
+    const end = new Date(new Date(round1At(record)).getTime() + record.happened.find((item) => item.what === "review" && item.look === "diff").ms).toISOString();
+    const costOf = (keep) => record.happened.filter((item) => keep(item.at)).reduce((sum, item) => sum + (item.cost ?? 0), 0);
+    const during = costOf((at) => at >= round1At(record) && at < end) + record.below[0].cost;
+    const later = costOf((at) => at >= end);
+    assert.ok(later > 0);
+    assert.deepEqual(record.churn, { cost: total, firstLook: during / total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
     assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
     const round1 = record.happened.find((item) => item.agent === "r1");
     assert.deepEqual(
@@ -3635,8 +3852,14 @@ describe("usage", () => {
     assert.deepEqual(cells["merged PRs"], ["3", "3"]);
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
     // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
-    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
-    assert.deepEqual(cells["cost after the first review, median"], ["-", "-"]);
+    // and the week before, which ended before any steps were recorded, counts none, not 0 (U10)
+    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "-"]);
+    assert.deepEqual(cells["share of their cost after it, median"], ["-", "-"]);
+    assert.deepEqual(cells["the same, at stakes (how many)"], ["- (0)", "- (0)"]);
+    // the agents' steps were first recorded today, so the week before's churn starts there (U1), and a
+    // week whose week before starts after it says nothing of them
+    assert.match(ran.stdout, /^The churn rows count only workstreams from .*, when steps were first recorded\.$/m);
+    assert.doesNotMatch(week(["--week", "--since", day(8)]).stdout, /when steps were first recorded/);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
     assert.match(ran.stdout, /^ {2}main s1 repo {2,}250k {2,}45\.5%$/m);
     assert.match(ran.stdout, /^ {2}change-reviewer {2,}175k {2,}31\.8% {2,}1$/m);
@@ -3683,16 +3906,19 @@ describe("usage", () => {
       { kind: "steps", at: now, session: "s1", agent: "p1", from: t(0), to: t(30), cost: 180, happened: [
         { what: "work", at: t(0), cost: 100 },
         { what: "commit", at: t(10), sha: "aaaaaaa", answers: [], cost: 50 },
-        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1" },
+        { what: "review", at: t(20), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: 5 * 60_000 },
         { what: "review", at: t(21), reviewer: "critical-reviewer", look: "diff", round: 1 },
         { what: "commit", at: t(30), sha: "aaaaaab", answers: ["F2", "U1"], cost: 30 },
       ] },
-      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(25), cost: 40, happened: [] },
+      // r1 was resumed for a recheck at t 44, so its row runs past its round 1 call (round 1 F12)
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(20), to: t(45), cost: 40, happened: [] },
       { kind: "steps", at: now, session: "s1", agent: "p2", from: t(40), to: t(50), cost: 30, happened: [
         { what: "commit", at: t(40), sha: "bbbbbbb", answers: ["CI"], cost: 20 },
         { what: "commit", at: t(45), sha: "bbbbbbc", answers: [], ciRed: true, cost: 10 },
         { what: "pr", at: t(50), action: "create", number: 7, repo: "o/a" },
         { what: "turned down", at: t(50), about: "x" },
+        // Claude Code's own refusal isn't a gate's turn-down (L232)
+        { what: "turned down", at: t(50), about: "a call auto mode blocked", by: "harness" },
       ] },
       { kind: "steps", at: now, session: "s1", agent: "q1", from: t(0), to: t(5), cost: 100, happened: [{ what: "work", at: t(0), cost: 100 }, { what: "pr", at: t(5), action: "create", number: 9, repo: "o/a" }] },
     ];
@@ -3703,16 +3929,22 @@ describe("usage", () => {
     const ran = week(["--week", "--since", day(-6)]);
     assert.equal(ran.status, 0, ran.stderr);
     const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
-    // o/a#7 as one: of p1 180, r1 40 and p2 30, from round 1 on p1's last commit 30, r1 40 and all of p2's 30,
-    // 100 of 250 (p2 alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check
-    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
-    assert.deepEqual(cells["cost after the first review, median"], ["40%", "-"]);
-    assert.deepEqual(cells["the same at stakes"], ["40%", "-"]);
-    assert.deepEqual(cells["late catches per workstream"], ["2.0", "-"]);
-    assert.deepEqual(cells["turn-downs per workstream"], ["0.5", "-"]);
+    // o/a#7 as one, of p1 180, r1 40 and p2 30: its first review is round 1 and the critical pass that
+    // started inside it, ending at r1's call's end (t 25, `at + ms`; not its row's `to`, a recheck's), so
+    // r1's 40 is spent in it, 16% of 250, and after it p1's last commit 30 and all of p2's 30, 24% (p2
+    // alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check; its
+    // one gate turn-down, not Claude Code's own
+    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "-"]);
+    assert.deepEqual(cells["share of their cost in the first review, median"], ["16%", "-"]);
+    assert.deepEqual(cells["share of their cost after it, median"], ["24%", "-"]);
+    assert.deepEqual(cells["the same, at stakes (how many)"], ["24% (1)", "- (0)"]);
+    assert.deepEqual(cells["late catches each, mean"], ["2.0", "-"]);
+    assert.deepEqual(cells["gate turn-downs each, mean"], ["0.5", "-"]);
+    // the steps begin an hour ago, inside this week, so the week before's churn is said to start there (U1)
+    assert.match(ran.stdout, new RegExp(`^The churn rows count only workstreams from ${new Date(t(0)).toLocaleString("sv").slice(0, 16)}, when steps were first recorded\\.$`, "m"));
     // the record takes the phases together, each its own tree, the churn across them
     const record = JSON.parse(week(["--record", "p1,p2"]).stdout);
-    assert.deepEqual(record.churn, { cost: 250, after: 0.4, lateCatches: 4, turnedDown: 1, atStakes: true });
+    assert.deepEqual(record.churn, { cost: 250, firstLook: 0.16, after: 0.24, lateCatches: 4, turnedDown: 1, atStakes: true });
     assert.deepEqual(record.phases.map((one) => [one.agent, one.below.map((below) => below.agent)]), [["p1", ["r1"]], ["p2", []]]);
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
@@ -3831,7 +4063,7 @@ describe("usage", () => {
         project: basename(repo),
         files: join(repo, ".git/worktrees/wt7/claude"),
         report,
-        churn: { cost: 2, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
+        churn: { cost: 2, firstLook: null, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
       },
     ]);
     assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at \S+\.\./m);
@@ -4469,7 +4701,7 @@ describe("steps", () => {
       [8, "commit", "build", { sha: "1111111", subject: "Change: x", answers: [] }],
       [9, "work", "build", {}],
       [10, "slip", "build", { tool: "Edit", about: "File has not been read yet." }],
-      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash" }],
+      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash", by: "harness" }],
       [11, "tests", "build", { passed: false }],
       [11, "tests", "build", { passed: false }],
       [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],

@@ -33,6 +33,7 @@ Before the first edit: the survey gate turns edits down until it exists and name
 ```
 Change: <one line>
 Stakes: none | money | sign-in | security: <what of it the code touches>
+Seen by: none | <who reads what it changes, and where>
 Cause: <what's wrong>, shown by <evidence> | <what's wrong>, to show: <how> | none: no bug
 Design:                       (at stakes)
   1. <the approach, a step a line>
@@ -61,7 +62,7 @@ Post the survey in chat, then go on, unless it has Big work to ask about, depart
 
 ## 3. Design review
 
-A change a person sees is reviewed as a design before its code, sized as the `ui` skill's Settling a screen says, once the plan review is in and before the screen's code is written. One that adds a state first writes its path map (Settling a screen) to `paths-…` beside the survey, and the `ux-reviewer` reads it once, before anything is drawn, given the map's path, the repo root and its output, `ux-review-paths-…`: each `P<n>` it finds is fixed on the map, with no pass back, and checked where it shows: a missed state in the design review, whose Not drawn would list it again, and a piece the catalog already has in round 1's hunt for copies. Then run the `ux-reviewer` on the design as on after-shots, with the map's path in its brief (agent-gate holds one without it), so a mapped state no shot shows is its finding, its output `ux-review-design-…` beside the survey (a prototype's files live on its own branch), so the after-shots' review in Review starts a file of its own. Fix its findings there, with a later pass while its `<r> to recheck` is above 0 (Review); a new flow or look then goes to the user with its versions, and Build starts from their pick. A change no person sees skips this step.
+A change a person sees is reviewed as a design before its code, sized as the `ui` skill's Settling a screen says, once the plan review is in and before the screen's code is written. One that adds a state first writes its path map (Settling a screen) to `paths-…` beside the survey, and the `ux-reviewer` reads it once, before anything is drawn, given the map's path, the repo root and its output, `ux-review-paths-…`: each `P<n>` it finds is fixed on the map, with no pass back, and checked where it shows: a missed state in the design review, whose Not drawn would list it again, and a piece the catalog already has in round 1's hunt for copies. Then run the `ux-reviewer` on the design as on after-shots, with the map's path in its brief (agent-gate holds one without it), so a mapped state no shot shows is its finding, its output `ux-review-design-…` beside the survey (a prototype's files live on its own branch), so the after-shots' review in Review starts a file of its own. Fix its findings there, with a later pass while its `<r> to recheck` is above 0 (Review); a new flow or look then goes to the user with its versions, and Build starts from their pick. The survey's `Seen by:` says who sees it (a screen's reader, or the user reading a script's output, as .dotfiles#80's churn rows were, built with no design read), and the edit gate holds the build until `ux-review-design-…` is written; a change no person sees says `Seen by: none` and skips this step.
 
 ## 4. Build
 
@@ -83,7 +84,7 @@ Keep the survey true where it steers the work: its Cause (`shown by` what, once 
 
 History (what happened, when) is no note: git and the PR keep it.
 
-**Edit through Edit, read first.** A script that rewrites text (a string replace, a cut between two markers) hits what matches, not what you meant: in the week to 2026-11-23 about 25 redos came from replaces that caught a longer name (`t.w.cancel` in `cancelledFree`), text Prettier had reflowed, a `` $` `` in a replacement string, or swapped bounds, and from Edit calls refused after a script changed the file under them. A script earns its place for one mechanical change across many files; read its diff before the next step, and Read the file again before an Edit. Claude Code's auto mode suggests sed and heredocs for small edits; in a repo's files, Edit still wins.
+**Edit through Edit, read first.** A script that rewrites text (a string replace, a cut between two markers) hits what matches, not what you meant: in the week to 2026-11-23 about 25 redos came from replaces that caught a longer name (`t.w.cancel` in `cancelledFree`), text Prettier had reflowed, a `` $` `` in a replacement string, or swapped bounds, and from Edit calls refused after a script changed the file under them. A script earns its place for one mechanical change across many files; read its diff before the next step, and Read the file again before an Edit. change-check says so after a script rewrites a tracked file the branch changes (L229), auto mode's own advice to use sed and heredocs notwithstanding.
 
 **No `git stash` in a worktree.** Every worktree of a repo shares one stash, so a pop can bring another agent's work into yours (empire-cleaning, 2026-11-22), and `git checkout -- .` drops your own uncommitted fixes. Keep work with a commit, or a patch in your scratch folder.
 
@@ -126,7 +127,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 ## Change
 - Extended | Retired | New: <pattern> — <paths>
 - Simpler shape considered: <a real shape>; <why not, or "done in <sha>">
-- Review | UX review | Critical review: F<n> | U<n> | C<n> <finding> → fixed in <sha> | listed | filed in #<n> (a later pass's `[polish]`) | ruled by the user: "<their words>" | fixed in the survey | fixed elsewhere: <where> (on the body's word alone for a finding owing no recheck; one owing one takes its review's own word, which only a pass a later commit brings can give, or else the user's ruling) | its review's own word on it: conceded: <why> | turned down: <reason>
+- Review | UX review | Critical review: F<n> | U<n> | C<n> <finding> → fixed in <sha> | listed | filed in #<n> (a later pass's `[polish]`) | ruled by the user: "<their words>" | fixed in the survey | fixed elsewhere: <where> (on the body's word alone for a finding owing no recheck; one owing one takes its review's own word, which only a pass a later commit brings can give, or else the user's ruling) | conceded: <why> | turned down: <reason> (its review's own word)
 - Seen nearby: <problem> → fixed in <sha>
 - Harder to change: <what, or nothing>
 
@@ -139,7 +140,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 - **Check these**: up to 5 links to the lines that matter most (one or two for a small change), each a permalink at HEAD's full sha as the body is written, with a few words on why.
 - **Before / after**: only for a change a person sees, and then always: screenshots of each screen it changes, before and after side by side, made as the repo's CLAUDE.md says.
 - **Tests**: only for a change to the server or other code a person doesn't see: permalinks to the most relevant tests, at HEAD's full sha too, saying which one was red on the old code.
-- **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item. When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.
+- **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item; the findings' lines are `node ~/.claude/hooks/review-gate.mjs --closings`'s output, pasted, as the gate knows each closing it takes (an open one it names, to fix first). When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.
 
 No other headings or labels (a line led by bold is a label): no summary of runs, no list of commits. The gate keeps the PR from leaving draft until the body is in this shape, its permalinks at commits on the branch, and Change closes every finding of each review by id in a closing the template gives (`answered:` closes nothing); a body with Before / after also waits for the UX review.
 

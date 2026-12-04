@@ -57,8 +57,10 @@
 //     `ms`; ci: a CI check (CI_RUN): `result` (ciResult) passed, failed,
 //     pending, unavailable (no checks, an outage) or unknown
 //   - turned down: a call refused before it ran (a hook's refusal, Claude
-//     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, and `retried`,
-//     when the same call next ran. A refused call is only a turn-down
+//     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, `by: "harness"`
+//     for Claude Code's own (L232: the churn counts our gates'), and
+//     `retried`, when the same call next ran. A refused call is only a
+//     turn-down
 //   - slip: a call other than Bash or Agent that failed and wasn't
 //     refused (a file not read yet): `tool`, `about` (a Bash exit code
 //     isn't one: an `rg` with no match exits 1)
@@ -347,6 +349,7 @@ export const TURNED_DOWN = [
   [/A critical plan pass's header records the Design it read/, "a critical plan pass's header without its Design"],
   [/A critical plan pass reads the survey's Design as it is now/,"a critical plan pass that didn't name the Design it reads"],
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
+  [/says a person sees this change \(Seen by: /, "an edit before the design's UX review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
   [/is owed a recheck/, "a recheck no fix was owed"],
   [/outside this agent's own scratch folder/, "a write outside its scratch folder"],
@@ -359,7 +362,7 @@ export const TURNED_DOWN = [
   [/holds a ruling on .*in words the user typed in no message/s, "an edit before the user's call"],
   [/is built on \S+, still open on origin, and its gates read only/, "a stacked branch's PR into another branch than the one below it"],
   [/runs only commands that read/, "a command that writes"],
-  [/isn't one\. Put anything else you'd note in that file itself/, "a reviewer's write outside its own file"],
+  [/isn't one\. Put anything else you'd note in (?:that file|your output) itself/,"a reviewer's write outside its own file"],
   // Claude Code's own (HARNESS)
   [/denied by the Claude Code auto mode classifier/, "a call auto mode blocked"],
   [/denied by a built-in Claude Code safety check/, "a command Claude Code's safety check blocked"],
@@ -687,7 +690,7 @@ export const profileOf = (rows, cost) => {
       }
       const at = call.at;
       if (call.refused !== undefined) {
-        const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name };
+        const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name, ...(HARNESS.test(call.refused) && { by: "harness" }) };
         happened.push(item);
         unretried.push([retryKey(call), item]);
         continue;
