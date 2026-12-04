@@ -3353,7 +3353,8 @@ describe("usage", () => {
         commit("m6", -44),
         stepped("m7", -40, 1000, sent("doc-curator")),
         stepped("m8", -39, 1000, sent("change-reviewer", "review-x.md")),
-        { type: "user", timestamp: minutes(-39), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
+        // round 1 answers when r1 ends, its last step 38 minutes ago
+        { type: "user", timestamp: minutes(-38), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m8-0", content: "done" }] } },
         stepped("m9", -38, 1000, sent("critical-reviewer", "critical-review-x.md")),
         commit("m10", -30),
         // a second curator run on the fix's note: one name twice reads "docs ×2"
@@ -3395,13 +3396,13 @@ describe("usage", () => {
     // the record: each agent's items, a review joined to its agent's cost and findings
     const record = JSON.parse(run(["--record", "a1"]).stdout);
     assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "churn", "below"]);
-    // churn: the first review is round 1 (m8, 39 minutes ago) to its reviewer's
-    // end (r1's last step, 38 minutes ago; the critical pass starts then, not
-    // inside it): its own work and commits in it and r1, which started in it;
+    // churn: the first review is round 1 (m8, 39 minutes ago) to its call's
+    // end (`at + ms`, its answer 38 minutes ago; the critical pass starts then,
+    // not inside it): its own work and commits in it and r1, which started in it;
     // after it, the rest; no commit names a finding; its 3 turn-downs and its
     // reviewer's 2
     const total = record.cost + record.below.reduce((sum, one) => sum + one.cost, 0);
-    const end = record.below[0].to;
+    const end = new Date(new Date(round1At(record)).getTime() + record.happened.find((item) => item.what === "review" && item.look === "diff").ms).toISOString();
     const costOf = (keep) => record.happened.filter((item) => keep(item.at)).reduce((sum, item) => sum + (item.cost ?? 0), 0);
     const during = costOf((at) => at >= round1At(record) && at < end) + record.below[0].cost;
     const later = costOf((at) => at >= end);
