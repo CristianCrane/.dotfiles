@@ -3379,12 +3379,18 @@ describe("usage", () => {
     // the record: each agent's items, a review joined to its agent's cost and findings
     const record = JSON.parse(run(["--record", "a1"]).stdout);
     assert.deepEqual(Object.keys(record), ["agent", "type", "description", "parent", "from", "to", "cost", "happened", "churn", "below"]);
-    // churn: from round 1 (m8, 39 minutes ago) on, its own work and commits and
-    // the agents it started then; no commit names a finding; its 3 turn-downs
-    // and its reviewer's 2
+    // churn: the first review is round 1 (m8, 39 minutes ago) to its reviewer's
+    // end (r1's last step, 38 minutes ago; the critical pass starts then, not
+    // inside it): its own work and commits in it and r1, which started in it;
+    // after it, the rest; no commit names a finding; its 3 turn-downs and its
+    // reviewer's 2
     const total = record.cost + record.below.reduce((sum, one) => sum + one.cost, 0);
-    const later = record.happened.filter((item) => item.at >= round1At(record)).reduce((sum, item) => sum + (item.cost ?? 0), 0) + record.below[0].cost;
-    assert.deepEqual(record.churn, { cost: total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
+    const end = record.below[0].to;
+    const costOf = (keep) => record.happened.filter((item) => keep(item.at)).reduce((sum, item) => sum + (item.cost ?? 0), 0);
+    const during = costOf((at) => at >= round1At(record) && at < end) + record.below[0].cost;
+    const later = costOf((at) => at >= end);
+    assert.ok(later > 0);
+    assert.deepEqual(record.churn, { cost: total, firstLook: during / total, after: later / total, lateCatches: 0, turnedDown: 5, atStakes: true });
     assert.deepEqual(record.below.map((one) => [one.agent, one.type, one.findings?.ids]), [["r1", "change-reviewer", ["F1", "F2"]]]);
     const round1 = record.happened.find((item) => item.agent === "r1");
     assert.deepEqual(
@@ -3791,7 +3797,7 @@ describe("usage", () => {
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
     // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
     assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
-    assert.deepEqual(cells["cost after the first review, median"], ["-", "-"]);
+    assert.deepEqual(cells["share spent after it ended, median"], ["-", "-"]);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
     assert.match(ran.stdout, /^ {2}main s1 repo {2,}250k {2,}45\.5%$/m);
     assert.match(ran.stdout, /^ {2}change-reviewer {2,}175k {2,}31\.8% {2,}1$/m);
@@ -3848,6 +3854,8 @@ describe("usage", () => {
         { what: "commit", at: t(45), sha: "bbbbbbc", answers: [], ciRed: true, cost: 10 },
         { what: "pr", at: t(50), action: "create", number: 7, repo: "o/a" },
         { what: "turned down", at: t(50), about: "x" },
+        // Claude Code's own refusal isn't a gate's turn-down (L232)
+        { what: "turned down", at: t(50), about: "a call auto mode blocked", by: "harness" },
       ] },
       { kind: "steps", at: now, session: "s1", agent: "q1", from: t(0), to: t(5), cost: 100, happened: [{ what: "work", at: t(0), cost: 100 }, { what: "pr", at: t(5), action: "create", number: 9, repo: "o/a" }] },
     ];
@@ -3858,16 +3866,20 @@ describe("usage", () => {
     const ran = week(["--week", "--since", day(-6)]);
     assert.equal(ran.status, 0, ran.stderr);
     const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
-    // o/a#7 as one: of p1 180, r1 40 and p2 30, from round 1 on p1's last commit 30, r1 40 and all of p2's 30,
-    // 100 of 250 (p2 alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check
+    // o/a#7 as one, of p1 180, r1 40 and p2 30: its first review is round 1 and the critical pass that
+    // started inside it, ending at r1's end (t 25, its steps row's `to`, as its call carries no `ms`), so
+    // r1's 40 is spent in it, 16% of 250, and after it p1's last commit 30 and all of p2's 30, 24% (p2
+    // alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check; its
+    // one gate turn-down, not Claude Code's own
     assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
-    assert.deepEqual(cells["cost after the first review, median"], ["40%", "-"]);
-    assert.deepEqual(cells["the same at stakes"], ["40%", "-"]);
+    assert.deepEqual(cells["share spent in the first review, median"], ["16%", "-"]);
+    assert.deepEqual(cells["share spent after it ended, median"], ["24%", "-"]);
+    assert.deepEqual(cells["the same at stakes"], ["24%", "-"]);
     assert.deepEqual(cells["late catches per workstream"], ["2.0", "-"]);
-    assert.deepEqual(cells["turn-downs per workstream"], ["0.5", "-"]);
+    assert.deepEqual(cells["gate turn-downs per workstream"], ["0.5", "-"]);
     // the record takes the phases together, each its own tree, the churn across them
     const record = JSON.parse(week(["--record", "p1,p2"]).stdout);
-    assert.deepEqual(record.churn, { cost: 250, after: 0.4, lateCatches: 4, turnedDown: 1, atStakes: true });
+    assert.deepEqual(record.churn, { cost: 250, firstLook: 0.16, after: 0.24, lateCatches: 4, turnedDown: 1, atStakes: true });
     assert.deepEqual(record.phases.map((one) => [one.agent, one.below.map((below) => below.agent)]), [["p1", ["r1"]], ["p2", []]]);
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
@@ -3986,7 +3998,7 @@ describe("usage", () => {
         project: basename(repo),
         files: join(repo, ".git/worktrees/wt7/claude"),
         report,
-        churn: { cost: 2, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
+        churn: { cost: 2, firstLook: null, after: null, lateCatches: 1, turnedDown: 0, atStakes: false },
       },
     ]);
     assert.match(readFileSync(log, "utf8"), /^search prs --author=@me --merged-at \S+\.\./m);
@@ -4624,7 +4636,7 @@ describe("steps", () => {
       [8, "commit", "build", { sha: "1111111", subject: "Change: x", answers: [] }],
       [9, "work", "build", {}],
       [10, "slip", "build", { tool: "Edit", about: "File has not been read yet." }],
-      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash" }],
+      [11, "turned down", "build", { about: "a call auto mode blocked", tool: "Bash", by: "harness" }],
       [11, "tests", "build", { passed: false }],
       [11, "tests", "build", { passed: false }],
       [12, "review", "review", { reviewer: "doc-curator", look: "docs", round: 1 }],

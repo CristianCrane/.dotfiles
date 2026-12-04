@@ -57,8 +57,10 @@
 //     `ms`; ci: a CI check (CI_RUN): `result` (ciResult) passed, failed,
 //     pending, unavailable (no checks, an outage) or unknown
 //   - turned down: a call refused before it ran (a hook's refusal, Claude
-//     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, and `retried`,
-//     when the same call next ran. A refused call is only a turn-down
+//     Code's own: HARNESS): `about` (TURNED_DOWN), `tool`, `by: "harness"`
+//     for Claude Code's own (L232: the churn counts our gates'), and
+//     `retried`, when the same call next ran. A refused call is only a
+//     turn-down
 //   - slip: a call other than Bash or Agent that failed and wasn't
 //     refused (a file not read yet): `tool`, `about` (a Bash exit code
 //     isn't one: an `rg` with no match exits 1)
@@ -688,7 +690,7 @@ export const profileOf = (rows, cost) => {
       }
       const at = call.at;
       if (call.refused !== undefined) {
-        const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name };
+        const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name, ...(HARNESS.test(call.refused) && { by: "harness" }) };
         happened.push(item);
         unretried.push([retryKey(call), item]);
         continue;
