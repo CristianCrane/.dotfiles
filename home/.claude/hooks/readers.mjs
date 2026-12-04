@@ -97,6 +97,20 @@ const gh = (words) => {
   return ["view", "list", "diff", "checks", "status"].includes(action) ? null : `\`gh ${group} ${action ?? ""}\` isn't a view or list`;
 };
 
+// whether command `name` with `words` rewrites the files it names in
+// place: sed's (or gsed's) -i, alone, in a cluster or with a suffix, or
+// --in-place; perl's -i, alone or after switches that take no value
+// (`-pi`, `-i.bak`), not a letter of a value (`-MList::Util`,
+// `-Mstrict`). The sed check and change-check's script nudge both read
+// it (round 1 F16: change-check took `-[a-zA-Z]*i` for both)
+export const inPlace = (name, words) => {
+  const end = words.indexOf("--");
+  const flags = end < 0 ? words : words.slice(0, end);
+  if (/^g?sed$/.test(name)) return has(flags, "-i", "--in-place=");
+  if (name === "perl") return flags.some((word) => /^-[acnpsStTuUwWl]*i/.test(word));
+  return false;
+};
+
 // the readers, each with the check its words need (null when they read)
 const plain = () => null;
 const READERS = {
@@ -118,7 +132,7 @@ const READERS = {
   // ugrep: these run a command or a pager, or write a config file
   grep: (words) => has(words, "--filter=", "--save-config=", "--pager=", "--view=", "-Q", "--query=") && "this grep option runs a command or writes a file",
   sed: (words) => {
-    if (has(words, "-i", "--in-place=", "-f", "--file="))
+    if (inPlace("sed", words) || has(words, "-f", "--file="))
       return "sed edits a file in place, or runs a script file (to change your review, Write it whole)";
     const scripts = words.flatMap((word, at) => (words[at - 1] === "-e" ? [word] : word.startsWith("--expression=") ? [word.slice(13)] : []));
     if (!scripts.length) scripts.push(positional(words)[0] ?? "");

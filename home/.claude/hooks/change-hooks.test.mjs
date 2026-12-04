@@ -2223,7 +2223,9 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
   assert.equal(bash("cp a.txt elsewhere.txt"), null, "a copy, not a script");
   assert.equal(bash("node - <<'EOF'\nrequire('fs').writeFileSync('new.txt', 'x')\nEOF"), null, "an untracked file");
   assert.equal(bash("echo x > a.txt"), null, "a tracked file the branch doesn't change");
-  assert.match(bash("sed -i 's/B/C/' b.txt"), NUDGE);
+  // one in-place test, readers' inPlace: a perl module's letters aren't its -i (round 1 F16)
+  assert.equal(bash("perl -MList::Util -ne 'print' b.txt"), null, "perl that only reads, with a module");
+  assert.match(bash("sed --in-place 's/B/C/' b.txt"), NUDGE);
   assert.equal(bash("sed -i 's/C/D/' b.txt"), null, "told once per HEAD");
   commit(repo, "b.txt", "E\n");
   writeFileSync(join(repo, "b.txt"), "F\n");

@@ -21,15 +21,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 import { base, beforeEdit, changedFiles, context, cwdFor, git, hook, lines, stateFile, topOf, workOf } from "./lib.mjs";
-import { writtenBy } from "./readers.mjs";
+import { inPlace, writtenBy } from "./readers.mjs";
 
 const say = (text) => ({
   systemMessage: text.split(". ")[0] + ".",
   ...context("PostToolUse", text),
 });
 
-// sed and perl rewrite the files they name with -i
-const IN_PLACE = /^(?:sed|gsed|perl)$/;
 // a `.replace(` / `.replaceAll(` whose replacement string holds a pattern
 // JS expands
 const DOLLAR_REPLACE = /\.replace(?:All)?\s*\(\s*(?:\/(?:\\.|[^/\\\n])+\/[a-z]*|(['"`])(?:\\.|(?!\1)[^\\])*\1)\s*,\s*(['"`])(?:\\.|(?!\2)[^\\])*?\$[&`'\d<$](?:\\.|(?!\2)[^\\])*\2/;
@@ -46,8 +44,7 @@ const scripted = (command, cwd, top) => {
   const found = new Set();
   for (const one of writtenBy(command, cwd)) {
     if (one.glob) continue;
-    const inPlace = one.kind === "words" && IN_PLACE.test(one.name) && one.words.some((word) => /^-[a-zA-Z]*i/.test(word));
-    if (one.kind !== "program" && !inPlace) continue;
+    if (one.kind !== "program" && !(one.kind === "words" && inPlace(one.name, one.words))) continue;
     const rel = relative(top, one.path);
     if (tracked.has(rel)) found.add(rel);
   }
