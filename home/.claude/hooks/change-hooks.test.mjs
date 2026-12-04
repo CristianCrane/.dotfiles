@@ -2717,9 +2717,9 @@ describe("catch-up", () => {
     state.merged("c.txt", "c\n");
     const held = join(state.repo, ".git/claude/catch-up.lock");
     mkdirSync(held, { recursive: true });
-    const holder = spawn("sh", ["-c", `echo $ > '${held}/pid'; sleep 1; rm -rf '${held}'`]);
+    const holder = spawn("sh", ["-c", `echo $$ > '${held}/pid'; sleep 1; rm -rf '${held}'`]);
     try {
-      assert.match(rebuilt(state), /caught up/);
+      assert.match(rebuilt(state), /^~\/\.dotfiles caught up with origin\/main: 1 commit/);
     } finally {
       holder.kill();
     }
@@ -3645,6 +3645,8 @@ describe("usage", () => {
     const push = stepped("m2", -9, 1_000, ["Bash", { command: "git push" }]);
     const refused = { type: "user", timestamp: minutes(-9), message: { content: [{ type: "tool_result", tool_use_id: "m2-0", is_error: true, content: "PreToolUse:Bash hook error: The change review isn't ready" }] } };
     writeFileSync(transcript, [create, made, push, refused, stepped("m3", -8, 1_000)].map((entry) => JSON.stringify(entry) + "\n").join(""));
+    // b2's transcript can't be read (a folder where the file was): it's passed over, not the list's end
+    mkdirSync(join(home, ".claude/projects/p/s1/subagents/agent-b2.jsonl"));
     const ledger = join(home, ".claude/usage/ledger.jsonl");
     mkdirSync(dirname(ledger), { recursive: true });
     const at = new Date().toISOString();
@@ -3653,6 +3655,8 @@ describe("usage", () => {
       { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: "/w/r" },
       // as the reader before 0710811 wrote it: the create, without its repo
       { kind: "steps", at, session: "s1", agent: "b1", from: Date.parse(minutes(-10)), cost: 1, happened: [{ what: "pr", at: Date.parse(minutes(-10)), action: "create", number: 7 }] },
+      { kind: "agent", at, session: "s1", agent: "b2", parent: null, type: "builder", cwd: "/w/r" },
+      { kind: "steps", at, session: "s1", agent: "b2", from: Date.parse(minutes(-10)), cost: 1, happened: [] },
     ];
     writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
     const { bin } = fakeCommand(
@@ -3667,6 +3671,7 @@ describe("usage", () => {
       return JSON.parse(ran.stdout).due.map((pr) => `${pr.repo}#${pr.number}`);
     };
     assert.deepEqual(due(), ["o/r#7"]);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home, ".claude/usage/stepped.json"), "utf8"))).sort(), ["b1", "b2"]);
     const read = lines(readFileSync(ledger, "utf8")).length;
     assert.ok(read > rows.length, "the row read again is appended");
     assert.deepEqual(due(), ["o/r#7"]);

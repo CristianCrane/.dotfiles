@@ -1330,7 +1330,12 @@ const readAgain = (steps, from) => {
       if (stepped[id]) kept[id] = stepped[id];
       continue;
     }
-    const again = restepOne(id, row);
+    // a transcript that can't be read (gone since the check) counts as read,
+    // as a gone one does, so one bad file doesn't stop --due every run
+    let again = {};
+    try {
+      again = restepOne(id, row);
+    } catch {}
     if (again.row) append([again.row]);
     kept[id] = stepped[id] = live;
     mkdirSync(USAGE, { recursive: true });
