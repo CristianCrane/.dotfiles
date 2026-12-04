@@ -539,6 +539,25 @@ const turned = (items, waits = []) =>
     .sort((a, b) => b.n - a.n || Math.max(0, ...b.lost) - Math.max(0, ...a.lost))
     .map(({ about, n, lost, never }) => `${about} ${times(n)}${lost.length ? ` (retried after ${lost.map(duration).join(", ")})` : ""}${never ? `, ${never === n ? "" : `${never} `}never retried` : ""}`)
     .join("; ");
+// The skills `compactions` lost (each one's `skills`, steps.mjs's profileOf),
+// a skill a part: "the `change` skill, not brought back 3 times and cut
+// short 5, loaded again 6 times". The skills never loaded again lead, then
+// those loaded again some times, then each time. Empty when none was lost
+// (or the row was recorded before compactions held `skills`)
+const skillsLost = (compactions) =>
+  [...Map.groupBy(compactions.flatMap((item) => item.skills ?? []), (skill) => skill.name)]
+    .map(([name, all]) => {
+      const gone = all.filter((skill) => skill.how === "gone").length;
+      const cut = all.length - gone;
+      const again = all.filter((skill) => skill.again).length;
+      const how = [gone && `not brought back ${times(gone)}`, cut && `cut short ${gone && cut > 2 ? cut : times(cut)}`].filter(Boolean).join(" and ");
+      const back = !again ? "never loaded again" : all.length === 1 ? "loaded again after it" : again === all.length ? "loaded again each time" : `loaded again ${times(again)}`;
+      return { rank: !again ? 0 : again < all.length ? 1 : 2, text: `the \`${name}\` skill, ${how}, ${back}` };
+    })
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ text }) => text)
+    .join("; ");
+
 // a review pass as its file's header names it, else by what it looked at:
 // a reviewer's own diff looks, round 1 then its rechecks (`nth`, from 1)
 const passName = (item, findings, nth) =>
@@ -732,6 +751,19 @@ const summary = (id, { agents, steps }) => {
   add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => item.name))].join(", "));
   const theirs = below.flatMap((agent) => (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : [])).filter((item) => item.what === "turned down");
   add(null, `Its agents were turned down ${times(theirs.length)}`, theirs.length && turned(theirs));
+  add(null, "Skills a compaction lost", skillsLost(compactions));
+  // each agent below by the name "Review passes" gives it, else its type
+  const whoIs = (agent) => {
+    const item = items.find((one) => one.agent === agent);
+    if (item?.what !== "review") return (DOING[agents.get(agent)?.type] ?? [`${agents.get(agent)?.type ?? "an"} agent`])[0];
+    const same = items.filter((one) => one.what === "review" && one.reviewer === item.reviewer && one.look === "diff");
+    return `${(DOING[item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : "")] ?? [item.reviewer])[0]} (${passName(item, steps.get(agent)?.findings, same.indexOf(item) + 1)})`;
+  };
+  const theirsLost = below
+    .map((agent) => [agent, skillsLost((Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : []).filter((item) => item.what === "compaction"))])
+    .filter(([, text]) => text)
+    .map(([agent, text]) => `${whoIs(agent)}: ${text}`);
+  add(null, "Its agents lost skills at a compaction", theirsLost.join("; "));
 
   const ordered = [...bullets.filter(([cost]) => cost !== null).sort((a, b) => b[0] - a[0]), ...bullets.filter(([cost]) => cost === null)];
   return [

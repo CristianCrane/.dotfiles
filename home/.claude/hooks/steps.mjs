@@ -69,7 +69,8 @@
 //     or an agent's hand-back: `agent`; a message, by its `sender`)
 //   - message: a message mid-task: `sender` ("coordinator", "user"; none:
 //     its caller), no text
-//   - compaction: `ms`, `preTokens`; signal: a capture.mjs run's `kind`
+//   - compaction: `ms`, `preTokens`, and `skills` it lost when a call
+//     followed it (restoresOf: `name`, `how`, `again`); signal: a capture.mjs run's `kind`
 //     and `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`,
 //     `number`, and for a create the `repo` (owner/name) its URL names: an
 //     agent's cwd is its session's, not the PR's repo
@@ -175,10 +176,12 @@ const baseOf = (call, cwd) => {
   return command ? dirOf(command, masked(command), command.length, cwd) : cwd;
 };
 
-// absolute paths of the Markdown named, an agent's own files left out (`own`)
+// absolute paths of the Markdown named, an agent's own files left out
+// (`own`), and a skill's: its step files are the skill's text, read as the
+// skill says, as its SKILL.md comes by the Skill tool, which no doc count holds
 const markdown = (named, base) => {
   const paths = named.filter((path) => typeof path === "string" && path.endsWith(".md")).map((path) => resolve(base, path.replace(/^~(?=\/)/, homedir())));
-  return [...new Set(paths)].filter((path) => !own(path));
+  return [...new Set(paths)].filter((path) => !own(path) && !path.includes("/.claude/skills/"));
 };
 
 // the Markdown a call that reads names, each file as an absolute path
@@ -708,6 +711,14 @@ export const callsOf = (rows, cost) => {
 // by kind of step, its stages' starts, and what happened.
 export const profileOf = (rows, cost) => {
   const { steps, moments, span } = callsOf(rows, cost);
+  // each compaction's lost skills, where the agent worked on after it
+  const restores = restoresOf(rows);
+  moments
+    .filter((moment) => moment.what === "compaction")
+    .forEach((moment, i) => {
+      const { lost, again, followed } = restores[i] ?? {};
+      if (followed && lost?.length) moment.skills = lost.map(({ name, how }) => ({ name, how, again: again.includes(name) }));
+    });
   const kinds = {};
   const started = new Map();
   const happened = [];

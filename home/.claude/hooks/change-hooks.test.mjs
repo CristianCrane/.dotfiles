@@ -3467,6 +3467,64 @@ describe("usage", () => {
     assert.match(run(["--agent", "a1"]).stdout, /^Tokens: /);
   });
 
+  // .dotfiles skills-prune, 2026-12-04: 213 of 535 agents' compactions with
+  // a skill loaded brought back none, and the `change` and `ui` skills came
+  // back cut; what happened says which, and whether it was loaded again
+  test("--agent: the skills its compactions lost, and its agents'", () => {
+    const { run, agent } = scratch();
+    const boundary = (minute) => ({ type: "system", subtype: "compact_boundary", timestamp: minutes(minute), compactMetadata: { trigger: "auto", durationMs: 60_000 } });
+    const back = (minute, named) => ({
+      type: "attachment",
+      timestamp: minutes(minute),
+      attachment: { type: "invoked_skills", skills: Object.entries(named).map(([name, cut]) => ({ name, content: cut ? "# x\n[... skill content truncated for compaction]" : "# x\n" })) },
+    });
+    const skill = (id, minute, name) => stepped(id, minute, 1000, ["Skill", { skill: name }]);
+    const ls = (id, minute) => stepped(id, minute, 1000, ["Bash", { command: "ls" }]);
+    agent(
+      "r1",
+      [
+        { type: "user", timestamp: minutes(-50), message: { content: "plan mode" } },
+        skill("r1a", -50, "change"),
+        boundary(-45),
+        ls("r1b", -44),
+      ],
+      { description: "Plan review", spawnDepth: 2, parentAgentId: "a1" },
+      "change-reviewer",
+    );
+    agent(
+      "a1",
+      [
+        skill("m1", -60, "change"),
+        skill("m2", -59, "ui"),
+        stepped("m3", -55, 1000, ["Agent", { subagent_type: "change-reviewer", prompt: "plan" }]),
+        { type: "user", timestamp: minutes(-44), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m3-0", content: "done" }] } },
+        // none came back, and only `change` is loaded again
+        boundary(-40),
+        ls("m4", -39),
+        skill("m5", -38, "change"),
+        // both cut, and both loaded again
+        boundary(-30),
+        back(-30, { change: true, ui: true }),
+        skill("m6", -29, "change"),
+        skill("m7", -28, "ui"),
+        // both whole: nothing lost
+        boundary(-20),
+        back(-20, { change: false, ui: false }),
+        ls("m8", -19),
+        stepped("m9", -1, 1000),
+      ],
+      { description: "Fix issue 1", spawnDepth: 1 },
+      "builder",
+    );
+    const said = run(["--agent", "a1"]).stdout.split("\n");
+    assert.ok(said.includes("- **Skills a compaction lost:** the `ui` skill, not brought back once and cut short once, loaded again once; the `change` skill, not brought back once and cut short once, loaded again each time."), said.join("\n"));
+    assert.ok(said.includes("- **Its agents lost skills at a compaction:** code review (plan): the `change` skill, not brought back once, never loaded again."), said.join("\n"));
+    // a compaction that lost nothing, or a row recorded before compactions held `skills`: no bullet
+    const quiet = scratch();
+    quiet.agent("q1", [skill("q1a", -10, "change"), boundary(-9), back(-9, { change: false }), ls("q1b", -8)], { description: "Quiet", spawnDepth: 1 }, "builder");
+    assert.doesNotMatch(quiet.run(["--agent", "q1"]).stdout, /lost/);
+  });
+
   // a20f979392e9d9fc0's checks, 2026-12-01: gh's --watch and an awk print
   // `<name>: pass`, a cut leaves the result last on its line; a043's
   // background watch ran beside its foreground polls, counted once
@@ -4317,6 +4375,8 @@ describe("steps", () => {
     for (const [name, input, docs] of [
       ["Read", { file_path: "/r/docs/ux-log.md" }, ["/r/docs/ux-log.md"]],
       ["Read", { file_path: "/r/src/a.ts" }, []],
+      // a skill's step file is the skill's text, not a doc (plan review F8)
+      ["Read", { file_path: "/home/u/.claude/skills/change/review.md" }, []],
       ["Grep", { pattern: "Home", path: "docs/ux-log.md" }, ["/r/docs/ux-log.md"]],
       ["Grep", { pattern: "Home", path: "docs", glob: "*.md" }, []],
       ["Grep", { pattern: "Home", path: "docs/ux-log.md", glob: "*.md" }, ["/r/docs/ux-log.md"]],
@@ -5170,35 +5230,30 @@ describe("skills-back", () => {
     return { text: hookSpecificOutput.additionalContext, home };
   };
 
-  test("an agent: the skills cut or not brought back, and the step file not re-attached", () => {
+  test("an agent's transcript: each skill loaded, and the step file of each read last", () => {
     const step = (file) => `/elsewhere/.claude/skills/${file}`;
     const rows = [
       call("Skill", { skill: "change" }),
       call("Skill", { skill: "ui" }),
-      call("Skill", { skill: "testing" }),
       call("Read", { file_path: step("change/survey.md") }),
       call("Read", { file_path: step("change/review.md") }),
       call("Read", { file_path: step("ui/design.md") }),
       call("Read", { file_path: step("ui/SKILL.md") }),
-      boundary,
-      summary,
-      file(step("ui/design.md")),
-      skills({ change: true, testing: false }),
     ];
     assert.equal(
       back(rows, { agent: "a1" }).text,
-      "This compaction brought back not the `ui` skill, and the `change` skill cut short. Invoke each again with the Skill tool before your next step, " +
-        "so you work from the whole of each. Read /elsewhere/.claude/skills/change/review.md again too: you were working from it, and the compaction kept only its summary.",
+      'Before this compaction you loaded the `change` and `ui` skills. If one isn\'t whole in your context now (missing, or ending "[... skill content truncated"), ' +
+        "invoke it again with the Skill tool before your next step. You were working from /elsewhere/.claude/skills/change/review.md and " +
+        "/elsewhere/.claude/skills/ui/design.md: read each again unless it's whole in your context.",
     );
   });
 
-  test("the main session's transcript; nothing said when each skill came back whole and no step file is missing", () => {
-    assert.equal(back([call("Skill", { skill: "change" }), boundary, skills({ change: false })]), null);
-    assert.equal(back([boundary, summary]), null);
+  test("the main session's transcript; nothing said when no skill was loaded and no step file read", () => {
+    assert.equal(back([call("Read", { file_path: "/h/notes.md" }), boundary, summary]), null);
     assert.equal(back([]), null);
     assert.equal(
-      back([call("Skill", { skill: "ui" }), boundary, skills({ ui: true })]).text,
-      "This compaction brought back the `ui` skill cut short. Invoke it again with the Skill tool before your next step, so you work from the whole of it.",
+      back([call("Skill", { skill: "ui" })]).text,
+      'Before this compaction you loaded the `ui` skill. If it isn\'t whole in your context now (missing, or ending "[... skill content truncated"), invoke it again with the Skill tool before your next step.',
     );
   });
 
@@ -5215,8 +5270,7 @@ describe("skills-back", () => {
     );
   });
 
-  test("this compaction's rows not on disk yet: names what was loaded and asks for what isn't whole", () => {
-    // the last compaction already has a call after it, so this one's boundary is still to come
+  test("after an earlier compaction: a slash command its re-attachment names counts as loaded", () => {
     const rows = [
       typed("mattpocock-skills:retro"),
       typed("compact"),
@@ -5230,10 +5284,6 @@ describe("skills-back", () => {
       back(rows).text,
       'Before this compaction you loaded the `mattpocock-skills:retro` and `change` skills. If one isn\'t whole in your context now (missing, or ending "[... skill content truncated"), ' +
         "invoke it again with the Skill tool before your next step. You were working from /h/.claude/skills/change/review.md: read it again unless it's whole in your context.",
-    );
-    assert.equal(
-      back([call("Skill", { skill: "ui" })]).text,
-      'Before this compaction you loaded the `ui` skill. If it isn\'t whole in your context now (missing, or ending "[... skill content truncated"), invoke it again with the Skill tool before your next step.',
     );
   });
 
