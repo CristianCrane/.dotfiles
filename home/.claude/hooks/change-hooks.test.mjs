@@ -1810,6 +1810,10 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   assert.equal(tags(`- F7 [recheck] f → fixed in ${h}: a \`→ open:\` case\n`), `- Review: F7 f → fixed in ${h}: a \`→ open:\` case`);
   assert.match(tags(`- F7 [recheck] f → reopened: g undoes what was fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
   assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}; (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
+  // a label after a comma starts a part, and a backtick with no closer is
+  // plain text (recheck 3 F22, F21)
+  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}, (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
+  assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");
@@ -1838,6 +1842,13 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
   assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);
   assert.match(wrong, /`node ~\/\.claude\/hooks\/review-gate\.mjs --closings` prints each line\. /);
+  // a long finding's line is cut before a code span, not inside it, so the
+  // gate finds its → again (recheck 3 F21)
+  const head2 = git(state.repo, "rev-parse", "--short", "HEAD");
+  write(state.repo, "review", `# Change review: ${BRANCH} @ ${head2}, recheck 2, 0 to recheck\n## Previous findings\n- F10 the reader of each closing line in the body skips \`what sits after a quoted arrow\` → conceded: \`rare\` here\n## Findings\n`);
+  const long = closings(state.repo).stdout.trim();
+  assert.equal(long, "- Review: F10 the reader of each closing line in the body skips… → conceded: `rare` here");
+  assert.equal(reason(`${long}\n`), null);
 });
 
 // L231 (.dotfiles#49's first ask): a body the create's own command writes

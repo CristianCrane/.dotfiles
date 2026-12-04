@@ -242,11 +242,15 @@ const laterPass = (path) => {
 // where a line's word begins: its last → outside a `code` span, or -1
 // (a review that quotes `→ open:` in its word isn't saying open; recheck 2
 // F18's own line)
+// A backtick opens a span only with a closer after it, as Markdown pairs
+// them: a stray one, or one a cut left alone, is plain text (recheck 3
+// F21)
 const arrowAt = (line) => {
+  const chars = [...line];
   let at = -1;
   let code = false;
-  for (const [i, char] of [...line].entries()) {
-    if (char === "`") code = !code;
+  for (const [i, char] of chars.entries()) {
+    if (char === "`" && (code || chars.indexOf("`", i + 1) >= 0)) code = !code;
     else if (char === "→" && !code) at = i;
   }
   return at;
@@ -313,9 +317,13 @@ const unclosed = (cwd, section, id, review, transcript) => {
 // the review's own last word on finding `id` of `review`, after its
 // line's last →, if any
 const saidOf = (review, id) => findingLines(review.text, id).filter((line) => arrowAt(line) >= 0).map(closingOf).at(-1);
-// a closing's parts, split at `;`, each without its `(a)` / `(b), (c)`
-// labels: `(a) fixed in 1ecdb36; (b) open: …` is two
-const partsOf = (closing) => (closing ?? "").split(";").map((part) => part.trim().replace(/^(?:\([a-z]\)[,\s]*)+/, ""));
+// a closing's parts, split at `;` or before a label, each without its
+// `(a)` / `(b), (c)` labels: `(a) fixed in 1ecdb36; (b) open: …` is two,
+// and so is `(a) fixed in 1ecdb36, (b) open: …` (recheck 3 F22)
+const partsOf = (closing) =>
+  (closing ?? "")
+    .split(/\s*;\s*|(?<!\([a-z]\),?)[,.]?\s+(?=\([a-z]\)[,\s])/)
+    .map((part) => part.trim().replace(/^(?:\([a-z]\)[,\s]*)+/, ""));
 // whether any part of a closing still holds its finding
 const STANDS = /^(?:open|held|reopened)\b/;
 const holds = (closing) => partsOf(closing).some((part) => STANDS.test(part));
@@ -376,7 +384,11 @@ const closingLine = (cwd, review, id) => {
   if (!closing) return null;
   const label = review.path.includes("/ux-review-") ? "UX review" : review.path.includes("/critical-review-") ? "Critical review" : "Review";
   const finding = tagsOf(findingLine(review.text, id), id).words.split(/\s+[—→]\s+/)[0];
-  const words = finding.length > 80 ? `${finding.slice(0, 79).trimEnd()}…` : finding;
+  // a long one is cut, before a code span rather than inside it (recheck 3
+  // F21)
+  let cut = finding.slice(0, 79);
+  if ((cut.match(/`/g) ?? []).length % 2) cut = cut.slice(0, cut.lastIndexOf("`"));
+  const words = finding.length > 80 ? `${cut.trimEnd()}…` : finding;
   return `- ${label}: ${id} ${words} → ${closing}`;
 };
 
