@@ -3796,7 +3796,8 @@ describe("usage", () => {
     assert.deepEqual(cells["merged PRs"], ["3", "3"]);
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
     // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
-    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
+    // and the week before, which ended before any steps were recorded, counts none, not 0 (U10)
+    assert.deepEqual(cells["workstreams that opened a PR"], ["0", "-"]);
     assert.deepEqual(cells["share of their cost after it, median"], ["-", "-"]);
     assert.deepEqual(cells["the same, at stakes (how many)"], ["- (0)", "- (0)"]);
     // the agents' steps were first recorded today, so the week before's churn starts there (U1), and a
@@ -3876,7 +3877,7 @@ describe("usage", () => {
     // r1's 40 is spent in it, 16% of 250, and after it p1's last commit 30 and all of p2's 30, 24% (p2
     // alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check; its
     // one gate turn-down, not Claude Code's own
-    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
+    assert.deepEqual(cells["workstreams that opened a PR"], ["2", "-"]);
     assert.deepEqual(cells["share of their cost in the first review, median"], ["16%", "-"]);
     assert.deepEqual(cells["share of their cost after it, median"], ["24%", "-"]);
     assert.deepEqual(cells["the same, at stakes (how many)"], ["24% (1)", "- (0)"]);

@@ -927,8 +927,10 @@ export const percent = (part, whole) => (whole ? `${((100 * part) / whole).toFix
 // stopped in `period`, each with all its phases (phasesOf): the median share
 // of cost in the first review of the built work, and after it ended (all,
 // and those at stakes), and the late catches and our gates' turn-downs per
-// workstream. Their starting point is in docs/process.md, Measures
-const churnCells = (period, book) => {
+// workstream. Their starting point is in docs/process.md, Measures. A week
+// that ended before steps were first recorded (`stepped`) counts no
+// workstream, as none was seen, not as none opened a PR (U10)
+const churnCells = (period, book, stepped) => {
   const inside = within(period);
   const opened = new Map();
   for (const row of book.steps.values())
@@ -944,7 +946,7 @@ const churnCells = (period, book) => {
   const per = (key) => (churns.length ? (sumOf(churns, key) / churns.length).toFixed(1) : "-");
   const atStakes = churns.filter((one) => one.atStakes);
   return [
-    ["workstreams that opened a PR", String(churns.length)],
+    ["workstreams that opened a PR", stepped && stepped < period.to ? String(churns.length) : "-"],
     ["  share of their cost in the first review, median", median(churns.map((one) => one.firstLook))],
     ["  share of their cost after it, median", median(churns.map((one) => one.after))],
     ["    the same, at stakes (how many)", `${median(atStakes.map((one) => one.after))} (${atStakes.length})`],
@@ -1018,6 +1020,8 @@ const week = (day) => {
     { from, to: later(from, 7) },
     { from: later(from, -7), to: from },
   ];
+  // the first steps row's start: churn has no workstream before it (U1)
+  const stepped = [...steps.values()].reduce((earliest, row) => (earliest && earliest <= new Date(row.from) ? earliest : new Date(row.from)), null);
   const measured = periods.map((period) => {
     const rows = messages.filter(within(period));
     const main = rows.filter((row) => !row.agent);
@@ -1039,7 +1043,7 @@ const week = (day) => {
       ["  context compacted, median", compacted.length ? short(compacted[Math.floor(compacted.length / 2)]) : "-"],
       ["merged PRs", prs.why ? "-" : String(prs.count)],
       ["weighted per merged PR", prs.count ? short(all / prs.count) : "-"],
-      ...churnCells(period, book),
+      ...churnCells(period, book, stepped),
       ["progress summaries not counted", String(forks.filter(within(period)).length)],
     ];
     return { period, rows, all, prs, cells };
@@ -1047,9 +1051,7 @@ const week = (day) => {
   const [now] = measured;
   const head = ({ from, to }) => `${stamp(from).slice(0, 10)}..${stamp(later(to, -1)).slice(0, 10)}`;
   const first = messages.map((row) => row.at).sort()[0];
-  // the first steps row's start: churn has no workstream before it (U1)
-  const stepped = [...steps.values()].reduce((earliest, row) => (earliest && earliest <= new Date(row.from) ? earliest : new Date(row.from)), null);
-  const types =Map.groupBy(now.rows, (row) => (row.agent ? (agents.get(row.agent)?.type ?? "unknown") : "main sessions"));
+  const types = Map.groupBy(now.rows, (row) => (row.agent ? (agents.get(row.agent)?.type ?? "unknown") : "main sessions"));
   // each process review, with the agents it started: listed, not capped
   // (D47), so one far over the others shows beside them
   const reviews = costliest(workstreams(now.rows.filter((row) => row.agent && agents.get(lineage(agents, row.agent).at(-1))?.type === "process-reviewer"), book));
@@ -1074,7 +1076,7 @@ const week = (day) => {
     ...columns([["", head(periods[0]), head(periods[1])], ...now.cells.map(([name], i) => [name, ...measured.map(({ cells }) => cells[i][1])])]),
     first && new Date(first) > periods[1].from && `The ledger's first row is ${stamp(first)}: the weeks before it read low.`,
     stepped && stepped > periods[1].from && `The churn rows count only workstreams from ${stamp(stepped)}, when steps were first recorded.`,
-    errors && `${plural(errors, "recording")} failed: the ledger's "error" rows say why.`,
+    errors && `${plural(errors, "recording")} failed in the whole ledger, not only this week: its "error" rows say why.`,
     "",
     now.prs.why ? `Merged PRs: ${now.prs.why}` : `Merged PRs: ${[...now.prs.repos].map(([repo, n]) => `${repo} ${n}`).join(", ") || "none"}`,
     "",
