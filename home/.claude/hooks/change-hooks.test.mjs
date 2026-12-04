@@ -1538,7 +1538,7 @@ test("capture --report: one signal per cause of a process review", () => {
       "2. **A gate turned down a rename** (5%; first time)",
       "   Fix: drop the rule",
       "",
-      "## Not explained",
+      "## Not followed",
       "1. **not a cause** here",
       "   Fix: nothing",
     ].join("\n"),
@@ -3926,42 +3926,11 @@ describe("usage", () => {
     assert.equal(heard.stdout, "");
   });
 
-  // the per-review cap: the process-reviewer's own hook tells it once, past reviews.cap, to write its report
-  test("--cap: a process reviewer past its cap is told once to write its report", () => {
-    const home = scratchDir();
-    const tree = scratchDir();
-    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
-    mkdirSync(join(tree, "docs"));
-    copyHooks(join(tree, "home/.claude/hooks"));
-    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-12-01", budget: 0.015, cap: 1000 } }));
-    const session = join(home, "s1.jsonl");
-    const transcript = join(home, "s1/subagents/agent-r1.jsonl");
-    mkdirSync(dirname(transcript), { recursive: true });
-    const row = (id, input) => JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { id, model: "claude-opus-5-5", usage: { input_tokens: input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + "\n";
-    writeFileSync(transcript, row("m1", 600));
-    const env = { ...process.env, HOME: home };
-    const cap = () => {
-      const ran = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--cap"], {
-        input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: "s1", agent_id: "r1", agent_type: "process-reviewer", transcript_path: session, tool_name: "Read" }),
-        encoding: "utf8",
-        env,
-      });
-      return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : "";
-    };
-    assert.equal(cap(), "");
-    appendFileSync(transcript, row("m2", 500));
-    assert.match(cap(), /^This review has spent 1k weighted tokens, past its cap of 1k .*write the report now/);
-    assert.equal(cap(), "");
-    // the agent's own frontmatter runs it, on every tool call
-    const front = readFileSync(join(HOOKS, "../agents/process-reviewer.md"), "utf8");
-    assert.match(front, /^hooks:\n  PostToolUse:\n    - hooks:\n        - type: command\n          command: node "\$HOME\/\.claude\/hooks\/usage\.mjs" --cap$/m);
-  });
-
   test("a flag it doesn't know runs nothing", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\] \[--cap\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);

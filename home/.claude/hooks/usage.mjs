@@ -87,7 +87,6 @@
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
 //   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
 //   node ~/.claude/hooks/usage.mjs --due                    the merged PRs due a process review, refreshed unless fresh (`refreshDue`, below; also an async UserPromptSubmit entry, its output dropped)
-//   node ~/.claude/hooks/usage.mjs --cap                    the process-reviewer's PostToolUse hook: past reviews.cap, write the report (`overCap`, below)
 //
 // A workstream is an agent with every agent it started in turn (its
 // change-reviewers, say).
@@ -1052,7 +1051,7 @@ const reviewDue = (input) => {
 // turn-down (`churnOf`; a clean PR gets none), the most churned tokens
 // first (its cost after the first review), as many as `reviews.budget`
 // still pays for at `reviews.each` apiece, less the reviews written this
-// week (`slotsOf`; the reviewer stops at `reviews.cap`: `overCap`; the user's call of
+// week (`slotsOf`; the user's call of
 // 2026-12-02: 46 PRs merged in the week before, and a review of each was
 // ~9% of the week against the layer's 3%). Each with its phases' agents,
 // where its change files are, and the report's path. Its cost: the
@@ -1079,7 +1078,7 @@ const REFRESH = 10 * 60 * 1000;
 const processSettings = () => {
   try {
     const { enabled = false, reviews = null } = JSON.parse(readFileSync(PROCESS, "utf8"));
-    return { enabled, since: reviews?.since ?? null, trial: reviews?.trial ?? null, budget: reviews?.budget ?? null, each: reviews?.each ?? null, cap: reviews?.cap ?? null };
+    return { enabled, since: reviews?.since ?? null, trial: reviews?.trial ?? null, budget: reviews?.budget ?? null, each: reviews?.each ?? null };
   } catch {
     return { enabled: false };
   }
@@ -1237,27 +1236,6 @@ const refreshDue = () => {
   }
 };
 
-// `--cap`, the process-reviewer's own PostToolUse hook (its frontmatter):
-// once its run's weighted tokens pass process.json's `reviews.cap`, it's
-// told once to write its report with what it has. Its cost: one read of its own transcript
-// per tool call, a reviewer's only
-const overCap = (input) => {
-  const { cap } = processSettings();
-  if (!cap || !input.agent_id || !input.transcript_path) return;
-  const said = join(REVIEWS, "capped", input.agent_id);
-  if (existsSync(said)) return;
-  const transcript = agentTranscript(input.transcript_path, input.agent_id);
-  if (!existsSync(transcript)) return;
-  const spent = weighed(messages(jsonLines(readFileSync(transcript, "utf8")).rows, { agent: input.agent_id }));
-  if (spent < cap) return;
-  mkdirSync(dirname(said), { recursive: true });
-  writeFileSync(said, String(spent));
-  return context(
-    "PostToolUse",
-    `This review has spent ${short(spent)} weighted tokens, past its cap of ${short(cap)} (docs/process.json's reviews.cap): write the report now with the causes you have, the costliest first, and say which leads you didn't follow.`,
-  );
-};
-
 // a due PR as the main session briefs its reviewer with it
 const dueLine = (pr) =>
   `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: ${pr.agents.length > 1 ? `its ${pr.agents.length} phases' agents ${pr.agents.join(",")}` : `workstream agent ${pr.agents[0]}`}, project ${pr.project}, ` +
@@ -1279,7 +1257,7 @@ const reviewsDue = (input) => {
   if (fresh.length)
     parts.push(
       `${plural(fresh.length, "merged PR")} due a process review (usage.mjs's hook, from ${DUE}; each said once, when it joins the list):\n${fresh.map(dueLine).join("\n")}\n` +
-        `Start a process-reviewer agent for each, at most two at a time, giving it its line and nothing about what to look for. As each finishes: \`node ~/.claude/hooks/capture.mjs --report <its report>\`, then the curator's fast path on those signals (agents/curator.md), and bring the user its call on each cause as one yes/no.`,
+        `Start a process-reviewer agent for each, at most two at a time, giving it its line and nothing about what to look for. As each finishes: \`node ~/.claude/hooks/capture.mjs --report <its report>\`, then the curator's fast path on those signals (agents/curator.md), and bring the user its call on each cause as one yes/no, and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed.`,
     );
   if (ended) {
     writeFileSync(join(REVIEWS, "trial-told"), new Date().toISOString());
@@ -1378,9 +1356,9 @@ const restep = (ids) => {
 // the CLI, when run rather than imported (repeats.mjs reads the ledger,
 // cost and its number formats through its exports)
 if (import.meta.main) {
-  const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due] [--cap]";
+  const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
   const { values: flags, positionals } = flagsOf("usage", RUNS, {
-    options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" }, cap: { type: "boolean" } },
+    options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" } },
     allowPositionals: true,
   });
   // only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
@@ -1392,7 +1370,6 @@ if (import.meta.main) {
 
   const HOOKS = { SessionStart: reviewDue, UserPromptSubmit: (input) => finished(input) ?? reviewsDue(input), PostToolUse: finished };
   if (flags.hook) hook((input) => (HOOKS[input.hook_event_name] ?? record)(input));
-  else if (flags.cap) hook(overCap);
   else if (flags.due) {
     const now = refreshDue();
     console.log(now ? JSON.stringify(now, null, 1) : "Nothing due: the process layer is off, docs/process.json has no reviews.since, or gh couldn't say.");
