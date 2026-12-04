@@ -2484,6 +2484,7 @@ describe("catch-up", () => {
   // test's; what it said (its systemMessage, or "")
   const start = ({ home }, env = {}) => {
     const ran = runHook("catch-up", { hook_event_name: "SessionStart", session_id: "s", cwd: scratchDir(), source: "startup" }, {
+      args: ["--hook"],
       env: { ...process.env, HOME: home, ...env },
     });
     assert.equal(ran.status, 0, ran.stderr);
@@ -2681,6 +2682,71 @@ describe("catch-up", () => {
     assert.match(start(indexed), /caught up/);
     assert.equal(head(indexed.repo), tip2);
     assert.equal(status(indexed.repo), "");
+  });
+
+  // rebuild's run (bare, no --hook): every outcome said in words for a
+  // rebuild, never stopping it (L217)
+  const rebuilt = ({ home }, env = {}) => {
+    const ran = runHook("catch-up", undefined, { env: { ...process.env, HOME: home, ...env } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+  };
+
+  test("rebuild's run: up to date, caught up, stuck, offline, broken: each said, exit 0", () => {
+    const state = live();
+    assert.equal(rebuilt(state), "~/.dotfiles is up to date with origin/main.");
+    const was = head(state.repo);
+    const tip = state.merged("home.nix", "{}\n");
+    assert.equal(rebuilt(state), `~/.dotfiles caught up with origin/main: 1 commit, ${was.slice(0, 7)}..${tip.slice(0, 7)}; home.nix changed: this rebuild applies it.`);
+    state.merged("c.txt", "c\n");
+    git(state.repo, "checkout", "-qb", "side");
+    assert.equal(
+      rebuilt(state),
+      "~/.dotfiles is 1 commit behind origin/main and was left as it is: it's on side, not main: once it's back on main, the next `rebuild` or session start catches it up. Building what's here.",
+    );
+    git(state.repo, "checkout", "-q", "main");
+    git(state.repo, "remote", "set-url", "origin", join(state.dir, "gone.git"));
+    assert.match(rebuilt(state), /^Couldn't reach origin \(.+\), so this goes by its last fetch\. ~\/\.dotfiles caught up with origin\/main: 1 commit, /);
+    const broken = live({ dotfiles: false });
+    symlinkSync(scratchDir(), join(broken.home, ".dotfiles"));
+    assert.match(rebuilt(broken), /^~\/\.dotfiles wasn't caught up: .+\. Building what's here\.$/);
+  });
+
+  test("rebuild's run waits for a session's run to let go of the lock", () => {
+    const state = live();
+    state.merged("c.txt", "c\n");
+    const held = join(state.repo, ".git/claude/catch-up.lock");
+    mkdirSync(held, { recursive: true });
+    const holder = spawn("sh", ["-c", `echo $$ > '${held}/pid'; sleep 1; rm -rf '${held}'`]);
+    try {
+      assert.match(rebuilt(state), /^~\/\.dotfiles caught up with origin\/main: 1 commit/);
+    } finally {
+      holder.kill();
+    }
+  });
+
+  // rebuild.sh catches up, then runs the rebuild.sh that brought (a fake
+  // sudo stands for nixos-rebuild)
+  test("rebuild.sh catches ~/.dotfiles up, then builds from the new rebuild.sh", () => {
+    const state = live();
+    const hooks = join(state.repo, "home/.claude/hooks");
+    mkdirSync(hooks, { recursive: true });
+    copyHooks(hooks);
+    copyFileSync(join(HOOKS, "../../../rebuild.sh"), join(state.repo, "rebuild.sh"));
+    git(state.repo, "add", "-A");
+    git(state.repo, "commit", "-qm", "rebuild");
+    git(state.repo, "push", "-q", "origin", "main");
+    git(join(state.dir, "other"), "pull", "-q", "origin", "main");
+    const script = readFileSync(join(HOOKS, "../../../rebuild.sh"), "utf8").replace(/^exec sudo /m, "echo new rebuild.sh\nexec sudo ");
+    state.merged("rebuild.sh", script);
+    const { bin, log } = fakeCommand("sudo", "");
+    const ran = spawnSync("bash", [join(state.home, ".dotfiles/rebuild.sh"), "wsl"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: state.home, PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^~\/\.dotfiles caught up with origin\/main: 1 commit, .*\nnew rebuild\.sh\n$/);
+    assert.equal(readFileSync(log, "utf8"), `nixos-rebuild switch --flake ${state.home}/.dotfiles#wsl\n`);
   });
 });
 
@@ -3286,6 +3352,31 @@ describe("usage", () => {
     );
   });
 
+  test("cost: a row weighed by its model's API prices, in Opus 5.5 input tokens", () => {
+    const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`);
+    const row = { input: 1000, cacheRead: 10_000, cacheWrite: 1000, cacheWrite1h: 0, output: 100 };
+    // Opus 5.5: 1000 + 10,000 × 0.05 + 1000 × 1.25 + 100 × 5
+    near(cost({ ...row, model: "claude-opus-5-5" }), 3250);
+    near(cost({ ...row, model: "claude-sonnet-5-5" }), 1625);
+    near(cost({ ...row, model: "claude-fable-5-2" }), 6000);
+    near(cost({ ...row, model: "claude-fable-5-1" }), 7500);
+    // Haiku's prices step up past a 100k-token prompt
+    near(cost({ ...row, model: "claude-haiku-5-5" }), 93.75);
+    near(cost({ ...row, cacheRead: 200_000, model: "claude-haiku-5-5" }), 2843.75);
+    near(cost({ input: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, prompt: 200_000, model: "claude-haiku-5-5" }), 62.5);
+    // a 1-hour write at its own price; a model the table doesn't know weighs as Opus
+    near(cost({ ...row, cacheWrite1h: 1000, model: "claude-sonnet-5-5" }), 500 + 250 + 1000 + 250);
+    near(cost({ ...row, model: "claude-next-9" }), 3250);
+    near(cost(row), 3250);
+    // a step's tokens carry its model, and its output the prompt it answered
+    const { steps: [step] } = steps.callsOf(
+      [{ type: "assistant", timestamp: now, message: { id: "h1", model: "claude-haiku-5-5", content: [], usage: { input_tokens: 0, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 0, output_tokens: 100 } } }],
+      cost,
+    );
+    near(step.reread, 2500);
+    near(step.output, 62.5);
+  });
+
   test("--week: the week's measures beside the week before's, each message weighed by its cache", () => {
     const { agent, session, windows, gh, home } = scratch();
     // main: 1M cache read and 100k 1-hour writes, 250k weighted; a1 175k with 5-minute writes; b1's row
@@ -3534,6 +3625,57 @@ describe("usage", () => {
     assert.deepEqual(JSON.parse(usage(["--due"]).stdout).due, []);
     assert.match(prompt({ session_id: "s12" }), /^The process review's trial is done: 2 reports in .*The reviewers' costs: none recorded\. Put them to the user beside reviews\.cap \(0\)/);
     assert.equal(prompt({ session_id: "s13" }), "");
+  });
+
+  // L216: a steps row an older steps.mjs read (here, before a PR's repo was
+  // recorded, 0710811) hid its PR from --due; --due reads its window's rows
+  // again once the reader has changed, and only once
+  test("--due: a row an older reader read is read again, once, before the list is ranked", () => {
+    const home = scratchDir();
+    const tree = scratchDir();
+    mkdirSync(join(tree, "home/.claude/hooks"), { recursive: true });
+    mkdirSync(join(tree, "docs"));
+    copyHooks(join(tree, "home/.claude/hooks"));
+    writeFileSync(join(tree, "docs/process.json"), JSON.stringify({ enabled: true, reviews: { since: "2026-12-01" } }));
+    const transcript = join(home, ".claude/projects/p/s1/subagents/agent-b1.jsonl");
+    mkdirSync(dirname(transcript), { recursive: true });
+    const create = stepped("m1", -10, 1_000, ["Bash", { command: "gh pr create --draft --body-file /r/.git/claude/pr-body-b7.md" }]);
+    const made = { type: "user", timestamp: minutes(-10), message: { content: [{ type: "tool_result", tool_use_id: "m1-0", content: "https://github.com/o/r/pull/7" }] } };
+    // a turn-down after it: the churn that makes the PR due
+    const push = stepped("m2", -9, 1_000, ["Bash", { command: "git push" }]);
+    const refused = { type: "user", timestamp: minutes(-9), message: { content: [{ type: "tool_result", tool_use_id: "m2-0", is_error: true, content: "PreToolUse:Bash hook error: The change review isn't ready" }] } };
+    writeFileSync(transcript, [create, made, push, refused, stepped("m3", -8, 1_000)].map((entry) => JSON.stringify(entry) + "\n").join(""));
+    // b2's transcript can't be read (a folder where the file was): it's passed over, not the list's end
+    mkdirSync(join(home, ".claude/projects/p/s1/subagents/agent-b2.jsonl"));
+    const ledger = join(home, ".claude/usage/ledger.jsonl");
+    mkdirSync(dirname(ledger), { recursive: true });
+    const at = new Date().toISOString();
+    const rows = [
+      { kind: "session", at, session: "s1", cwd: "/w/r" },
+      { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: "/w/r" },
+      // as the reader before 0710811 wrote it: the create, without its repo
+      { kind: "steps", at, session: "s1", agent: "b1", from: Date.parse(minutes(-10)), cost: 1, happened: [{ what: "pr", at: Date.parse(minutes(-10)), action: "create", number: 7 }] },
+      { kind: "agent", at, session: "s1", agent: "b2", parent: null, type: "builder", cwd: "/w/r" },
+      { kind: "steps", at, session: "s1", agent: "b2", from: Date.parse(minutes(-10)), cost: 1, happened: [] },
+    ];
+    writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const { bin } = fakeCommand(
+      "gh",
+      `if [ "$1" = search ]; then echo '[{"repository":{"nameWithOwner":"o/r"},"number":7,"title":"T","closedAt":"${at}"}]'; else echo '{"headRefName":"b7","commits":[]}'; fi`,
+    );
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+    const due = () => {
+      rmSync(join(home, ".claude/process/reviews/due.json"), { force: true });
+      const ran = spawnSync(process.execPath, [join(tree, "home/.claude/hooks/usage.mjs"), "--due"], { encoding: "utf8", env });
+      assert.equal(ran.status, 0, ran.stderr);
+      return JSON.parse(ran.stdout).due.map((pr) => `${pr.repo}#${pr.number}`);
+    };
+    assert.deepEqual(due(), ["o/r#7"]);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(home, ".claude/usage/stepped.json"), "utf8"))).sort(), ["b1", "b2"]);
+    const read = lines(readFileSync(ledger, "utf8")).length;
+    assert.ok(read > rows.length, "the row read again is appended");
+    assert.deepEqual(due(), ["o/r#7"]);
+    assert.equal(lines(readFileSync(ledger, "utf8")).length, read, "read once: the next run leaves it");
   });
 
   // the user's call of 2026-12-02: the week's merged PRs, ranked by their churn, as many as the weekly budget pays for

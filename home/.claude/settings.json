@@ -191,7 +191,7 @@
           },
           {
             "type": "command",
-            "command": "node \"$HOME/.claude/hooks/catch-up.mjs\"",
+            "command": "node \"$HOME/.claude/hooks/catch-up.mjs\" --hook",
             "timeout": 120,
             "async": true
           },

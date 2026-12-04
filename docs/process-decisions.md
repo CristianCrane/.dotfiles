@@ -44,7 +44,7 @@ The user wants their judgement to become the curator's over time, without being 
 
 ### Round 4
 - **D21 Start with history:** the first batch comes from the last 30 days of main-session conversations; it tests the pass on real data and gives the curator its first verdicts.
-- **D22 Budgets:** global CLAUDE.md 1,200 tokens, each repo CLAUDE.md 1,000, memory index 400, start-of-session message 600. Over budget is a weekly item (trim, move, or raise); raising one is a policy change.
+- **D22 Budgets** (amended by D46; the start-of-session message's raised to 1,000 by L167): global CLAUDE.md 1,200 tokens, each repo CLAUDE.md 1,000, memory index 400, start-of-session message 600. Over budget is a weekly item (trim, move, or raise); raising one is a policy change.
 - **D23 Seeing it learn:** each signal tagged with the rule that should have caught it, or "no rule"; the main number is repeats per week, which should fall. Health: captured, decided, backlog, oldest signal's age; zero captured shows as a failure, never as quiet. After 8 weeks, if repeats aren't falling, revisit the design.
 - **D24 Local only:** the layer runs on this machine alone. Cloud sessions, and the repo copies of the change rules they'd need, come back only if the user starts using cloud sessions (2026-11-20).
 - **D25 Cost cap:** the whole layer under 3% of the plan's week, measured weekly; over it, it trims itself and says so.
@@ -80,6 +80,9 @@ Grilled with the user on 2026-12-02, Q1 to Q14 (the spec: `~/.claude/process/spe
 - **D45 The counts are proven, then watched:** per job, fresh labellers given only its plain description mark its episodes; the rules catch 80%, with at most 5% extras and cost within 10%. The labels are the tests' fixture. Each month 5 new agents per job are labelled again; the counts sit beside usage.mjs's ledger where both count the same thing.
 
 Calls made while building it, each the user's to change: the held-out set is sized by episodes, about 20 per job (36 agents), not the spec's "about 20 agents", which held ~5 PR episodes, where one moves a rate past its bar; the labellers ran as general-purpose agents on Sonnet with the labeller's prompt (a new agent type resolves from the main checkout, not a worktree), and `--score` turns down labels whose labeller read the rules, in place of the type's tools limit; the counter's file keeps the spec's name, `repeats.mjs`, but its inbox source is `jobs`, as "repeat" already names the curator's lesson that didn't hold. How the bar was reached: the rules were tuned on a `tune` set and scored on a held-out one (36 agents); "branch to ready PR" missed there and its rules were fixed with the held-out set in view, so they were scored once more on a fresh 20-agent `confirm` set (18 labelled episodes: 89% caught, 0% extras, cost 3% off); "prove a change"'s rules were never tuned on the held-out set, but a fix to how calls are reduced (their heads) was guided by its misses there. Disagreements were looked at blind by a fresh agent as a reporting aid only: the kept labels are the labellers' own, all 112 agent-job pairs unchanged.
+
+### Round 8: the fast path (2026-12-04)
+- **D46 No size budget for a CLAUDE.md** (amends D22): the global and each repo's CLAUDE.md lose their token budgets, and each line earns its place by process.md's Every line (a reason, one copy, an end date, the right place). The user: "the arbitrary claude.md budget is not really the concern - moreso the contents in it. it should freely grow in size as long as the contents have value." (signal 488346b7). The memory index's and the main-session message's budgets stay, as the user named CLAUDE.md.
 
 ## Calls made while building step 1
 

@@ -115,10 +115,7 @@
 // keeps every reading so that two in one window can be set against the
 // ledger's tokens between them. What is known to skew it:
 // - WEIGHTS takes the plan to count tokens as API prices do, which nobody
-//   has confirmed, and leaves the model out: a Haiku workstream beside an
-//   Opus ledger would read about 5 times high. Small while one model is
-//   nearly all of the ledger (claude-opus-5-5 was 98.3% of its weighted
-//   tokens on 2026-11-11).
+//   has confirmed.
 // - Use on other devices is in the used % and not in the ledger, so every
 //   share here reads high by that much.
 // - A session or agent still running has no rows for its tokens since its
@@ -130,6 +127,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, lock, projectOf, unread } from "./lib.mjs";
@@ -138,14 +136,34 @@ import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, 
 const USAGE = join(homedir(), ".claude/usage");
 const LEDGER = join(USAGE, "ledger.jsonl");
 const COUNTS = ["cacheRead", "cacheWrite", "output", "input"];
-// what a token of each kind costs beside an input token, at API prices: a
-// cache write at the 5-minute cache's rate, and its 1-hour part at that
-// cache's. A cache read is 0.05 on Opus 5.5 (platform.claude.com/docs/en/about-claude/pricing:
-// "Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at
-// 0.05x the base input price"), and the plan's own readings fit it best: used %
-// against weighted tokens over 77 half-hour bins on 10 days, rms 0.95 at 0.05
-// against 1.18 at 0.1 (the 2026-11-22 usage audit; process-log L152)
-const WEIGHTS = { cacheRead: 0.05, cacheWrite: 1.25, cacheWrite1h: 2, output: 5, input: 1 };
+// what a token of each kind costs beside an Opus 5.5 input token, at each
+// model's API prices ($/MTok, platform.claude.com/docs/en/about-claude/pricing,
+// read 2026-12-04): input, a 5-minute cache write, a 1-hour one, a cache hit,
+// output. Haiku 5.5's prices step up for a prompt over 100k tokens. A model
+// the table doesn't know weighs as Opus. Opus's cache hit at 0.05 of its input
+// fits the plan's own readings best: used % against weighted tokens over 77
+// half-hour bins on 10 days, rms 0.95 at 0.05 against 1.18 at 0.1 (the
+// 2026-11-22 usage audit; process-log L152)
+const PRICES = {
+  "claude-opus-5-5": [4, 5, 8, 0.2, 20],
+  "claude-sonnet-5-5": [2, 2.5, 4, 0.1, 10],
+  "claude-haiku-5-5": [0.1, 0.125, 0.2, 0.01, 0.5],
+  "claude-haiku-5-5 long": [0.5, 0.625, 1, 0.05, 2.5],
+  "claude-fable-5-2": [8, 10, 16, 0.2, 40],
+  "claude-fable-5-1": [10, 12.5, 20, 0.25, 50],
+};
+const LONG = 100_000;
+const WEIGHTS = Object.fromEntries(
+  Object.entries(PRICES).map(([model, prices]) => {
+    const [input, cacheWrite, cacheWrite1h, cacheRead, output] = prices.map((price) => price / PRICES["claude-opus-5-5"][0]);
+    return [model, { input, cacheWrite, cacheWrite1h, cacheRead, output }];
+  }),
+);
+const weightsOf = (row) => {
+  const prompt = row.prompt ?? row.input + row.cacheRead + row.cacheWrite;
+  const model = prompt > LONG && WEIGHTS[`${row.model} long`] ? `${row.model} long` : row.model;
+  return WEIGHTS[model] ?? WEIGHTS["claude-opus-5-5"];
+};
 const READINGS = join(USAGE, "windows.jsonl");
 // ~/.claude, the dotfiles' home/.claude
 const CLAUDE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -205,7 +223,7 @@ const record = (input) => {
     let steps = [];
     if (agent)
       try {
-        steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })) }];
+        steps = [{ kind: "steps", at, session, agent, ...profileOfFile(transcript, (tokens) => cost({ ...tokens, agent })), reader: reader() }];
         // a review's findings, from the file the next pass replaces: read now or never
         if (ROUND.includes(type)) steps[0].findings = findingsOf(transcript, type);
       } catch (error) {
@@ -303,11 +321,17 @@ const windowsNow = () => {
   });
 };
 
-// what a message cost, in input tokens; a row with no split (recorded
-// before it) is weighed by who wrote it, as the header says
-export const cost = (row) =>
-  COUNTS.reduce((sum, count) => sum + row[count] * WEIGHTS[count], 0) +
-  (row.cacheWrite1h ?? (row.agent ? 0 : row.cacheWrite)) * (WEIGHTS.cacheWrite1h - WEIGHTS.cacheWrite);
+// what a message cost, in Opus 5.5 input tokens, by its model (`prompt`,
+// when given, is the prompt its tokens answered, for Haiku's long-prompt
+// prices); a row with no split (recorded before it) is weighed by who wrote
+// it, as the header says
+export const cost = (row) => {
+  const weights = weightsOf(row);
+  return (
+    COUNTS.reduce((sum, count) => sum + row[count] * weights[count], 0) +
+    (row.cacheWrite1h ?? (row.agent ? 0 : row.cacheWrite)) * (weights.cacheWrite1h - weights.cacheWrite)
+  );
+};
 
 const weighed = (rows) => rows.reduce((sum, row) => sum + cost(row), 0);
 
@@ -594,8 +618,8 @@ const churnOf = (ids, { agents, steps }) => {
 // first, each with its counts and how many came after the PR opened; then
 // the agents below's turn-downs together. Cost is a share of the
 // workstream's, as the breakdown's; a review's or agent's is that agent's
-// own. Null for a row recorded before `happened` was a list (`--restep`
-// redoes it while the transcript is on disk).
+// own. Null for a row recorded before `happened` was a list (`--restep`,
+// or `--due` in its window, redoes it while the transcript is on disk).
 const summary = (id, { agents, steps }) => {
   const root = steps.get(id);
   if (!Array.isArray(root?.happened)) return null;
@@ -1021,7 +1045,8 @@ const reviewDue = (input) => {
 // PRs that churned most get one each, by a fresh process-reviewer agent the
 // main session starts, within a weekly budget. `--due` (an async
 // UserPromptSubmit entry, and by hand) refreshes REVIEWS/due.json, at most
-// every 10 minutes and one run at a time: of the PRs the gh account merged
+// every 10 minutes and one run at a time, first reading again the window's
+// steps rows an older steps.mjs read (`readAgain`): of the PRs the gh account merged
 // in the last 7 days (and since process.json's `reviews.since`) that an
 // agent opened and that have no report yet, those with a late catch or a
 // turn-down (`churnOf`; a clean PR gets none), the most churned tokens
@@ -1157,18 +1182,20 @@ const refreshDue = () => {
   const held = join(REVIEWS, "due.lock");
   if (!lock(held)) return cached;
   try {
+    const week = { from: new Date(Date.now() - 7 * DAY), to: new Date(Date.now() + 60_000) };
+    const since = new Date(Math.max(Date.parse(`${settings.since}T00:00`), week.from));
+    readAgain(ledger().steps, since.getTime());
     const book = ledger();
     const reports = existsSync(REVIEWS) ? readdirSync(REVIEWS).filter((name) => name.endsWith(".md")) : [];
     const reviewers = [...book.agents.values()].filter((row) => row.type === "process-reviewer").map((row) => ({ agent: row.agent, cost: runCost(row.agent, book) }));
     const trial = settings.trial && { of: settings.trial, done: reports.length, reviewers };
-    const week = { from: new Date(Date.now() - 7 * DAY), to: new Date(Date.now() + 60_000) };
     const budget = slotsOf(settings, week);
     // a merged PR's branch and commits don't change: gh is asked once
     const known = new Map(Object.entries(cached?.prs ?? {}));
     let due = [];
     let unlisted = 0;
     if (!trial || reports.length < trial.of) {
-      const merged = mergedPRs(new Date(Math.max(Date.parse(`${settings.since}T00:00`), week.from)), week.to);
+      const merged = mergedPRs(since, week.to);
       if (merged.why) return cached;
       const places = checkouts(book);
       const candidates = [];
@@ -1272,6 +1299,50 @@ const reviewsDue = (input) => {
 // file a later pass has since replaced. An agent whose transcript went on
 // past its row is still running, and its next stop writes a fresh one.
 const RESTEPPED = ["starts", "happened"];
+
+// The reader's version: a hash of steps.mjs and the lib.mjs and readers.mjs
+// readers it imports (L216: a row read before a reader learned a PR's repo
+// hid its PR from --due). A steps row carries the one that read it, and
+// stepped.json the one each agent's row was last read again with, as a row
+// read again unchanged appends nothing.
+const STEPPED = join(USAGE, "stepped.json");
+let version;
+const reader = () =>
+  (version ??= createHash("sha256")
+    .update(["steps.mjs", "lib.mjs", "readers.mjs"].map((name) => readFileSync(join(CLAUDE, "hooks", name), "utf8")).join("\0"))
+    .digest("hex")
+    .slice(0, 12));
+
+// --due's upkeep, before it ranks: each steps row in its window (at or after
+// `from`, ms) an older reader read is read again, once per reader, each
+// moved row appended as it's found and each read recorded, so a kill keeps
+// what's done; stepped.json keeps only the window's agents
+const readAgain = (steps, from) => {
+  const live = reader();
+  let stepped = {};
+  try {
+    stepped = JSON.parse(readFileSync(STEPPED, "utf8"));
+  } catch {}
+  const kept = {};
+  for (const [id, row] of steps) {
+    if (!(Date.parse(row.at) >= from)) continue;
+    if (row.reader === live || stepped[id] === live) {
+      if (stepped[id]) kept[id] = stepped[id];
+      continue;
+    }
+    // a transcript that can't be read (gone since the check) counts as read,
+    // as a gone one does, so one bad file doesn't stop --due every run
+    let again = {};
+    try {
+      again = restepOne(id, row);
+    } catch {}
+    if (again.row) append([again.row]);
+    kept[id] = stepped[id] = live;
+    mkdirSync(USAGE, { recursive: true });
+    writeFileSync(STEPPED, JSON.stringify(stepped));
+  }
+  writeFileSync(STEPPED, JSON.stringify(kept));
+};
 // an agent's transcript from its ledger row, in whichever project folder
 // holds its session; undefined once it's gone from disk
 const transcriptOf = (row) => {
@@ -1279,29 +1350,26 @@ const transcriptOf = (row) => {
   const folders = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
   return folders.map((folder) => agentTranscript(join(folder, `${row.session}.jsonl`), row.agent)).find(existsSync);
 };
+// what reading one agent's row again found: gone (no row or no
+// transcript), running, same, or moved, with the row to append
+const restepOne = (id, row) => {
+  const transcript = row && transcriptOf(row);
+  if (!transcript) return { found: "gone" };
+  const profile = profileOfFile(transcript, (tokens) => cost({ ...tokens, agent: id }));
+  if (profile.to > Date.parse(row.at)) return { found: "running" };
+  const again = Object.fromEntries(RESTEPPED.map((key) => [key, profile[key]]));
+  if (RESTEPPED.every((key) => JSON.stringify(row[key]) === JSON.stringify(again[key]))) return { found: "same" };
+  return { found: "moved", row: { ...row, ...again, reader: reader() } };
+};
+
 const restep = (ids) => {
   const { steps } = ledger();
   const tally = { moved: 0, same: 0, gone: 0, running: 0 };
   const rows = [];
   for (const id of ids.length ? ids : [...steps.keys()]) {
-    const row = steps.get(id);
-    const transcript = row && transcriptOf(row);
-    if (!transcript) {
-      tally.gone++;
-      continue;
-    }
-    const profile = profileOfFile(transcript, (tokens) => cost({ ...tokens, agent: id }));
-    if (profile.to > Date.parse(row.at)) {
-      tally.running++;
-      continue;
-    }
-    const again = Object.fromEntries(RESTEPPED.map((key) => [key, profile[key]]));
-    if (RESTEPPED.every((key) => JSON.stringify(row[key]) === JSON.stringify(again[key]))) {
-      tally.same++;
-      continue;
-    }
-    rows.push({ ...row, ...again });
-    tally.moved++;
+    const { found, row } = restepOne(id, steps.get(id));
+    tally[found]++;
+    if (row) rows.push(row);
   }
   if (rows.length) append(rows);
   return `Re-stepped ${plural(tally.moved, "agent")}; ${tally.same} unchanged, ${tally.gone} with no steps row or no transcript on disk, ${tally.running} still running.`;

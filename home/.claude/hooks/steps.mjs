@@ -11,10 +11,10 @@
 // - Kind: what a step did, by its first tool call (a Bash command by what
 //   it mostly is, `kindOf`); a step that calls nothing replies.
 // - Cost: a step's tokens, weighed by the caller's `cost` (usage.mjs's
-//   WEIGHTS). `held` puts the cost of rereading the context down to what
-//   put it there: the step whose output and tool results grew it (the next
-//   step's context less this one's), for every later step it stays in, up
-//   to a compaction; the agent's start (system prompt, tools, its brief)
+//   WEIGHTS, by the step's model). `held` puts the cost of rereading the
+//   context down to what put it there: the step whose output and tool
+//   results grew it (the next step's context less this one's), for every
+//   later step it stays in, up to a compaction; the agent's start (system prompt, tools, its brief)
 //   and a compaction's summary hold the rest. So "reading: held 34%" says
 //   34% of the cost went to rereading what reads brought in.
 // - Time: the model's is the gap before each of its lines under 5 minutes;
@@ -610,8 +610,8 @@ export const callsOf = (rows, cost) => {
         calls: [],
         afterCompaction: compacted,
         context: contextOf(tokens),
-        reread: cost({ ...tokens, output: 0 }),
-        output: cost({ input: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0, output }),
+        reread: cost({ ...tokens, model: row.message.model, output: 0 }),
+        output: cost({ input: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0, output, model: row.message.model, prompt: contextOf(tokens) }),
       };
       compacted = false;
       byId.set(row.message.id, step);

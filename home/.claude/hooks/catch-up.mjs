@@ -38,10 +38,17 @@
 // filesystem's data back, ~10 ms most runs; what a stop still damages
 // (one before the sync, or another writer's file), main-session.mjs warns
 // of at the next session start.
+//
+// `rebuild` (rebuild.sh) runs it too, bare, before it builds (L217: a
+// merged PR's Nix change waited for a hand pull, as rebuild built what
+// ~/.dotfiles held). That run waits up to 20 s for a session's run to let
+// go, says every outcome (up to date, caught up, stuck, a failed fetch, an
+// error) in words for a rebuild, and always exits 0: building what's here
+// is what rebuild did before. The SessionStart hook runs it with --hook.
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { git, hook, lock, run } from "./lib.mjs";
+import { flagsOf, git, hook, lock, run } from "./lib.mjs";
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -65,21 +72,26 @@ const working = (top, file) =>
 // the paths a -z listing gives
 const paths = (listing) => listing.split("\0").filter(Boolean);
 
+// what would catch it up later, for a run from a session start or from a
+// rebuild
+const NEXT = { hook: "the next session start catches it up", rebuild: "the next `rebuild` or session start catches it up" };
+
 // why ~/.dotfiles can't be fast-forwarded to `theirs` (origin's main), or
-// null once it is; `done` collects what it did
-const catchUp = (dir, branch, theirs, done) => {
+// null once it is; `done` collects what it did; `next` says what catches
+// it up once the user has acted
+const catchUp = (dir, branch, theirs, done, next) => {
   const top = git(dir, "rev-parse", "--show-toplevel");
   let at = null;
   try {
     at = git(top, "symbolic-ref", "--quiet", "--short", "HEAD");
   } catch {}
-  if (at !== branch) return `it's on ${at || "a detached HEAD"}, not ${branch}: once it's back on ${branch}, the next session start catches it up`;
+  if (at !== branch) return `it's on ${at || "a detached HEAD"}, not ${branch}: once it's back on ${branch}, ${next}`;
   const ahead = Number(git(top, "rev-list", "--count", `${theirs}..HEAD`));
   if (ahead)
     return `it has ${plural(ahead, "commit")} ${theirs} lacks (\`git -C ~/.dotfiles log ${theirs}..HEAD\`): they reach ${branch} by PR, or go, before it can catch up`;
   const indexLock = git(top, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
   if (existsSync(indexLock))
-    return `${indexLock} is there, left by a git run cut short or held by one running now: once no git runs there, remove it, and the next session start catches it up`;
+    return `${indexLock} is there, left by a git run cut short or held by one running now: once no git runs there, remove it, and ${next}`;
 
   // the files the merge touches that differ here from HEAD, staged or not,
   // or that are new and untracked
@@ -97,7 +109,7 @@ const catchUp = (dir, branch, theirs, done) => {
   });
   if (differ.length) {
     const named = differ.slice(0, 3).join(", ") + (differ.length > 3 ? ` and ${differ.length - 3} more` : "");
-    return `${named} changed here and on ${theirs} differently: once each is landed by PR or dropped, the next session start catches it up`;
+    return `${named} changed here and on ${theirs} differently: once each is landed by PR or dropped, ${next}`;
   }
   if (inTheWay.length) git(top, "--literal-pathspecs", "add", "--all", "--", ...inTheWay);
   done.staged = inTheWay.length;
@@ -114,17 +126,31 @@ const catchUp = (dir, branch, theirs, done) => {
   return null;
 };
 
-hook(() => {
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// catches ~/.dotfiles up with origin's main, for `who` (hook or rebuild):
+// the line to say, or nothing when a hook has nothing to say
+const catchUpDotfiles = (who) => {
+  const rebuilding = who === "rebuild";
   const dir = join(homedir(), ".dotfiles");
-  if (!existsSync(dir)) return;
+  if (!existsSync(dir)) return rebuilding ? "There's no ~/.dotfiles to catch up." : null;
   const held = join(git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"), "claude/catch-up.lock");
-  if (!lock(held)) return;
+  // a rebuild waits for a session's run to finish, as it builds what's there
+  let mine = lock(held);
+  for (let waited = 0; !mine && rebuilding && waited < 20_000; waited += 500) {
+    sleep(500);
+    mine = lock(held);
+  }
+  if (!mine) return rebuilding ? `~/.dotfiles wasn't caught up: another run still holds ${held} after 20 s. Building what's here.` : null;
   try {
     // offline, or beside another session's fetch: it goes as far as the last
-    // fetch brought origin
+    // fetch brought origin, which a rebuild says
+    let fetched = "";
     try {
       run(dir, "git", "fetch", "--quiet", "origin");
-    } catch {}
+    } catch (error) {
+      if (rebuilding) fetched = `Couldn't reach origin (${error.message}), so this goes by its last fetch. `;
+    }
     let theirs = "origin/main";
     try {
       theirs = git(dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
@@ -132,11 +158,11 @@ hook(() => {
     const branch = theirs.slice("origin/".length);
     const was = git(dir, "rev-parse", "HEAD");
     const behind = Number(git(dir, "rev-list", "--count", `HEAD..${theirs}`));
-    if (!behind) return;
+    if (!behind) return rebuilding ? `${fetched}~/.dotfiles is up to date with ${theirs}.` : null;
     const done = { staged: 0 };
-    const stuck = catchUp(dir, branch, theirs, done);
+    const stuck = catchUp(dir, branch, theirs, done, NEXT[who]);
     if (stuck)
-      return { systemMessage: `~/.dotfiles is ${plural(behind, "commit")} behind ${theirs} and was left as it is: ${stuck}.` };
+      return `${fetched}~/.dotfiles is ${plural(behind, "commit")} behind ${theirs} and was left as it is: ${stuck}.${rebuilding ? " Building what's here." : ""}`;
     const now = git(dir, "rev-parse", "HEAD");
     const matched = done.staged ? ` (${plural(done.staged, "uncommitted file")} there already matched it)` : "";
     const nix = paths(git(dir, "diff", "--name-only", "--no-renames", "-z", was, now, "--", "*.nix", "flake.lock"));
@@ -145,11 +171,23 @@ hook(() => {
     const moved = [...after.filter((skill) => !before.includes(skill)), ...before.filter((skill) => !after.includes(skill))];
     const changed = [nix.length && `${nix.join(", ")} changed`, moved.length && `${moved.join(", ")} added or removed`].filter(Boolean);
     const count = nix.length + moved.length;
-    const rebuild = count ? `; ${changed.join(", and ")}: run \`rebuild\` to apply ${count === 1 ? "it" : "them"}` : "";
-    return {
-      systemMessage: `~/.dotfiles caught up with ${theirs}: ${plural(behind, "commit")}, ${was.slice(0, 7)}..${now.slice(0, 7)}${matched}${rebuild}.`,
-    };
+    const apply = rebuilding ? "this rebuild applies" : "run `rebuild` to apply";
+    const rebuild = count ? `; ${changed.join(", and ")}: ${apply} ${count === 1 ? "it" : "them"}` : "";
+    return `${fetched}~/.dotfiles caught up with ${theirs}: ${plural(behind, "commit")}, ${was.slice(0, 7)}..${now.slice(0, 7)}${matched}${rebuild}.`;
   } finally {
     rmSync(held, { recursive: true, force: true });
   }
-});
+};
+
+if (flagsOf("catch-up", "", { options: { hook: { type: "boolean" } } }).values.hook)
+  hook(() => {
+    const line = catchUpDotfiles("hook");
+    return line && { systemMessage: line };
+  });
+else {
+  try {
+    console.log(catchUpDotfiles("rebuild"));
+  } catch (error) {
+    console.log(`~/.dotfiles wasn't caught up: ${String(error.message).split("\n")[0]}. Building what's here.`);
+  }
+}
