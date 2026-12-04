@@ -928,15 +928,27 @@ export const onBranch = (cwd, sha) => {
   }
 };
 
-// where HEAD meets origin's default branch, as a full sha; null with no
-// origin
-export const originBase = (cwd) => {
+// origin's default branch, the first of these refs that names a commit;
+// null with no origin
+const originDefault = (cwd) => {
   for (const ref of ["origin/HEAD", ...DEFAULT_BRANCHES.map((branch) => `origin/${branch}`)]) {
     try {
-      return git(cwd, "merge-base", "HEAD", ref);
+      git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+      return ref;
     } catch {}
   }
   return null;
+};
+
+// where HEAD meets origin's default branch, as a full sha; null with no
+// origin
+export const originBase = (cwd) => {
+  const main = originDefault(cwd);
+  try {
+    return main && git(cwd, "merge-base", "HEAD", main);
+  } catch {
+    return null;
+  }
 };
 
 // a branch stacked on another open one: the closest branch on origin that
@@ -944,13 +956,7 @@ export const originBase = (cwd) => {
 // own name (L221: a stacked branch was measured from main, so its gates read
 // the branch below's commits as its own); null when there's none
 const stackedOn = (cwd) => {
-  let main = null;
-  for (const ref of ["origin/HEAD", ...DEFAULT_BRANCHES.map((branch) => `origin/${branch}`)]) {
-    try {
-      main = git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`) && ref;
-      if (main) break;
-    } catch {}
-  }
+  const main = originDefault(cwd);
   if (!main) return null;
   try {
     const own = `refs/remotes/origin/${branchOf(cwd)}`;
