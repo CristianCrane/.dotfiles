@@ -34,7 +34,3 @@ A numbered list, written for the user as `~/.claude/hooks/main-session.md`'s "Wh
 ## 4. Land what the user approves
 
 One PR per repo, through the `change` skill, on a branch `test-sweep-<date>`. The PR body gives test coverage before and after from the repo's coverage command (a package's `test:coverage` script, or what its testing doc names). Where no coverage command covers a removed test, the body names the test that still checks its case.
-
-## Cost
-
-The sweep counts toward the process layer's limit of 3% of the plan's week (D25). When the sweep's own share passes 1% (its Tokens line plus its PRs'), the next sweep takes 1 slice, and says so.

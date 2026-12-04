@@ -28,6 +28,16 @@ Kept from step 3 on: per kind of call and reach, the matching verdicts in a row,
 
 ## Entries
 
+### 2026-12-04: fast path, no caps on the process layer
+
+The user's verdict, 2026-12-04, in the main session: on the main session's proposal to drop the process reviewer's 150k cap, "yes. im also ok with investing more budget into honing our process - its important. by the same reasoning of arbitrarily stopping leads i dont want to arbitrarily cap process budget when were trying to focus on improving it. that doesnt make sense to me". No curator run: the main session put it to the user, and the user widened it. Its decision is D47
+
+- L224 yes · environment → dotfiles · global · recommended yes
+  The process reviewer has no token cap: `reviews.cap` and `usage.mjs --cap` (its PostToolUse hook) go. It sizes each lead from the record's costs, follows the largest first, stops when those left are small by those numbers, and lists each under `## Not followed` with its size, why it was left and what would trace it; the prompt hook's line has the main session bring those to the user beside the causes. The lead the user doubted, builders' rereads after compaction, is measured in .dotfiles#81 · signals 21199225, a77c7a9b · caught by no rule (a limit that cost more than it caught) · repeat of —
+  The user: "i dont like arbitrarily stopping at 150k - how do we know were not cutting off before finding something important?"
+- L225 yes · remove → process.md · global · recommended yes
+  No cap on the layer's spend: D42's weekly cut (`reviews.budget`, `reviews.each`), the five-run trial's hold (`reviews.trial`), D25's 3% and the test sweep's 1% trim go. Every merged PR an agent opened with a late catch or a turn-down, and no report, is due, ranked by tokens after its first review for order; spend stays measured and shown weekly, each process review's cost among it · signals a77c7a9b · caught by no rule · repeat of —
+
 ### 2026-12-04: fast path, process review of .dotfiles#77
 
 The user's verdict, 2026-12-04 (relayed by the main session; no inbox id was given): "yes", taking all three items as recommended on the curator's list (`~/.claude/process/curator/fast-2026-12-04b.md`): yes to 1 and 2, no to 3. The run read inbox lines 1994 to 1997: 4 signals, 4 lessons in 4 groups, 2 repeats, 0 noise, all causes from the process review of .dotfiles#77. Parts of three signals are decided by the same day's earlier entries, still being built: c3076b55's user's-call part by L208 (which is also #75 cause 1's check), 578b86d0 by L212 alone (so no entry below names it), and 47401e63's scratch-gate part by L214. Budgets after the run, characters ÷ 4, estimates: main-session.md ~997 of 1,000, unchanged by these entries.
