@@ -42,13 +42,9 @@ import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, topAt } from "./docs.mjs";
 import { cwdFor, deny, git, hook, stateFile, workOf } from "./lib.mjs";
-import { notReader, pathIn, pathsOf, programWrites, writes } from "./readers.mjs";
+import { writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
-
-// commands whose last word is the one they write (`cp a b`, `ln -s a b`),
-// so a doc among the others is only read
-const LAST_WRITES = /^(?:cp|install|ln|rsync|scp)$/;
 
 // the doc a path names, as { top, rel }: a doc, a folder whose tracked
 // files are all docs (its checkout's top aside), or a glob matching a doc;
@@ -100,29 +96,20 @@ const lsFiles = (top, rel) => {
   }
 };
 
-// the doc a shell command writes, as { top, rel, how }, or null
+// how a written path is written, for the turn-down
+const HOW = {
+  redirect: (one) => `\`${one.raw}\` writes it`,
+  words: (one) => `\`${one.name || one.words[0]}\` doesn't only read`,
+  program: (one) => `\`${one.name}\`'s program writes it`,
+};
+
+// the doc a shell command writes, as { top, rel, how, program }, or null
 const docWritten = (command, cwd) => {
-  for (const one of pathsOf(command, cwd)) {
-    for (const redirect of one.redirects) {
-      const doc = writes(redirect) && redirect.path && docNamed({ path: redirect.path, glob: false });
-      if (doc) return { ...doc, how: `\`${redirect.raw}\` writes it` };
-    }
-    if (!notReader(one.words)) continue;
-    const name = one.words.find((word) => !/^\w+=/.test(word)) ?? "";
-    for (const path of LAST_WRITES.test(name) ? one.paths.slice(-1) : one.paths) {
-      const doc = docNamed(path);
-      if (doc) return { ...doc, how: `\`${name || one.words[0]}\` doesn't only read` };
-    }
-    const program = programWrites(one.words, one.heredocs);
-    for (const token of program?.writes ?? []) {
-      const path = pathIn(token, one.dir);
-      const doc = path && docNamed(path);
-      if (doc) return { ...doc, how: `\`${name}\`'s program writes it`, program: true };
-    }
-    for (const run of program?.runs ?? []) {
-      const found = docWritten(run, one.dir);
-      if (found) return { ...found, how: `\`${name}\` runs a command that writes it: ${found.how}`, program: true };
-    }
+  for (const one of writtenBy(command, cwd)) {
+    const doc = docNamed(one);
+    if (!doc) continue;
+    const how = one.via.reduceRight((inner, name) => `\`${name}\` runs a command that writes it: ${inner}`, HOW[one.kind](one));
+    return { ...doc, how, program: one.kind === "program" || one.via.length > 0 };
   }
   return null;
 };

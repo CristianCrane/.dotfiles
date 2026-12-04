@@ -490,6 +490,39 @@ const receiverOf = (text, at) => {
   return text.slice(start, end);
 };
 
+// commands whose last word is the one they write (`cp a b`, `ln -s a b`),
+// so a path among the others is only read
+const LAST_WRITES = /^(?:cp|install|ln|rsync|scp)$/;
+
+// The paths a shell command may write, in the order it names them, each
+// { path, glob, kind, name, words, raw, via }: `kind` says how,
+// - "redirect": a redirect that writes (`raw` is its text)
+// - "words": a word of a command that doesn't only read (readers'
+//   notReader), its last alone for LAST_WRITES; such a command may only
+//   name it (`git add a.js`, `node build.mjs`), so a caller that needs a
+//   real write reads `words` (`sed -i`)
+// - "program": a path an interpreter's program writes (programWrites)
+// `name` is its command's name, `words` its words, and `via` the names
+// of the commands that ran it (a shell's -c, a program's exec), outer
+// first. The one reader of a command's writes: doc-gate turns down a
+// doc's, change-check nudges a script's rewrite of a tracked file. A
+// path in a variable, or one a program builds, isn't read (pathsOf)
+export function* writtenBy(command, cwd, via = []) {
+  for (const one of pathsOf(command, cwd)) {
+    const name = one.words.find((word) => !/^\w+=/.test(word)) ?? "";
+    const of = { name, words: one.words, via };
+    for (const redirect of one.redirects) if (writes(redirect) && redirect.path) yield { path: redirect.path, glob: false, kind: "redirect", raw: redirect.raw, ...of };
+    if (!notReader(one.words)) continue;
+    for (const path of LAST_WRITES.test(name) ? one.paths.slice(-1) : one.paths) yield { ...path, kind: "words", ...of };
+    const program = programWrites(one.words, one.heredocs);
+    for (const token of program?.writes ?? []) {
+      const path = pathIn(token, one.dir);
+      if (path) yield { ...path, kind: "program", ...of };
+    }
+    for (const run of program?.runs ?? []) yield* writtenBy(run, one.dir, [...via, name]);
+  }
+}
+
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
 // lib's dirOf: the last `cd` before it), every word but its name as a
