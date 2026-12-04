@@ -25,6 +25,12 @@
 // A prototype branch's PR (lib's prototypeBranch) is turned down either
 // way: it skipped the reviews because it never merges.
 //
+// The gate knows each closing it asks for, so it gives it (L231): a
+// turned-down closing comes back with the line it takes, and
+// `node review-gate.mjs --closings [<branch>]` prints every finding's line
+// for the body (closingFor). A body the create's own command writes by
+// heredoc into its file is read from the heredoc (heredocInto).
+//
 // Only the user merges a PR of the dotfiles (DOTFILES; their CLAUDE.md):
 // `gh pr merge` on one goes through only naming the PR by its number
 // alone, from a checkout of it, and only when a message the user typed in
@@ -54,6 +60,7 @@ import {
   dirOf,
   findingLine,
   findingLines,
+  flagsOf,
   git,
   githubOrigin,
   has,
@@ -80,6 +87,7 @@ import {
   WORD,
   workOf,
 } from "./lib.mjs";
+import { pathsOf } from "./readers.mjs";
 
 // the repo whose PRs only the user merges
 const DOTFILES = "CristianCrane/.dotfiles";
@@ -285,6 +293,39 @@ const unclosed = (cwd, section, id, review, transcript) => {
   return whys.includes(null) ? null : whys[0];
 };
 
+// the closing finding `id` of `review` takes, or null while it's open
+// (L231: builders looked each one up by hand, and copied the template's
+// words for one, .dotfiles#80's 3722ae54): the review's own word after
+// its last → when it's one a line closes with (REVIEWERS_WORDS, or a
+// `fixed in <sha>` on the branch), else `fixed in <sha>` from the newest
+// commit whose subject names it, else `listed` for a later pass's
+// `[polish]`. A review's `open`, `held` or `reopened` still stands
+const closingFor = (cwd, review, id) => {
+  const said = findingLines(review.text, id).filter((line) => line.includes("→")).map(closingOf).at(-1);
+  const sha = said?.match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
+  if (said && (REVIEWERS_WORDS.some((word) => said.startsWith(word)) || (sha && onBranch(cwd, sha)))) return said;
+  const subject = new RegExp(`\\b${id}\\b`);
+  const named = lines(git(cwd, "log", "--format=%h %s", `${base(cwd)}..HEAD`)).find((line) => subject.test(line.slice(line.indexOf(" "))));
+  if (named) return `fixed in ${named.split(" ")[0]}`;
+  if (laterPass(review.path) && findingLines(review.text, id).some((line) => line.includes("[polish]"))) return "listed";
+  return null;
+};
+
+// the line the PR body's Change gives finding `id` of `review`: its
+// review's label, the id, the finding's first words and closingFor's
+// closing, or null while it's open
+const closingLine = (cwd, review, id) => {
+  const closing = closingFor(cwd, review, id);
+  if (!closing) return null;
+  const label = review.path.includes("/ux-review-") ? "UX review" : review.path.includes("/critical-review-") ? "Critical review" : "Review";
+  const finding = findingLine(review.text, id)
+    .replace(new RegExp(`^(?:- )?${id}\\.?\\s*`), "")
+    .replace(/^(?:\[[^\]]*\]\s*)+/, "")
+    .split(/\s+[—→]\s+/)[0];
+  const words = finding.length > 80 ? `${finding.slice(0, 79).trimEnd()}…` : finding;
+  return `- ${label}: ${id} ${words} → ${closing}`;
+};
+
 // the UX or critical review beside the change review: a valid header, of a
 // commit on the branch, or why not; null with no file
 const otherReview = (cwd, work, kind, title, letter, pass) => {
@@ -330,11 +371,16 @@ const reviewsOf = (cwd, work, found, seen) => {
 const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
   const { why, reviews } = reviewsOf(cwd, work, found, seen);
   if (why) return why;
-  const open = reviews
-    .flatMap((one) => one.ids.map((id) => [id, unclosed(cwd, section, id, one, transcript)]))
-    .flatMap(([id, why]) => (why ? [`${id}: ${why}`] : []));
+  const open = reviews.flatMap((one) =>
+    one.ids.flatMap((id) => {
+      const why = unclosed(cwd, section, id, one, transcript);
+      if (!why) return [];
+      const line = closingLine(cwd, one, id);
+      return [`${id}: ${why}${line ? ` (it takes \`${line}\`)` : ""}`];
+    }),
+  );
   if (open.length)
-    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line ending \`fixed in <sha>\` (a commit on this branch), \`listed\` or \`filed in #<n>\` for a \`[polish]\` finding, \`ruled by the user: "<their words>"\`, \`fixed in the survey\` or \`fixed elsewhere:\` (one owing a recheck in the review's own word too), or the review's own word on it, after its line's last → (\`conceded:\`, \`turned down:\`).`;
+    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line ending \`fixed in <sha>\` (a commit on this branch), \`listed\` or \`filed in #<n>\` for a \`[polish]\` finding, \`ruled by the user: "<their words>"\`, \`fixed in the survey\` or \`fixed elsewhere:\` (one owing a recheck in the review's own word too), or the review's own word on it, after its line's last → (\`conceded:\`, \`turned down:\`). \`node ~/.claude/hooks/review-gate.mjs --closings\` prints each line.`;
 };
 
 // the fixes a review still owes a recheck: its header's `<r> to recheck`,
@@ -373,6 +419,15 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
   return notesOpen(cwd, work);
 };
 
+// the text a heredoc writes into `file` (`cat > <file> <<'EOF'`) in a
+// simple command before `before`, the gh command's start, or undefined:
+// the gate runs before the command, so that file isn't written yet
+// (.dotfiles#49's first ask, L231)
+const heredocInto = (command, cwd, file, before) =>
+  pathsOf(command, cwd)
+    .filter((one) => one.start < before && one.heredocs.length === 1)
+    .findLast((one) => one.redirects.some((redirect) => /^>>?$/.test(redirect.op) && redirect.path === file))?.heredocs[0];
+
 // gh pr create: the PR's branch (not a prototype, and the one checked
 // out), the review and the body's file; then, unless it opens as a draft,
 // the body's shape and its Change section, and notReady. A draft leaves
@@ -408,12 +463,13 @@ const createGate = (command, hidden, match, input) => {
   // the body comes from its file beside the review, is in the skill's
   // shape, and its Change section answers every finding
   const body = stateFile(cwd, "pr-body", work.key);
-  if (!command.includes(body) || !existsSync(body))
+  const heredoc = heredocInto(command, input.cwd, body, match.index);
+  if (!command.includes(body) || (heredoc === undefined && !existsSync(body)))
     return turnDownCreate(
       `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as the \`change\` skill's PR body step says.`,
     );
   if (draft) return;
-  const { problems, section, seen } = shapeOf(readFileSync(body, "utf8"), cwd);
+  const { problems, section, seen } = shapeOf(heredoc ?? readFileSync(body, "utf8"), cwd);
   if (problems.length)
     return turnDownCreate(
       `The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}.`,
@@ -454,12 +510,17 @@ const prCheckout = (cwd, number) => {
     return { why: `\`gh pr view ${number}\` gave no answer` };
   }
   if (pr.isCrossRepository) return { why: `PR ${number} is from a fork, checked out in no worktree here` };
-  const tree = git(cwd, "worktree", "list", "--porcelain")
-    .split(/\n\n+/)
-    .find((one) => one.split("\n").includes(`branch refs/heads/${pr.headRefName}`));
+  const tree = checkoutOf(cwd, pr.headRefName);
   if (!tree) return { why: `PR ${number}'s branch, ${pr.headRefName}, is checked out in no worktree of this repo` };
-  return { cwd: tree.match(/^worktree (.+)$/m)[1], base: pr.baseRefName };
+  return { cwd: tree, base: pr.baseRefName };
 };
+
+// the folder of the repo's worktree `branch` is checked out in, or undefined
+const checkoutOf = (cwd, branch) =>
+  git(cwd, "worktree", "list", "--porcelain")
+    .split(/\n\n+/)
+    .find((one) => one.split("\n").includes(`branch refs/heads/${branch}`))
+    ?.match(/^worktree (.+)$/m)[1];
 
 // a field of the branch's PR (or PR `number`) on GitHub, as its body or
 // baseRefName: null in a checkout with no GitHub origin, where gh finds no
@@ -622,12 +683,44 @@ const batchUnapproved = (cwd, input) => {
 
 const GATES = { create: createGate, ready: readyGate, merge: mergeGate };
 
-hook((input) => {
-  const command = input.tool_input?.command ?? "";
-  const hidden = masked(command);
-  for (const step of hidden.matchAll(PR_STEP)) {
-    const gate = GATES[step[1]];
-    const turned = gate(command, hidden, step, input);
-    if (turned) return turned;
+// `--closings [<branch>]`: the PR body's Change line for every finding of
+// the branch's reviews (the current checkout's branch, or the worktree
+// `branch` is checked out in), each closing as closingFor finds it, for
+// the body as the gate reads it; an open finding says so, and exits 1
+// (L231)
+const closings = (branch) => {
+  const here = process.cwd();
+  const cwd = branch && branch !== branchOf(here) ? checkoutOf(here, branch) : here;
+  if (!cwd) return [`review-gate: ${branch} is checked out in no worktree of this repo`];
+  const work = workOf(cwd, {});
+  const found = work && review(cwd, work);
+  if (!found?.ok) return [`review-gate: ${work ? `the change review for ${work.branch} isn't ready (${found.reason}, ${found.path})` : `${cwd} has no branch to read`}`];
+  const { why, reviews } = reviewsOf(cwd, work, found, false);
+  if (why) return [`review-gate: ${why}`];
+  const out = reviews.flatMap((one) => one.ids.map((id) => closingLine(cwd, one, id) ?? `${id}: open in ${one.path}, with no closing yet: fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`));
+  return { out, open: out.some((line) => !line.startsWith("- ")) };
+};
+
+if (process.argv.length > 2) {
+  const { values, positionals } = flagsOf("review-gate", "--closings [<branch>]", { options: { closings: { type: "boolean" } }, allowPositionals: true });
+  if (!values.closings || positionals.length > 1) {
+    console.error("Usage: node ~/.claude/hooks/review-gate.mjs --closings [<branch>]");
+    process.exit(1);
   }
-});
+  const result = closings(positionals[0]);
+  if (Array.isArray(result)) {
+    console.error(result.join("\n"));
+    process.exit(1);
+  }
+  console.log(result.out.join("\n"));
+  process.exit(result.open ? 1 : 0);
+} else
+  hook((input) => {
+    const command = input.tool_input?.command ?? "";
+    const hidden = masked(command);
+    for (const step of hidden.matchAll(PR_STEP)) {
+      const gate = GATES[step[1]];
+      const turned = gate(command, hidden, step, input);
+      if (turned) return turned;
+    }
+  });

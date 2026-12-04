@@ -127,7 +127,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 ## Change
 - Extended | Retired | New: <pattern> — <paths>
 - Simpler shape considered: <a real shape>; <why not, or "done in <sha>">
-- Review | UX review | Critical review: F<n> | U<n> | C<n> <finding> → fixed in <sha> | listed | filed in #<n> (a later pass's `[polish]`) | ruled by the user: "<their words>" | fixed in the survey | fixed elsewhere: <where> (on the body's word alone for a finding owing no recheck; one owing one takes its review's own word, which only a pass a later commit brings can give, or else the user's ruling) | its review's own word on it: conceded: <why> | turned down: <reason>
+- Review | UX review | Critical review: F<n> | U<n> | C<n> <finding> → fixed in <sha> | listed | filed in #<n> (a later pass's `[polish]`) | ruled by the user: "<their words>" | fixed in the survey | fixed elsewhere: <where> (on the body's word alone for a finding owing no recheck; one owing one takes its review's own word, which only a pass a later commit brings can give, or else the user's ruling) | conceded: <why> | turned down: <reason> (its review's own word)
 - Seen nearby: <problem> → fixed in <sha>
 - Harder to change: <what, or nothing>
 
@@ -140,7 +140,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 - **Check these**: up to 5 links to the lines that matter most (one or two for a small change), each a permalink at HEAD's full sha as the body is written, with a few words on why.
 - **Before / after**: only for a change a person sees, and then always: screenshots of each screen it changes, before and after side by side, made as the repo's CLAUDE.md says.
 - **Tests**: only for a change to the server or other code a person doesn't see: permalinks to the most relevant tests, at HEAD's full sha too, saying which one was red on the old code.
-- **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item. When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.
+- **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item; the findings' lines are `node ~/.claude/hooks/review-gate.mjs --closings`'s output, pasted, as the gate knows each closing it takes (an open one it names, to fix first). When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.
 
 No other headings or labels (a line led by bold is a label): no summary of runs, no list of commits. The gate keeps the PR from leaving draft until the body is in this shape, its permalinks at commits on the branch, and Change closes every finding of each review by id in a closing the template gives (`answered:` closes nothing); a body with Before / after also waits for the UX review.
 

@@ -1750,6 +1750,76 @@ test("survey-gate on main: a git-ignored file keeps the session's flow; a tracke
 // gate checks the worktree it's checked out in, from any checkout of the
 // repo (L214; the old gate turned every number down); and the PR's body on
 // GitHub is the body file it checks (L215)
+// L231: the gate knows each closing it asks for, so --closings prints the
+// body's lines, and a closing it turns down comes back with the line it
+// takes: the review's word, a commit that names the finding, or `listed`
+// for a later pass's polish; an open finding is named, exit 1
+test("review-gate: --closings prints each finding's line, and a turned-down closing gets the one it takes", () => {
+  const state = scratchRepo({
+    review: true,
+    header: "recheck 1, 1 to recheck",
+  });
+  const head = git(state.repo, "rev-parse", "--short", "HEAD");
+  write(state.repo, "review", `# Change review: ${BRANCH} @ ${head}, recheck 1, 1 to recheck\n## Previous findings\n- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n## Findings\nF4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\n`);
+  commit(state.repo, "e.txt", "e\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: e (F5)");
+  const fixed = git(state.repo, "rev-parse", "--short", "HEAD");
+  const closings = (cwd, ...args) => runHook("review-gate", undefined, { cwd, args: ["--closings", ...args] });
+
+  let ran = closings(state.repo);
+  assert.equal(ran.status, 1, "F3 is still open");
+  assert.deepEqual(ran.stdout.trim().split("\n"), [
+    `- Review: F1 a guard drops → fixed in ${head}`,
+    "- Review: F2 b says `turned down` → conceded: rare",
+    `F3: open in ${stateFile(state.repo, "review", BRANCH)}, with no closing yet: fix it, its commit's subject naming F3, or put your case to its reviewer's next pass`,
+    "- Review: F4 d → listed",
+    `- Review: F5 e reads the wrong file → fixed in ${fixed}`,
+  ]);
+  commit(state.repo, "c.txt", "c\n");
+  git(state.repo, "commit", "-q", "--amend", "-m", "Fix: c (F3)");
+  const c = git(state.repo, "rev-parse", "--short", "HEAD");
+  // from another worktree, by the branch's name
+  const elsewhere = join(scratchDir(), "main");
+  git(state.repo, "worktree", "add", "-q", elsewhere, "main");
+  ran = closings(elsewhere, BRANCH);
+  assert.equal(ran.status, 0, ran.stderr);
+  const lines = ran.stdout.trim().split("\n");
+  assert.equal(lines[2], `- Review: F3 c → fixed in ${c}`);
+  assert.match(closings(elsewhere, "nope").stderr, /^review-gate: nope is checked out in no worktree of this repo/);
+  assert.match(closings(state.repo, "a", "b").stderr, /^Usage: /);
+
+  // its lines pasted, the closings pass (the recheck still owed holds it)
+  const reason = (body) => {
+    write(state.repo, "pr-body", prBody(git(state.repo, "rev-parse", "HEAD"), body));
+    const out = runHook("review-gate", { cwd: state.repo, tool_input: { command: `gh pr create --body-file ${stateFile(state.repo, "pr-body", BRANCH)}` } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  assert.match(reason(`${lines.join("\n")}\n`), /has 1 to recheck/);
+  // a closing copied wrong comes back with the line it takes
+  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed")}\n`);
+  assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
+  assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);
+  assert.match(wrong, /`node ~\/\.claude\/hooks\/review-gate\.mjs --closings` prints each line\. /);
+});
+
+// L231 (.dotfiles#49's first ask): a body the create's own command writes
+// by heredoc into its file is read from the heredoc, as the gate runs
+// before the command writes it
+test("review-gate: gh pr create reads a body its own command writes by heredoc", () => {
+  const { repo } = scratchRepo({ review: true });
+  const file = stateFile(repo, "pr-body", BRANCH);
+  const full = git(repo, "rev-parse", "HEAD");
+  const reason = (command) => {
+    const out = runHook("review-gate", { cwd: repo, tool_input: { command } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  for (const flags of ["--draft ", ""])
+    assert.equal(reason(`cat > ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create ${flags}--body-file ${file}`), null, `${flags}: its heredoc is the body`);
+  assert.match(reason(`cat > ${file} <<'EOF'\n${prBody(full, undefined, { problem: null })}EOF\ngh pr create --body-file ${file}`), /isn't in the shape .*no `\*\*Problem:\*\*`/, "the heredoc's text is what's checked");
+  assert.match(reason(`gh pr create --draft --body-file ${file}\ncat > ${file} <<'EOF'\n${BODY(full)}EOF`), /^Write the PR body for /, "a heredoc after the create isn't written yet");
+  assert.match(reason(`cat > /tmp/other.md <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a heredoc into another file");
+});
+
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
   const { repo, body } = scratchRepo({ review: true, body: BODY });
   withOrigin(repo);
