@@ -13,7 +13,8 @@
 // usage (the ledger of tokens spent, its reports, and the
 // SessionStart check that the weekly review is due), steps (one agent's
 // profile from its transcript), main-session (the
-// main session's SessionStart message), pr-conflict (the note that a PR
+// main session's SessionStart message), skills-back (what a compaction
+// lost of the skills loaded), pr-conflict (the note that a PR
 // conflicting with its base runs no CI), settings-format, docs (CI's
 // docs check and the curator's lint), and the repo's .githooks (pre-commit, which runs settings-format, and post-commit). Run
 // from the repo root:
@@ -1054,7 +1055,7 @@ const CASES = [
   ["docs", "<repo>/docs/ux.md", docHeld("docs/ux.md", "an edit of it")],
   ["docs", "<repo>/docs/adr/0002-new.md", docHeld("docs/adr/0002-new.md", "an edit of it")],
   ["docs", "<repo>/docs/map.md", docHeld("docs/map.md", "an edit of it")],
-  ["docs", "sed -i s/a/b/ docs/ux.md", /Leave a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build says/],
+  ["docs", "sed -i s/a/b/ docs/ux.md", /Leave a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says/],
   ["docs", "<repo>/pkg/a.ts", THROUGH],
   ["docs", "sed -i s/a/b/ pkg/a.ts", THROUGH],
   ["docs", "cp docs/ux.md /tmp/ux.md", THROUGH],
@@ -2185,7 +2186,7 @@ test("survey-gate: a change a person sees waits for its design review", () => {
   };
   assert.match(
     edit("the user, reading usage.mjs --week"),
-    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
+    /^Before this edit, the survey for feature says a person sees this change \(Seen by: the user, reading usage\.mjs --week\), and its design review isn't written: run the ux-reviewer on the design before its code, as the `change` skill's Design review step \(`~\/\.claude\/skills\/change\/review\.md`\) says, its output \/.*\/ux-review-design-feature\.md\. If no person sees it, the survey says `Seen by: none`/,
   );
   assert.equal(edit("the user, reading usage.mjs --week", true), null, "the design review is written");
   assert.equal(edit("none"), null, "no reader");
@@ -2208,7 +2209,7 @@ test("survey-gate: at stakes, edits wait for the critical plan pass of the Desig
   };
   const owed = (why) =>
     new RegExp(
-      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
+      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review step \\(\`~/\\.claude/skills/change/review\\.md\`\\) says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
     );
   assert.match(edit(), owed("it has no plan pass yet"));
   assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design ${DESIGN}, 1 to recheck\n`), null, "the plan pass of this Design");
@@ -2256,7 +2257,7 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : null;
   };
-  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build, "Edit through Edit, read first"\)\.$/;
+  const NUDGE = /^A script rewrote `b\.txt`, which hits what matches, not what you meant\. Read its diff now \(`git diff -- b\.txt`\) before the next step, and change it with Edit next time \(the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\), "Edit through Edit, read first"\)\.$/;
   assert.equal(bash("cat b.txt > /dev/null"), null, "a read");
   assert.equal(bash("sed -n 1p b.txt"), null, "sed that only reads");
   assert.equal(bash("cp a.txt elsewhere.txt"), null, "a copy, not a script");
@@ -3466,6 +3467,65 @@ describe("usage", () => {
     assert.match(run(["--agent", "a1"]).stdout, /^Tokens: /);
   });
 
+  // .dotfiles skills-prune, 2026-12-04: 213 of 535 agents' compactions with
+  // a skill loaded brought back none, and the `change` and `ui` skills came
+  // back cut; what happened says which, and whether it was loaded again
+  test("--agent: the skills its compactions lost, and its agents'", () => {
+    const { run, agent } = scratch();
+    const boundary = (minute) => ({ type: "system", subtype: "compact_boundary", timestamp: minutes(minute), compactMetadata: { trigger: "auto", durationMs: 60_000 } });
+    const back = (minute, named) => ({
+      type: "attachment",
+      timestamp: minutes(minute),
+      attachment: { type: "invoked_skills", skills: Object.entries(named).map(([name, cut]) => ({ name, content: cut ? "# x\n[... skill content truncated for compaction]" : "# x\n" })) },
+    });
+    const skill = (id, minute, name) => stepped(id, minute, 1000, ["Skill", { skill: name }]);
+    const ls = (id, minute) => stepped(id, minute, 1000, ["Bash", { command: "ls" }]);
+    agent(
+      "r1",
+      [
+        { type: "user", timestamp: minutes(-50), message: { content: "plan mode" } },
+        skill("r1a", -50, "change"),
+        boundary(-45),
+        ls("r1b", -44),
+      ],
+      { description: "Plan review", spawnDepth: 2, parentAgentId: "a1" },
+      "change-reviewer",
+    );
+    agent(
+      "a1",
+      [
+        skill("m1", -60, "change"),
+        skill("m2", -59, "ui"),
+        stepped("m3", -55, 1000, ["Agent", { subagent_type: "change-reviewer", prompt: "plan" }]),
+        { type: "user", timestamp: minutes(-44), toolUseResult: { agentId: "r1" }, message: { content: [{ type: "tool_result", tool_use_id: "m3-0", content: "done" }] } },
+        // none came back, and only `change` is loaded again
+        boundary(-40),
+        ls("m4", -39),
+        skill("m5", -38, "change"),
+        // both cut, and both loaded again
+        boundary(-30),
+        back(-30, { change: true, ui: true }),
+        skill("m6", -29, "change"),
+        skill("m7", -28, "ui"),
+        // both whole: nothing lost
+        boundary(-20),
+        back(-20, { change: false, ui: false }),
+        ls("m8", -19),
+        stepped("m9", -1, 1000),
+      ],
+      { description: "Fix issue 1", spawnDepth: 1 },
+      "builder",
+    );
+    const said = run(["--agent", "a1"]).stdout.split("\n");
+    assert.ok(said.includes("- **3 compactions:** 3m; 2 of them lost skills (1 didn't bring back `change` or `ui`, 1 cut `change` and `ui` short), loaded again each time (1 in part)."), said.join("\n"));
+    assert.ok(said.includes("- **Skills loaded:** `change`, `ui`."), said.join("\n"));
+    assert.ok(said.includes("- **Its agents lost skills at a compaction:** code review (plan): 1 compaction, didn't bring back `change`, never loaded again."), said.join("\n"));
+    // a compaction that lost nothing, or a row recorded before compactions held `skills`: no bullet
+    const quiet = scratch();
+    quiet.agent("q1", [skill("q1a", -10, "change"), boundary(-9), back(-9, { change: false }), ls("q1b", -8)], { description: "Quiet", spawnDepth: 1 }, "builder");
+    assert.doesNotMatch(quiet.run(["--agent", "q1"]).stdout, /lost/);
+  });
+
   // a20f979392e9d9fc0's checks, 2026-12-01: gh's --watch and an awk print
   // `<name>: pass`, a cut leaves the result last on its line; a043's
   // background watch ran beside its foreground polls, counted once
@@ -4316,6 +4376,8 @@ describe("steps", () => {
     for (const [name, input, docs] of [
       ["Read", { file_path: "/r/docs/ux-log.md" }, ["/r/docs/ux-log.md"]],
       ["Read", { file_path: "/r/src/a.ts" }, []],
+      // a skill's step file is the skill's text, not a doc (plan review F8)
+      ["Read", { file_path: "/home/u/.claude/skills/change/review.md" }, []],
       ["Grep", { pattern: "Home", path: "docs/ux-log.md" }, ["/r/docs/ux-log.md"]],
       ["Grep", { pattern: "Home", path: "docs", glob: "*.md" }, []],
       ["Grep", { pattern: "Home", path: "docs/ux-log.md", glob: "*.md" }, ["/r/docs/ux-log.md"]],
@@ -4779,6 +4841,22 @@ describe("steps", () => {
   });
 });
 
+// lib's step(): each step a gate names sends its reader to a file the
+// `change` skill has, with that step's heading in it
+test("step: each step's file is in the change skill, its heading there", () => {
+  const sources = readdirSync(HOOKS)
+    .filter((name) => name.endsWith(".mjs") && !name.includes(".test."))
+    .map((name) => readFileSync(join(HOOKS, name), "utf8"));
+  const named = new Set(sources.flatMap((text) => [...text.matchAll(/\bstep\("([^"]+)"\)/g)].map((m) => m[1])));
+  assert.ok(named.size >= 5, [...named].join(", "));
+  for (const name of named) {
+    const file = lib.step(name).match(/`~\/\.claude\/(skills\/change\/[^`]+)`/)?.[1];
+    assert.ok(file, `${name}: ${lib.step(name)}`);
+    const text = readFileSync(join(HOOKS, "..", file), "utf8");
+    assert.match(text, new RegExp(`^#+ (?:\\d+\\. )?${name}$`, "m"), `${name} in ${file}`);
+  }
+});
+
 // reads.mjs, the nudge when an agent's reads go one per turn, fed a
 // PostToolUse call as Claude Code sends it in an agent, over that agent's
 // transcript beside its session's
@@ -5090,6 +5168,22 @@ describe("main-session", () => {
     assert.equal(readFileSync(join(both.repo, "home/.claude/CLAUDE.md"), "utf8"), "rules\nmore rules\n");
   });
 
+  // an agent's compaction fires SessionStart with `agent_id` (2.1.332)
+  test("an agent gets no main-session.md: nothing when sound, the warning alone when damaged", () => {
+    const { repo, home } = dotfiles();
+    const run = () =>
+      runHook("main-session", { hook_event_name: "SessionStart", session_id: "s", agent_id: "a1", agent_type: "builder", cwd: home, source: "compact" }, { env: { ...process.env, HOME: home } });
+    assert.equal(run().stdout, "");
+    writeFileSync(join(repo, "home/.claude/CLAUDE.md"), "");
+    const { systemMessage, hookSpecificOutput } = JSON.parse(run().stdout);
+    assert.match(systemMessage, /^WARNING: this session started with ~\/\.claude\/CLAUDE\.md empty, /);
+    assert.equal(
+      hookSpecificOutput.additionalContext,
+      "The session-start check of ~/.dotfiles found the damage below. Put it first in your report, with its git commands, " +
+        `for the main session to put to the user; run none of them yourself.\n\n${systemMessage}`,
+    );
+  });
+
   test("runs beside an emptied lib.mjs (a stop can empty any file in ~/.claude/hooks)", () => {
     const hooks = scratchDir();
     for (const file of ["main-session.mjs", "main-session.md"]) copyFileSync(join(HOOKS, file), join(hooks, file));
@@ -5098,6 +5192,144 @@ describe("main-session", () => {
     writeFileSync(join(repo, "home/.claude/CLAUDE.md"), "");
     const ran = spawnSync(process.execPath, [join(hooks, "main-session.mjs")], { input: "{}", encoding: "utf8", env: { ...process.env, HOME: home } });
     assert.match(JSON.parse(ran.stdout).systemMessage, /^WARNING: this session started with ~\/\.claude\/CLAUDE\.md empty, /);
+  });
+});
+
+// skills-back.mjs at a compaction, and steps.mjs's restoresOf under it, fed
+// transcripts in the shapes Claude Code 2.1.332 writes: a compact_boundary
+// row, then attachment rows (a file read before it, the skills invoked,
+// each cut at 20,000 characters), then the calls after it
+describe("skills-back", () => {
+  const T = "2026-12-04T10:00:00.000Z";
+  const call = (name, input) => ({ type: "assistant", timestamp: T, message: { content: [{ type: "tool_use", id: "t", name, input }] } });
+  const boundary = { type: "system", subtype: "compact_boundary", timestamp: T, compactMetadata: { trigger: "auto", preTokens: 160000, durationMs: 60000 } };
+  const summary = { type: "user", isCompactSummary: true, timestamp: T, message: { content: "This session is being continued … <command-name>/testing</command-name>" } };
+  const skills = (named) => ({
+    type: "attachment",
+    timestamp: T,
+    attachment: {
+      type: "invoked_skills",
+      skills: Object.entries(named).map(([name, cut]) => ({ name, path: `userSettings:${name}`, content: cut ? "# Head\n\n[... skill content truncated for compaction; use Read on the skill path if you need the full text]" : "# Head\n" })),
+    },
+  });
+  const file = (filename) => ({ type: "attachment", timestamp: T, attachment: { type: "file", filename, content: { type: "text" }, displayPath: filename } });
+  const typed = (command) => ({ type: "user", timestamp: T, message: { content: `<command-name>/${command}</command-name>\n<command-message>${command}</command-message>` } });
+
+  // the hook's words for Claude after `rows` (a main session's transcript,
+  // or with `agent`, that agent's beside it), under a scratch HOME; null for none
+  const back = (rows, { agent } = {}) => {
+    const home = scratchDir();
+    const session = join(home, ".claude/projects/p/s.jsonl");
+    const path = agent ? steps.agentTranscript(session, agent) : session;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    const ran = runHook("skills-back", { hook_event_name: "SessionStart", source: "compact", transcript_path: session, ...(agent && { agent_id: agent, agent_type: "builder" }) }, { env: { ...process.env, HOME: home } });
+    assert.equal(ran.status, 0, ran.stderr);
+    if (!ran.stdout) return null;
+    const { hookSpecificOutput } = JSON.parse(ran.stdout);
+    assert.equal(hookSpecificOutput.hookEventName, "SessionStart");
+    return { text: hookSpecificOutput.additionalContext, home };
+  };
+
+  test("an agent's transcript: each skill loaded, and the step file of each read last", () => {
+    const step = (file) => `/elsewhere/.claude/skills/${file}`;
+    const rows = [
+      call("Skill", { skill: "change" }),
+      call("Skill", { skill: "ui" }),
+      call("Read", { file_path: step("change/survey.md") }),
+      call("Read", { file_path: step("change/review.md") }),
+      call("Read", { file_path: step("ui/design.md") }),
+      call("Read", { file_path: step("ui/SKILL.md") }),
+    ];
+    assert.equal(
+      back(rows, { agent: "a1" }).text,
+      "Before this compaction you loaded the `change` and `ui` skills. Before your next step, invoke again with the Skill tool each one that isn't whole in your context now " +
+        '(missing, or ending "[... skill content truncated"). You were working from /elsewhere/.claude/skills/change/review.md and ' +
+        "/elsewhere/.claude/skills/ui/design.md: read each again unless it's whole in your context.",
+    );
+  });
+
+  test("the main session's transcript; nothing said when no skill was loaded and no step file read", () => {
+    assert.equal(back([call("Read", { file_path: "/h/notes.md" }), boundary, summary]), null);
+    assert.equal(back([]), null);
+    assert.equal(
+      back([call("Skill", { skill: "ui" })]).text,
+      'Before this compaction you loaded the `ui` skill. If it isn\'t whole in your context now (missing, or ending "[... skill content truncated"), invoke it again with the Skill tool before your next step.',
+    );
+  });
+
+  test("a step file under ~ is shown from ~", () => {
+    const home = scratchDir();
+    const session = join(home, ".claude/projects/p/s.jsonl");
+    mkdirSync(dirname(session), { recursive: true });
+    const rows = [call("Read", { file_path: join(home, ".claude/skills/change/build.md") }), boundary, summary];
+    writeFileSync(session, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const ran = runHook("skills-back", { hook_event_name: "SessionStart", source: "compact", transcript_path: session }, { env: { ...process.env, HOME: home } });
+    assert.equal(
+      JSON.parse(ran.stdout).hookSpecificOutput.additionalContext,
+      "You were working from ~/.claude/skills/change/build.md: read it again unless it's whole in your context.",
+    );
+  });
+
+  test("after an earlier compaction: a slash command its re-attachment names counts as loaded", () => {
+    const rows = [
+      typed("mattpocock-skills:retro"),
+      typed("compact"),
+      call("Skill", { skill: "change" }),
+      boundary,
+      skills({ change: true, "mattpocock-skills:retro": false }),
+      call("Read", { file_path: "/h/.claude/skills/change/review.md" }),
+      call("Bash", { command: "ls" }),
+    ];
+    assert.equal(
+      back(rows).text,
+      "Before this compaction you loaded the `mattpocock-skills:retro` and `change` skills. Before your next step, invoke again with the Skill tool each one that isn't whole in your context now " +
+        '(missing, or ending "[... skill content truncated"). You were working from /h/.claude/skills/change/review.md: read it again unless it\'s whole in your context.',
+    );
+  });
+
+  test("restoresOf: each compaction's skills, a call before any re-attachment meaning none came back, and those loaded again", () => {
+    const restores = steps.restoresOf([
+      typed("testing"),
+      call("Skill", { skill: "change" }),
+      call("Read", { file_path: "/h/.claude/skills/change/survey.md" }),
+      boundary,
+      summary,
+      // no invoked_skills row: the call after it says none came back
+      call("Bash", { command: "ls" }),
+      call("Skill", { skill: "change" }),
+      boundary,
+      file("/h/.claude/skills/change/survey.md"),
+      skills({ change: true, testing: false }),
+      boundary,
+    ]);
+    assert.deepEqual(
+      restores.map(({ steps: files, ...restore }) => ({ ...restore, steps: [...files] })),
+      [
+        { invoked: ["testing", "change"], read: [], lost: [{ name: "testing", how: "gone" }, { name: "change", how: "gone" }], again: ["change"], followed: true, steps: [["change", ["/h/.claude/skills/change/survey.md"]]] },
+        { invoked: ["testing", "change"], read: [], lost: [{ name: "change", how: "cut" }], again: [], followed: false, steps: [] },
+        { invoked: ["testing", "change"], read: [], lost: null, again: [], followed: false, steps: [["change", ["/h/.claude/skills/change/survey.md"]]] },
+      ],
+    );
+  });
+
+  // skills-prune's change review (F10), 2026-12-04: a ux-reviewer, with no
+  // Skill tool, reads the `ui` skill's files, and none of 10 had it back
+  test("a skill loaded by reading its SKILL.md: every file of it read is named, and it's lost unless re-attached", () => {
+    const ui = (file) => `/h/.claude/skills/ui/${file}`;
+    const read = [ui("SKILL.md"), ui("examples.md"), ui("design.md"), ui("examples.md")].map((file_path) => call("Read", { file_path }));
+    assert.equal(
+      back(read, { agent: "a1" }).text,
+      "You were working from /h/.claude/skills/ui/SKILL.md, /h/.claude/skills/ui/examples.md and /h/.claude/skills/ui/design.md: read each again unless it's whole in your context.",
+    );
+    const restores = steps.restoresOf([...read, boundary, call("Read", { file_path: ui("SKILL.md") }), boundary, file(ui("SKILL.md")), call("Bash", { command: "ls" })]);
+    assert.deepEqual(
+      restores.map(({ read: by, lost, again, steps: files }) => ({ by, lost, again, files: [...files] })),
+      [
+        { by: ["ui"], lost: [{ name: "ui", how: "gone" }], again: ["ui"], files: [["ui", [ui("SKILL.md"), ui("examples.md"), ui("design.md")]]] },
+        { by: ["ui"], lost: [], again: [], files: [["ui", [ui("examples.md"), ui("design.md")]]] },
+      ],
+    );
   });
 });
 

@@ -80,6 +80,7 @@ import {
   RULED,
   rulingOn,
   stateFile,
+  step,
   stillHead,
   unquote,
   unreadSince,
@@ -141,7 +142,7 @@ const notesOpen = (cwd, work) => {
   const notes = readFileSync(file, "utf8").split(/^(?=[-*] )/m).filter((note) => /^[-*] fact:/.test(note));
   const open = notes.filter((note) => !/^\s+(?:done|dropped):\s*\S/m.test(note));
   if (!open.length) return null;
-  return `${work.branch} has ${open.length} doc note(s) the doc curator hasn't written yet (${file}): run the doc-curator agent on the branch (the \`change\` skill's Review, before round 1), which commits the docs' changes and marks each note \`done: <sha>\` or \`dropped: <why>\`.`;
+  return `${work.branch} has ${open.length} doc note(s) the doc curator hasn't written yet (${file}): run the doc-curator agent on the branch (${step("Review")}, before round 1), which commits the docs' changes and marks each note \`done: <sha>\` or \`dropped: <why>\`.`;
 };
 
 // the PR body's labelled parts (the `change` skill's PR body step), in its
@@ -419,8 +420,8 @@ const criticalReview = (cwd, work) =>
 // a review not ready, in words for a turn-down
 const otherNotReady = (other, branch) =>
   other.path.includes("/ux-review-")
-    ? `The PR body has **Before / after:**, so ${branch} needs its UX review, and it isn't ready (${other.reason}), with output ${other.path}: run the \`ux-reviewer\` agent as the \`change\` skill's Review step says.`
-    : `${branch}'s critical review (${other.path}) isn't ready (${other.reason}): finish it as the \`change\` skill's Review step says.`;
+    ? `The PR body has **Before / after:**, so ${branch} needs its UX review, and it isn't ready (${other.reason}), with output ${other.path}: run the \`ux-reviewer\` agent as ${step("Review")} says.`
+    : `${branch}'s critical review (${other.path}) isn't ready (${other.reason}): finish it as ${step("Review")} says.`;
 
 // the reviews whose findings the body closes: the change review's, the
 // critical review's, and with Before / after (or once it exists) the UX
@@ -477,11 +478,11 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
   if (why) return why;
   const owing = reviews.filter((one) => owedOf(one, section, transcript) > 0);
   if (owing.length)
-    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (the \`change\` skill's Review); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
+    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (${step("Review")}); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
   if (found.sha) {
     const unnamed = unreadSince(cwd, found.sha);
     if (unnamed.length)
-      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (the \`change\` skill's Review).`;
+      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (${step("Review")}).`;
   }
   return notesOpen(cwd, work);
 };
@@ -525,7 +526,7 @@ const createGate = (command, hidden, match, input) => {
   const found = review(cwd, work, input);
   if (!found.ok)
     return turnDownCreate(
-      `The change review for ${work.branch} isn't ready (${found.reason}). Run the change-reviewer agent as the \`change\` skill's Review step says, with output ${found.path}. Answer each finding in the PR's Change section, then open the PR. (This checked ${work.branch}, checked out in ${cwd} when the command started.)`,
+      `The change review for ${work.branch} isn't ready (${found.reason}). Run the change-reviewer agent as ${step("Review")} says, with output ${found.path}. Answer each finding in the PR's Change section, then open the PR. (This checked ${work.branch}, checked out in ${cwd} when the command started.)`,
     );
 
   // the body comes from its file beside the review, is in the skill's
@@ -534,13 +535,13 @@ const createGate = (command, hidden, match, input) => {
   const heredoc = heredocInto(command, input.cwd, body, match.index);
   if (!command.includes(body) || (heredoc === undefined && !existsSync(body)))
     return turnDownCreate(
-      `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as the \`change\` skill's PR body step says.`,
+      `Write the PR body for ${work.branch} to ${body} and open the PR with \`--body-file ${body}\`, as ${step("PR body")} says.`,
     );
   if (draft) return;
   const { problems, section, seen } = shapeOf(heredoc ?? readFileSync(body, "utf8"), cwd);
   if (problems.length)
     return turnDownCreate(
-      `The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}.`,
+      `The PR body (${body}) isn't in the shape ${step("PR body")} gives: ${problems.join("; ")}.`,
     );
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDownCreate(why);
@@ -603,8 +604,8 @@ const flat = (text) => text.replace(/\r\n/g, "\n").trim();
 // edited onto the PR, and notReady. --undo puts a PR back in draft, which
 // waits for nothing
 const readyGate = (command, hidden, match, input) => {
-  const step = stepOf(command, hidden, match, input);
-  const { args, bare } = step;
+  const call = stepOf(command, hidden, match, input);
+  const { args, bare } = call;
   if (/(?:^|\s)--undo(?=\s|$)/.test(args)) return;
 
   // The gate reads the reviews and notes of the PR's branch where it's
@@ -614,8 +615,8 @@ const readyGate = (command, hidden, match, input) => {
   // that work from any folder, as an agent's shell starts in its session's
   // on every call: agents read "bare, as its own command" as no `cd`, and
   // stopped (2026-11-26, doc-lookups)
-  const number = !step.elsewhere && args.trim().match(/^#?(\d+)$/)?.[1];
-  const where = bare ? { cwd: step.cwd } : number ? prCheckout(step.cwd, number) : {};
+  const number = !call.elsewhere && args.trim().match(/^#?(\d+)$/)?.[1];
+  const where = bare ? { cwd: call.cwd } : number ? prCheckout(call.cwd, number) : {};
   if (!where.cwd)
     return turnDown(
       `Run \`gh pr ready <number>\` from a checkout of the PR's repo, or \`cd <the PR's own checkout> && gh pr ready\`, as one command: the gate checks the reviews and doc notes of the PR's branch where it's checked out (\`git worktree list\` names each), so it takes no PR named another way (a URL, -R, --repo, GH_REPO)${where.why ? `; here ${where.why}` : ""}.`,
@@ -630,7 +631,7 @@ const readyGate = (command, hidden, match, input) => {
   const found = review(cwd, work, input);
   if (!found.ok)
     return turnDown(
-      `The change review for ${work.branch} isn't ready (${found.reason}), with output ${found.path}: finish it as the \`change\` skill's Review step says, then mark the PR ready.`,
+      `The change review for ${work.branch} isn't ready (${found.reason}), with output ${found.path}: finish it as ${step("Review")} says, then mark the PR ready.`,
       "ready",
     );
 
@@ -640,11 +641,11 @@ const readyGate = (command, hidden, match, input) => {
   const body = stateFile(cwd, "pr-body", work.key);
   const edit = `Then \`gh pr edit${number ? ` ${number}` : ""} --body-file ${body}\`, as its own command.`;
   if (!existsSync(body))
-    return turnDown(`Write the PR body for ${work.branch} to ${body}, as the \`change\` skill's PR body step says. ${edit}`, "ready");
+    return turnDown(`Write the PR body for ${work.branch} to ${body}, as ${step("PR body")} says. ${edit}`, "ready");
   const text = readFileSync(body, "utf8");
   const { problems, section, seen } = shapeOf(text, cwd);
   if (problems.length)
-    return turnDown(`The PR body (${body}) isn't in the shape the \`change\` skill's PR body step gives: ${problems.join("; ")}. ${edit}`, "ready");
+    return turnDown(`The PR body (${body}) isn't in the shape ${step("PR body")} gives: ${problems.join("; ")}. ${edit}`, "ready");
   const why = unclosedAll(cwd, work, found, body, section, seen, input.transcript_path);
   if (why) return turnDown(`${why} ${edit}`, "ready");
   const posted = prField(cwd, number, "body");

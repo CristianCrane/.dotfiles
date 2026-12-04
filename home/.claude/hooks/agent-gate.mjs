@@ -31,7 +31,7 @@
 // session's folder, not the change's checkout.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -41,7 +41,7 @@ const OWED_BY = {
   "ux-review": ["ux-review"],
   "critical-review": ["review", "ux-review", "critical-review"],
 };
-const RULE = "after the first look a reviewer comes back only to read fixes its own review marks `[recheck]`, the critical-reviewer any review's (the `change` skill's Review, 2026-11-26)";
+const RULE = `after the first look a reviewer comes back only to read fixes its own review marks \`[recheck]\`, the critical-reviewer any review's (${step("Review")}, 2026-11-26)`;
 
 // why this reviewer's pass isn't worth running, if it isn't
 const pastCap = (type, prompt) => {
@@ -54,7 +54,7 @@ const pastCap = (type, prompt) => {
   // design review briefed on one screen of the change's two)
   const map = out.kind === "ux-review-design" && out.path.replace("/ux-review-design-", "/paths-");
   if (map && existsSync(map) && !String(prompt).includes(map))
-    return `The change has a path map, ${map}: name it in the design review's prompt, so the review reads every state it maps, and one no shot shows is a finding (the \`change\` skill's Design review).`;
+    return `The change has a path map, ${map}: name it in the design review's prompt, so the review reads every state it maps, and one no shot shows is a finding (${step("Design review")}).`;
   const pass = passOf(out.path);
   // a critical plan pass reads the survey's Design as it is now, named in
   // its prompt for its header (L210), and runs again only on a Design
@@ -64,7 +64,7 @@ const pastCap = (type, prompt) => {
     const survey = out.path.replace("/critical-review-", "/survey-");
     const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : null;
     if (design && !new RegExp(`\\bdesign ${design}\\b`).test(String(prompt)))
-      return `A critical plan pass reads the survey's Design as it is now: name \`design ${design}\` in its prompt, for its header to record, so a Design changed after it is read again (the \`change\` skill's Plan review).`;
+      return `A critical plan pass reads the survey's Design as it is now: name \`design ${design}\` in its prompt, for its header to record, so a Design changed after it is read again (${step("Plan review")}).`;
     if (pass && (!design || pass.design === design))
       return `${out.path} holds the plan pass of ${design ? `this Design (design ${design})` : "the survey's Design"}, and a plan pass runs again only on a Design changed since; the critical review's next is its diff pass, which names \`mode: diff\` in its prompt.`;
     return;

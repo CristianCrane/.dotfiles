@@ -69,12 +69,13 @@
 //     or an agent's hand-back: `agent`; a message, by its `sender`)
 //   - message: a message mid-task: `sender` ("coordinator", "user"; none:
 //     its caller), no text
-//   - compaction: `ms`, `preTokens`; signal: a capture.mjs run's `kind`
+//   - compaction: `ms`, `preTokens`, and `skills` it lost when a call
+//     followed it (restoresOf: `name`, `how`, `again`); signal: a capture.mjs run's `kind`
 //     and `id`; skill: `name`; pr: `gh pr create|ready|edit`: `action`,
 //     `number`, and for a create the `repo` (owner/name) its URL names: an
 //     agent's cwd is its session's, not the PR's repo
-// - A single read is a step whose one call reads (`reads`): the change
-//   skill asks for a step's reads in one turn.
+// - A single read is a step whose one call reads (`reads`): reads.mjs asks
+//   for a step's reads in one turn.
 // - Docs: the Markdown its calls read (`docsOf`, or for a search, its
 //   result's lines, `docsFound`), each file's reads, the
 //   characters its results brought into the context, those characters
@@ -152,7 +153,7 @@ export const tokensOf = (usage) => ({
 // the context a message read: everything sent, cached or not
 export const contextOf = (tokens) => tokens.input + tokens.cacheRead + tokens.cacheWrite;
 
-// a step whose one call reads: the change skill asks for a step's reads in one turn
+// a step whose one call reads: reads.mjs asks for a step's reads in one turn
 export const single = (step) => step.calls.length === 1 && reads(step.calls[0]);
 
 // a transcript line of an assistant message with its tokens counted (Claude
@@ -175,10 +176,12 @@ const baseOf = (call, cwd) => {
   return command ? dirOf(command, masked(command), command.length, cwd) : cwd;
 };
 
-// absolute paths of the Markdown named, an agent's own files left out (`own`)
+// absolute paths of the Markdown named, an agent's own files left out
+// (`own`), and a skill's: its step files are the skill's text, read as the
+// skill says, as its SKILL.md comes by the Skill tool, which no doc count holds
 const markdown = (named, base) => {
   const paths = named.filter((path) => typeof path === "string" && path.endsWith(".md")).map((path) => resolve(base, path.replace(/^~(?=\/)/, homedir())));
-  return [...new Set(paths)].filter((path) => !own(path));
+  return [...new Set(paths)].filter((path) => !own(path) && !path.includes("/.claude/skills/"));
 };
 
 // the Markdown a call that reads names, each file as an absolute path
@@ -285,6 +288,96 @@ export const agentTranscripts = (since) => {
     }
   return found;
 };
+
+// how a skill re-attached after a compaction says it was cut: Claude Code
+// brings back each skill a conversation invoked, cut at 20,000 characters
+export const SKILL_CUT = "skill content truncated";
+// a .md in a skill's folder: the skill, and the file's name
+const SKILL_FILE = /\.claude\/skills\/([^/]+)\/([^/]+\.md)$/;
+const COMMAND = /<command-name>\/([^<\s]+)<\/command-name>/g;
+
+// What each compaction in a transcript's rows brought back of the skills
+// loaded before it, one entry per compaction, in order: `invoked`, those
+// skills loaded by the Skill tool, or a slash command typed once a
+// re-attachment names it a skill; `read`, those loaded by reading their
+// SKILL.md (an agent with no Skill tool, as the ux-reviewer reads the `ui`
+// skill), which come back only as a file; `lost`, each brought back cut
+// short or not at all ({ name, how: "cut" | "gone" }), null until a
+// re-attachment or a call follows it (a call first: none came back, as on
+// 2026-12-04, cause unknown); `steps`, each skill's files to read again
+// (skill to paths) not re-attached after it: for a skill read, every file
+// of it read, else the one read last (a step file, as the `change` skill's
+// build.md); `again`, the lost ones loaded again before the next
+// compaction; `followed`, whether a call came after it. skills-back.mjs
+// reads the last one, usage.mjs each.
+export const restoresOf = (rows) => {
+  const typed = (row) =>
+    row.type === "user" && !row.isCompactSummary
+      ? [typeof row.message?.content === "string" ? row.message.content : (row.message?.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("")]
+          .flatMap((text) => [...text.matchAll(COMMAND)].map(([, name]) => name))
+      : [];
+  // a slash command is a skill when some re-attachment names it (not /compact or /clear)
+  const skills = new Set(rows.flatMap((row) => (row.attachment?.type === "invoked_skills" ? (row.attachment.skills ?? []).map(({ name }) => name) : [])));
+  // each skill loaded, to how: "skill" (the Skill tool, a slash command) or "read"
+  const loaded = new Map();
+  const files = new Map();
+  const restores = [];
+  let current = null;
+  // what came back after the current compaction: skill to "cut" | "whole"
+  let back = new Map();
+  const lostOf = () => [...current.invoked, ...current.read].filter((name) => back.get(name) !== "whole").map((name) => ({ name, how: back.has(name) ? "cut" : "gone" }));
+  const again = (name) => current?.lost?.some((lost) => lost.name === name) && !current.again.includes(name) && current.again.push(name);
+  for (const row of rows) {
+    if (row.type === "system" && row.subtype === "compact_boundary") {
+      const how = (want) => [...loaded].filter(([, by]) => by === want).map(([name]) => name);
+      current = { invoked: how("skill"), read: how("read"), lost: null, steps: new Map([...files].map(([skill, paths]) => [skill, [...paths]])), again: [], followed: false };
+      restores.push(current);
+      back = new Map();
+      continue;
+    }
+    const attachment = row.attachment;
+    if (current && !current.followed && attachment?.type === "invoked_skills") {
+      for (const { name, content } of attachment.skills ?? []) back.set(name, String(content).includes(SKILL_CUT) ? "cut" : "whole");
+      current.lost = lostOf();
+    }
+    if (current && !current.followed && attachment?.type === "file") {
+      for (const [skill, paths] of current.steps) {
+        const left = paths.filter((path) => path !== attachment.filename);
+        if (left.length) current.steps.set(skill, left);
+        else current.steps.delete(skill);
+      }
+      const [, skill, name] = SKILL_FILE.exec(attachment.filename ?? "") ?? [];
+      if (name === "SKILL.md" && current.read.includes(skill)) {
+        back.set(skill, "whole");
+        current.lost = lostOf();
+      }
+    }
+    for (const name of typed(row)) if (skills.has(name)) loaded.set(name, "skill");
+    if (row.type !== "assistant") continue;
+    for (const part of row.message?.content ?? []) {
+      if (part.type !== "tool_use") continue;
+      // a call with no re-attachment before it: the compaction brought back none
+      if (current && !current.followed) current.lost ??= lostOf();
+      if (current) current.followed = true;
+      if (part.name === "Skill" && part.input?.skill) {
+        loaded.set(part.input.skill, "skill");
+        again(part.input.skill);
+      }
+      const [path, skill, name] = (part.name === "Read" && SKILL_FILE.exec(part.input?.file_path ?? "")) || [];
+      if (!path) continue;
+      const file = part.input.file_path;
+      // reading a SKILL.md loads its skill, or loads a lost one again
+      if (name === "SKILL.md") {
+        again(skill);
+        if (loaded.get(skill) === "skill") continue;
+        loaded.set(skill, "read");
+      }
+      if (loaded.get(skill) === "read") files.set(skill, [...new Set([...(files.get(skill) ?? []), file])]);
+      else files.set(skill, [file]);
+    }
+  }
+  return restores;
+};
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
 // any `gh pr` step, its verb; `happened` lists the ones that make or move a PR
 const PR_ANY = prStep("[a-z]+");
@@ -336,7 +429,8 @@ export const ROUND = [...REVIEWERS, "ux-reviewer", "doc-curator"];
 // matches is named by its first sentence, paths cut and a long one cut at
 // a word (at 80 characters with none to cut at), so a gate reworded later still reads as its own words.
 export const TURNED_DOWN = [
-  [/isn't in the shape the `change` skill's PR body step/, "the PR body's layout"],
+  // the step's words come from lib's step(), so the phrase holds its name alone
+  [/isn't in the shape .*PR body/, "the PR body's layout"],
   [/PR body's Change section .*doesn't (?:close|answer) every finding/s, "the PR body not closing every finding"],
   [/Write the PR body for \S+ to/, "opening the PR without its body file"],
   [/The PR's body on GitHub isn't /, "a PR whose body on GitHub wasn't its body file"],
@@ -647,6 +741,14 @@ export const callsOf = (rows, cost) => {
 // by kind of step, its stages' starts, and what happened.
 export const profileOf = (rows, cost) => {
   const { steps, moments, span } = callsOf(rows, cost);
+  // each compaction's lost skills, where the agent worked on after it
+  const restores = restoresOf(rows);
+  moments
+    .filter((moment) => moment.what === "compaction")
+    .forEach((moment, i) => {
+      const { lost, again, followed } = restores[i] ?? {};
+      if (followed && lost?.length) moment.skills = lost.map(({ name, how }) => ({ name, how, again: again.includes(name) }));
+    });
   const kinds = {};
   const started = new Map();
   const happened = [];

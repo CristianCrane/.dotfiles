@@ -130,7 +130,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, lock, projectOf, unread } from "./lib.mjs";
+import { context, flagsOf, git, githubOrigin, hook, jsonLines, lines, list, lock, projectOf, unread } from "./lib.mjs";
 import { agentTranscript, contextOf, counted, findingsOf, profileOfFile, ROUND, tokensOf } from "./steps.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
@@ -539,10 +539,47 @@ const turned = (items, waits = []) =>
     .sort((a, b) => b.n - a.n || Math.max(0, ...b.lost) - Math.max(0, ...a.lost))
     .map(({ about, n, lost, never }) => `${about} ${times(n)}${lost.length ? ` (retried after ${lost.map(duration).join(", ")})` : ""}${never ? `, ${never === n ? "" : `${never} `}never retried` : ""}`)
     .join("; ");
+// What `compactions` did to the skills loaded before them (each one's
+// `skills`, steps.mjs's profileOf), the compactions alike said once: "each
+// lost skills (4 cut `change` short, 3 didn't bring back `change` or
+// `testing`), never loaded again". Empty when none lost one (or the row was
+// recorded before compactions held `skills`)
+const skillsLost = (compactions) => {
+  const lossy = compactions.filter((item) => item.skills?.length);
+  if (!lossy.length) return "";
+  const named = (skills, and) => list(skills.map(({ name }) => `\`${name}\``), and);
+  const what = (skills) => {
+    const cut = skills.filter((skill) => skill.how === "cut");
+    const gone = skills.filter((skill) => skill.how === "gone");
+    return [cut.length && `cut ${named(cut)} short`, gone.length && `didn't bring back ${named(gone, "or")}`].filter(Boolean).join(" and ");
+  };
+  const alike = [...Map.groupBy(lossy, (item) => what(item.skills))];
+  const n = lossy.length;
+  const which = n === compactions.length ? (n === 1 ? "" : "each ") : `${n} of them `;
+  const lost = alike.length === 1 ? `${which}${alike[0][0]}` : `${which}lost skills (${alike.map(([text, list]) => `${list.length} ${text}`).join(", ")})`;
+  // again: compactions whose lost skills were all loaded again; some: some of them
+  const again = lossy.filter((item) => item.skills.every((skill) => skill.again)).length;
+  const some = lossy.filter((item) => item.skills.some((skill) => skill.again)).length - again;
+  const back =
+    again + some === 0
+      ? "never loaded again"
+      : again === n
+        ? n === 1 ? "loaded again after it" : "loaded again each time"
+        : again + some === n
+          ? !again ? `loaded again ${n === 1 ? "after it" : "each time"}, in part` : `loaded again each time (${some} in part)`
+          : `loaded again after ${again + some} of ${n}${some ? ` (${some} in part)` : ""}`;
+  return `${lost}, ${back}`;
+};
+
+// the passes "Review passes" groups a pass with: its reviewer's, and a
+// ux-reviewer's by what it looked at but shots
+const passKey = (item) => item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : "");
 // a review pass as its file's header names it, else by what it looked at:
-// a reviewer's own diff looks, round 1 then its rechecks (`nth`, from 1)
-const passName = (item, findings, nth) =>
-  findings?.label ?? (item.look === "diff" ? (nth === 1 ? "round 1" : `recheck ${nth - 1}`) : { plan: "plan", design: "design", paths: "path map", docs: "docs" }[item.look] ?? item.look);
+// its group's diff looks among `reviews`, round 1 then its rechecks
+const passName = (item, findings, reviews) => {
+  const nth = reviews.filter((one) => one.look === "diff" && passKey(one) === passKey(item)).indexOf(item) + 1;
+  return findings?.label ?? (item.look === "diff" ? (nth === 1 ? "round 1" : `recheck ${nth - 1}`) : { plan: "plan", design: "design", paths: "path map", docs: "docs" }[item.look] ?? item.look);
+};
 const found = (findings) => (findings ? (findings.ids.length ? plural(findings.ids.length, "finding") : "none") : "");
 
 // The record of what a workstream did, from each agent's latest steps row
@@ -686,12 +723,11 @@ const summary = (id, { agents, steps }) => {
       `${share(sumOf(work, "cost"))} of the cost, ${duration(sumOf(work, "ms"))}, ${byStage.length > 1 ? "most" : "all"} of it in ${byStage.slice(0, 2).map(([stage, cost]) => (byStage.length > 1 ? `${stage} (${share(cost)})` : stage)).join(" and ")}`,
   );
   const reviews = of("review");
-  const passes = [...Map.groupBy(reviews, (item) => item.reviewer + (item.reviewer === "ux-reviewer" && item.look !== "shots" ? ` ${item.look}` : ""))]
+  const passes = [...Map.groupBy(reviews, passKey)]
     .map(([key, list]) => {
-      const diffs = list.filter((item) => item.look === "diff");
       const named = list.map((item) => {
         const findings = steps.get(item.agent)?.findings;
-        return listed(passName(item, findings, diffs.indexOf(item) + 1), found(findings)).replace(", ", ": ");
+        return listed(passName(item, findings, list), found(findings)).replace(", ", ": ");
       });
       // a run of one name reads once with its count: "docs ×3", not "docs; docs; docs"
       const runs = named.reduce((acc, name) => (acc.at(-1)?.name === name ? acc.at(-1).n++ : acc.push({ name, n: 1 }), acc), []);
@@ -720,7 +756,7 @@ const summary = (id, { agents, steps }) => {
   const slipped = [...Map.groupBy(slips, (item) => item.about)].sort((a, b) => b[1].length - a[1].length).map(([about, list]) => `${about.replace(/\.$/, "")} ${times(list.length)}`).join("; ");
   add(null, plural(slips.length, "slip"), slips.length && slipped);
   const compactions = of("compaction");
-  add(null, plural(compactions.length, "compaction"), compactions.length && duration(sumOf(compactions, "ms")));
+  add(null, plural(compactions.length, "compaction"), compactions.length && [duration(sumOf(compactions, "ms")), skillsLost(compactions)].filter(Boolean).join("; "));
   const messages = of("message");
   add(null, plural(messages.length, "message", "messages") + " mid-task", messages.length && listed(`from ${[...new Set(messages.map((item) => (item.sender ? `the ${item.sender}` : "its caller")))].join(" and ")}`, afterPR(messages)));
   // a row recorded before 2026-12-02 calls a signal a lesson
@@ -729,9 +765,20 @@ const summary = (id, { agents, steps }) => {
   const prs = of("pr");
   add(null, "The PR", prs.length && [...Map.groupBy(prs, (item) => `${item.action} ${item.number ?? ""}`)].map(([, list]) => `${{ create: "opened", edit: "edited", ready: "marked ready" }[list[0].action]}${list[0].number ? ` #${list[0].number}` : ""}${list.length > 1 ? ` ${times(list.length)}` : ""}`).join(", "));
   const skills = of("skill");
-  add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => item.name))].join(", "));
+  add(null, "Skills loaded", skills.length && [...new Set(skills.map((item) => `\`${item.name}\``))].join(", "));
   const theirs = below.flatMap((agent) => (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : [])).filter((item) => item.what === "turned down");
   add(null, `Its agents were turned down ${times(theirs.length)}`, theirs.length && turned(theirs));
+  // each agent below by the name "Review passes" gives it, else its type
+  const whoIs = (agent) => {
+    const item = items.find((one) => one.agent === agent);
+    if (item?.what !== "review") return (DOING[agents.get(agent)?.type] ?? [`${agents.get(agent)?.type ?? "an"} agent`])[0];
+    return `${(DOING[passKey(item)] ?? [item.reviewer])[0]} (${passName(item, steps.get(agent)?.findings, reviews)})`;
+  };
+  const theirsLost = below
+    .map((agent) => [agent, (Array.isArray(steps.get(agent).happened) ? steps.get(agent).happened : []).filter((item) => item.what === "compaction")])
+    .filter(([, theirs]) => skillsLost(theirs))
+    .map(([agent, theirs]) => `${whoIs(agent)}: ${plural(theirs.length, "compaction")}, ${skillsLost(theirs)}`);
+  add(null, "Its agents lost skills at a compaction", theirsLost.join("; "));
 
   const ordered = [...bullets.filter(([cost]) => cost !== null).sort((a, b) => b[0] - a[0]), ...bullets.filter(([cost]) => cost === null)];
   return [

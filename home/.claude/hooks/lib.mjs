@@ -39,6 +39,10 @@ export const projectOf = (cwd) => {
 
 export const lines = (text) => text.split("\n").filter(Boolean);
 
+// "a", "a and b", "a, b and c" ("or" for `and`: "a or b")
+export const list = (items, and = "and") =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}`;
+
 // a JSONL file's text as its rows, and how many of its lines couldn't be
 // read (cut short by a crash, or a run of NULs, as a WSL crash leaves)
 export const jsonLines = (text) => {
@@ -389,6 +393,20 @@ export const stateFile = (cwd, kind, key) => {
 // one reader of them; designOf reads a block, not a line
 export const fieldOf = (text, label) => String(text ?? "").match(new RegExp(`^${label}:[ \\t]*(.*)$`, "m"))?.[1].trim();
 
+// the `change` skill's step a turn-down sends its reader to, by the step's
+// name ("Review"), with the file that holds it, so a reader whose skill a
+// compaction cut reads the step whole: the one place that names it, so a
+// step that moves is one edit (skills-prune's plan review, F2)
+const STEP_FILES = {
+  Survey: "survey.md",
+  "Plan review": "review.md",
+  "Design review": "review.md",
+  Build: "build.md",
+  Review: "review.md",
+  "PR body": "pr-body.md",
+};
+export const step = (name) => `the \`change\` skill's ${name} step (\`~/.claude/skills/change/${STEP_FILES[name]}\`)`;
+
 // a survey's Expected files, or null: `~14` and `14` alike
 export const expectedOf = (text) => Number(fieldOf(text, "Expected files")?.match(/^~?(\d+)/)?.[1]) || null;
 
@@ -527,7 +545,7 @@ const pastCap = (cwd, work, plan, found, pending) => {
   const rel = pending && relative(top, pending.path);
   const adds = pending && !files.has(rel) && !isDoc(top, rel) ? 1 : 0;
   if (files.size + adds <= cap) return null;
-  return `${work.branch} is past ${CAP}x the ${plan.files} files its plan review counted (${files.size + adds} with this edit, against ${cap}; ${plan.path}). Split it: commit what's built as its own PR, put the rest in an issue it links, and end with a report that says so; or redo the survey (${found.path}) with a new Expected files and run the change-reviewer on it in plan mode again, as the \`change\` skill's Build says`;
+  return `${work.branch} is past ${CAP}x the ${plan.files} files its plan review counted (${files.size + adds} with this edit, against ${cap}; ${plan.path}). Split it: commit what's built as its own PR, put the rest in an issue it links, and end with a report that says so; or redo the survey (${found.path}) with a new Expected files and run the change-reviewer on it in plan mode again, as ${step("Build")} says`;
 };
 
 // A doc sweep (the dotfiles' docs/process.md; .dotfiles#61 Q3, Q4): the
@@ -706,7 +724,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
       survey: found,
       missing: dictated
         ? `the survey for ${work.branch} is dictated, but ${dictated.why}. A dictated change is one Claude settings file the user named, that only makes Claude ask or refuse more, or sets the model or theme to a value the user named, each entry in the user's words; anything wider gets the full flow: a full survey (${found.path}) and its plan review (the change-reviewer agent in plan mode, output ${plan.path})`
-        : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as the \`change\` skill's Plan review step says, with survey ${found.path} and output ${plan.path}`,
+        : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as ${step("Plan review")} says, with survey ${found.path} and output ${plan.path}`,
     };
   }
   return { survey: found, missing: waits() };
@@ -810,7 +828,7 @@ export const designOwed = (cwd, key) => {
 const designMissing = (cwd, work) => {
   const owed = designOwed(cwd, work.key);
   if (!owed) return null;
-  return `the critical-reviewer reads the survey's Design (design ${owed.design}), as its Stakes isn't \`none\`: ${owed.why}. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${owed.design}\` in its prompt and its output ${owed.path}`;
+  return `the critical-reviewer reads the survey's Design (design ${owed.design}), as its Stakes isn't \`none\`: ${owed.why}. Run it in plan mode, as ${step("Plan review")} says, with \`design ${owed.design}\` in its prompt and its output ${owed.path}`;
 };
 
 // A change a person sees waits for its design review (L226; the `change`
@@ -831,7 +849,7 @@ const designReviewMissing = (cwd, work) => {
   const reader = existsSync(path) && seenBy(readFileSync(path, "utf8"));
   const review = stateFile(cwd, "ux-review-design", work.key);
   if (!reader || existsSync(review)) return null;
-  return `the survey for ${work.branch} says a person sees this change (Seen by: ${reader}), and its design review isn't written: run the ux-reviewer on the design before its code, as the \`change\` skill's Design review says, its output ${review}. If no person sees it, the survey says \`Seen by: none\``;
+  return `the survey for ${work.branch} says a person sees this change (Seen by: ${reader}), and its design review isn't written: run the ux-reviewer on the design before its code, as ${step("Design review")} says, its output ${review}. If no person sees it, the survey says \`Seen by: none\``;
 };
 
 // how a comment line starts: `#` in HASH files, `//` in SLASHES files;

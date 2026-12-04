@@ -22,7 +22,7 @@ A screen is called by its `##` name in the screen map, in every doc, and a new s
 
 ## A note
 
-Agents write notes in the shape the `change` skill's Build gives (`~/.claude/skills/change/SKILL.md`): a fact in one sentence, its evidence, kind and doc, and for a decision the user's words and what it rules out. You mark each one you've handled, on a line of its own under it: `  done: <sha>` or `  dropped: <why>`. A PR can't leave draft while one is unmarked (review-gate).
+Agents write notes in the shape the `change` skill's Build gives (`~/.claude/skills/change/build.md`): a fact in one sentence, its evidence, kind and doc, and for a decision the user's words and what it rules out. You mark each one you've handled, on a line of its own under it: `  done: <sha>` or `  dropped: <why>`. A PR can't leave draft while one is unmarked (review-gate).
 
 ## Each note
 
