@@ -763,7 +763,9 @@ const userCallsMissing = (cwd, work, found, input) => {
 // being past the plan. A plan header naming no design was written before
 // L210 and can't show what it read, so it owes nothing: on 2026-12-04 one
 // such pass (empire-cleaning's money-lint) would have held a build running
-// then for a pass with no change shown
+// then for a pass with no change shown. reviewer-gate turns down a plan
+// header without one since (round 1's F10), so this ends once prune-merged
+// removes the worktrees, and their git dirs, of the reviews written before
 export const designOf = (survey) => {
   const block = survey.match(/^Design:[^\n]*(?:\n(?:[ \t][^\n]*|))*/m)?.[0] ?? "";
   return createHash("sha1").update(flat(block)).digest("hex").slice(0, 7);

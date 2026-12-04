@@ -1473,6 +1473,17 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   }
   for (const file_path of [join(repo, "b.txt"), join(claude, "review-feature.md"), join(root, "x.log")])
     assert.match(run({ file_path, content: "x" }), new RegExp(`^The critical-reviewer writes only its review and its tests' patch .*, and files in its own folder, ${own}\\. `), file_path);
+  // a plan pass's header records the Design it read, by Write or Edit
+  // (round 1's F10: one without it turned off L210's wait and cap)
+  const review = join(claude, "critical-review-feature.md");
+  const design = lib.designOf("Change: x\n");
+  const NO_DESIGN = new RegExp(`^A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line`);
+  assert.match(run({ file_path: review, content: "# Critical review: feature @ abc1234, plan, 1 to recheck\n" }), NO_DESIGN);
+  assert.equal(run({ file_path: review, content: `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n` }), "");
+  assert.equal(run({ file_path: review, content: "# Critical review: feature @ abc1234, diff, 1 to recheck\n" }), "", "a diff pass names no design");
+  writeFileSync(review, `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n## Findings\n`);
+  assert.match(run({ file_path: review, old_string: `, design ${design}`, new_string: "" }), NO_DESIGN, "an Edit that drops it");
+  assert.equal(run({ file_path: review, old_string: "## Findings", new_string: "## Findings\nC1. a" }), "", "an Edit below the header");
   // with no scratch folder, it says so, and names no folder
   const bare = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", tool_input: { command: "pnpm test" } });
   const said = JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason;

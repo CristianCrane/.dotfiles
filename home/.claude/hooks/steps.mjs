@@ -344,6 +344,7 @@ export const TURNED_DOWN = [
   [/prompt names no output path/, "a review briefed with no output path"],
   [/holds the plan pass of /, "a second plan pass of the critical review on the same Design"],
   [/The change has a path map, .*: name it in the design review's prompt/s, "a design review briefed without the path map"],
+  [/A critical plan pass's header records the Design it read/, "a critical plan pass's header without its Design"],
   [/A critical plan pass reads the survey's Design as it is now/,"a critical plan pass that didn't name the Design it reads"],
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],

@@ -42,10 +42,10 @@
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
 // a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
 // either.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { deny, hook, inGitDir, inside, ownScratch } from "./lib.mjs";
+import { deny, designOf, hook, inGitDir, inside, ownScratch } from "./lib.mjs";
 import { notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
@@ -73,6 +73,28 @@ const ownReview = (path) => besideSurvey(path, /^(?:plan-review|review)-(.+)\.md
 const criticalOwns = (path, input) => {
   const own = ownScratch(input);
   return besideSurvey(path, /^critical-review-(.+)\.(?:md|patch)$/) || Boolean(own && inside(resolve(path), own));
+};
+
+// why a write of a critical review can't go as it is: a plan pass's
+// header records the Design it read (`design <hash>`), which the edit
+// gate's wait and agent-gate's one plan pass per Design read (L210). A
+// header without it read as one written before L210, so a reviewer's slip
+// turned both off without a word (round 1's F10). Its first line as the
+// Write or Edit leaves it
+const criticalHeader = (path, input) => {
+  const file = resolve(path);
+  if (!/^critical-review-.+\.md$/.test(basename(file))) return;
+  const { content, old_string, new_string = "", replace_all } = input.tool_input ?? {};
+  let text = content;
+  if (text === undefined && old_string !== undefined) {
+    const now = existsSync(file) ? readFileSync(file, "utf8") : "";
+    text = replace_all ? now.split(old_string).join(new_string) : now.replace(old_string, () => new_string);
+  }
+  const head = String(text ?? "").split("\n", 1)[0];
+  if (!/,\s*plan\b/.test(head) || /\bdesign [0-9a-f]{7}\b/.test(head)) return;
+  const survey = join(dirname(file), basename(file).replace(/^critical-review-/, "survey-"));
+  const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : "<the hash in your prompt>";
+  return `A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line (\`# Critical review: <branch> @ <short sha>, plan, design ${design}, <n> to recheck\`), as critical-reviewer.md's Output says. The edit gate and the next plan pass read it.`;
 };
 
 // commands that act only on the paths in their words, wherever they run
@@ -236,6 +258,7 @@ const HELD = {
   },
   "critical-reviewer": {
     owns: criticalOwns,
+    checks: criticalHeader,
     writes: (input) => {
       const own = ownScratch(input);
       return `its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)${own ? `, and files in its own folder, ${own}` : ""}`;
@@ -268,7 +291,10 @@ hook((input) => {
   const { command, file_path, notebook_path } = input.tool_input ?? {};
   const path = file_path ?? notebook_path;
   if (path !== undefined) {
-    if (held.owns(path, input)) return;
+    if (held.owns(path, input)) {
+      const why = held.checks?.(path, input);
+      return why ? deny(why) : undefined;
+    }
     return deny(`${name} writes only ${held.writes(input)}. ${path} isn't one. Put anything else you'd note in that file itself.${SCRIPT.test(path) ? ` ${SCAN}` : ""}`);
   }
   if (command === undefined) return;
