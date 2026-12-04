@@ -580,8 +580,9 @@ export const userTyped = (transcript, quote) => userMessages(transcript).some((t
 // dictated survey's quote is): the author's word alone ended a `[recheck]`
 // finding with no fix and no reader (review-gate's round 1 F30)
 export const RULED = "ruled by the user";
+const wordsOf = (ruling) => ruling.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
 export const userRuled = (line, transcript) => {
-  const words = line.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
+  const words = wordsOf(line);
   try {
     return Boolean(words && transcript && userTyped(transcript, words));
   } catch {
@@ -689,15 +690,35 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
 // whose first line the plan or critical review marks `[the user's]` holds
 // the build until the user rules on it, in words they typed in this
 // session (userRuled): a line of the survey, or of the review's own for
-// it, carries `ruled by the user: "<their words>"` after its id (rulingOn). The
-// ids still open in each review, by path. What it can't hold: an answer
-// the user gave in another session, which they say again here
+// it, carries `ruled by the user: "<their words>"` after its id (rulingOn).
+// A ruling checked so is kept, its words' hash by review and id, in a
+// state file beside the survey (`rulings-<key>.md`), so a later session
+// takes the same words without the user saying them again (round 1's
+// F14: only this session's transcript is read, and searching every
+// session's, 4.2G here, won't fit a hook's 10 s); new words are checked
+// again. The file goes with the worktree's git dir, as the survey does.
+// The ids still open in each review, by path
 export const USERS = "[the user's]";
 export const userCallsOpen = (cwd, key, transcript) => {
   const surveyPath = stateFile(cwd, "survey", key);
   const survey = existsSync(surveyPath) ? lines(readFileSync(surveyPath, "utf8")) : [];
-  const ruled = (id) => (line) => userRuled(rulingOn(line, id) ?? "", transcript);
-  return [
+  const keptPath = stateFile(cwd, "rulings", key);
+  let kept = {};
+  try {
+    kept = JSON.parse(readFileSync(keptPath, "utf8"));
+  } catch {}
+  const before = JSON.stringify(kept);
+  const ruled = (kind, id) => (line) => {
+    const ruling = rulingOn(line, id) ?? "";
+    const words = wordsOf(ruling);
+    if (!words) return false;
+    const hash = createHash("sha1").update(flat(words)).digest("hex").slice(0, 12);
+    if (kept[`${kind} ${id}`] === hash) return true;
+    if (!userRuled(ruling, transcript)) return false;
+    kept[`${kind} ${id}`] = hash;
+    return true;
+  };
+  const open = [
     ["plan-review", "F"],
     ["critical-review", "C"],
   ].flatMap(([kind, letter]) => {
@@ -707,16 +728,26 @@ export const userCallsOpen = (cwd, key, transcript) => {
     const ids = idsOf(text, letter).filter(
       (id) =>
         findingLine(text, id).includes(USERS) &&
-        !findingLines(text, id).some(ruled(id)) &&
-        !survey.some(ruled(id)),
+        !findingLines(text, id).some(ruled(kind, id)) &&
+        !survey.some(ruled(kind, id)),
     );
-    return ids.length ? [{ path, ids }] : [];
+    // the ids the survey holds a ruling on that no check here took: words
+    // typed in a session before rulings were kept, or changed since
+    const unheard = ids.filter((id) => survey.some((line) => wordsOf(rulingOn(line, id) ?? "")));
+    return ids.length ? [{ path, ids, unheard }] : [];
   });
+  try {
+    if (JSON.stringify(kept) !== before) writeFileSync(keptPath, JSON.stringify(kept));
+  } catch {}
+  return open;
 };
 const userCallsMissing = (cwd, work, found, input) => {
   const open = userCallsOpen(cwd, work.key, input.transcript_path);
   if (!open.length) return null;
   const named = open.map(({ path, ids }) => `${ids.join(", ")} in ${path}`).join("; ");
+  const unheard = open.flatMap(({ unheard }) => unheard);
+  if (unheard.length)
+    return `the survey (${found.path}) holds a ruling on ${unheard.join(", ")}, marked \`${USERS}\`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here, as they typed them, and the edit goes through. If they were never the user's words, end your phase and report each call with what each answer would do`;
   return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do; the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
 };
 

@@ -1980,7 +1980,8 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
   assert.equal(edit(marked, stateFile(marked.repo, "survey", BRANCH)), null, "the survey's own edit goes through");
   assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
-  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), HELD, "a ruling the user never typed");
+  const UNHEARD = /^Before this edit, the survey \(.*survey-feature\.md\) holds a ruling on F1, marked `\[the user's\]`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here/;
+  assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), UNHEARD, "a ruling the user never typed");
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
   assert.match(edit(setUp({ survey: `Plan review: F1 taken. F2 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling after F2 on F1's line is F2's alone (round 1's F9)");
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
@@ -1990,6 +1991,15 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
     null,
     "the review's own line for it",
   );
+  // a ruling checked once is kept: a later session takes the same words,
+  // and checks new ones (round 1's F14)
+  const kept = setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: RULING });
+  assert.equal(edit(kept), null, "checked in the session the user typed it");
+  const later = { repo: kept.repo, transcript: join(scratchDir(), "later.jsonl") };
+  writeFileSync(later.transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: "carry on" } })}\n`);
+  assert.equal(edit(later), null, "a later session takes the kept ruling");
+  write(kept.repo, "survey", `Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\nPlan review: F1 ruled by the user: "drop the old price now"\n`);
+  assert.match(edit(later), UNHEARD, "new words are checked again");
   const critical = setUp({ plan: "F1. [recheck] a — a.ts\n", critical: "C1. [the user's] shown, sure: refunds go to the old card — a.ts\nC2. shown, sure: a double charge — a.ts\n" });
   assert.match(edit(critical), /^Before this edit, the user rules on C1 in \/.*\/critical-review-feature\.md, each marked/, "a critical review's, C2 not held");
   assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
