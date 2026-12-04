@@ -24,14 +24,18 @@
 // curator and the background pass, and the inbox keeps what comes in
 // meanwhile.
 //
-// A process review's report (agents/process-reviewer.md) goes in whole:
+// A report goes in whole:
 //
 //   node ~/.claude/hooks/capture.mjs --report <path>
 //
-// one cost signal per cause, `source: review`, its note the cause's line
-// and where it is, its proposal the cause's Fix, its project the report's
-// `Project:` line. The main session runs it as it starts the curator's
-// fast path on the report, so the reviewer writes nothing but its report.
+// one cost signal per cause, its note the cause's line and where it is,
+// its proposal the cause's Fix, its project the report's `Project:` line,
+// its source the report's heading: `# Process review: <owner/repo>#<n>, …`
+// (agents/process-reviewer.md; `review`; the main session runs it as it
+// starts the curator's fast path on the report, so the reviewer writes
+// nothing but its report), or `# Repeated work: …` (repeats.mjs --save's
+// table, a script that may be broken, and agents/repeats-finder.md's
+// proposals, a job to name; `repeats`).
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -47,7 +51,7 @@ const USAGE = [
   "proposed: <what Claude proposed or did>",
   "note: <context>",
   "EOF",
-  "   or: node ~/.claude/hooks/capture.mjs --report <a process review's report>",
+  "   or: node ~/.claude/hooks/capture.mjs --report <a process review's report, or a Repeated work file>",
 ].join("\n");
 
 const { values } = flagsOf("capture", USAGE, {
@@ -103,20 +107,23 @@ if (values.report !== undefined) {
     process.exit(1);
   }
   const project = report.match(/^Project:\s*(\S+)/m)?.[1];
-  const work = report.match(/^# Process review: (\S+?),/m)?.[1];
+  // the heading names the source, and how each signal's note says where it came from
+  const heading = report.match(/^# (Process review|Repeated work): (.+)$/m);
+  const work = heading?.[1] === "Process review" ? heading[2].match(/^(\S+?),/)?.[1] : heading?.[2].trim();
+  const [source, from] = heading?.[1] === "Process review" ? ["review", `process review of ${work}`] : ["jobs", `repeated work, ${work}`];
   const causes = causesOf(report);
   const wrong = [
     !project && "a Project: line",
-    !work && "a `# Process review: <owner/repo>#<n>, <title>` heading",
+    !work && "a `# Process review: <owner/repo>#<n>, <title>` or `# Repeated work: <what>` heading",
     !causes.length && "causes under ## Causes, each `<k>. **<cause>**`",
   ].filter(Boolean);
   if (wrong.length) {
-    console.error(`capture: the report needs ${wrong.join(", ")} (agents/process-reviewer.md, What you write).`);
+    console.error(`capture: the report needs ${wrong.join(", ")} (agents/process-reviewer.md, What you write; agents/repeats-finder.md).`);
     process.exit(1);
   }
   const ids = causes.map(
     ({ k, cause, fix }) =>
-      capture({ project, source: "review", kind: "cost", said: "", proposed: fix, note: `${cause} (process review of ${work}, cause ${k}: ${values.report})` }).id,
+      capture({ project, source, kind: "cost", said: "", proposed: fix, note: `${cause} (${from}, cause ${k}: ${values.report})` }).id,
   );
   console.log(`captured ${ids.length} cost signals (${ids.join(", ")}) in ${inbox} (${count()} there now)`);
   process.exit(0);

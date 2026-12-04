@@ -57,6 +57,7 @@ import { fileURLToPath } from "node:url";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
+import { cost } from "./usage.mjs";
 
 const HOOKS = dirname(fileURLToPath(import.meta.url));
 const BRANCH = "feature";
@@ -1339,6 +1340,23 @@ test("reviewer-gate: the process-reviewer writes only its report, and runs only 
   assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), /^The process-reviewer runs only commands that read: /);
 });
 
+// the repeated-work labeller and finder, held as the process-reviewer is:
+// each writes only its output under ~/.claude/process/repeats (a labeller
+// that could write the jobs file could fit the rules to its labels)
+test("reviewer-gate: the repeats-labeller and repeats-finder write only under the repeats folder", () => {
+  const home = scratchDir();
+  for (const [agent_type, what] of [["repeats-labeller", "labels"], ["repeats-finder", "proposals"]]) {
+    const run = (tool_input) => {
+      const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type, tool_input }, { env: { ...process.env, HOME: home } });
+      return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+    };
+    assert.equal(run({ file_path: join(home, ".claude/process/repeats/labels-2026-12-02/holdout/labels-pr-1.json"), content: "x" }), "");
+    for (const path of [".claude/hooks/repeats-jobs.json", ".claude/process/inbox.jsonl", ".claude/process/repeats"])
+      assert.match(run({ file_path: join(home, path), content: "x" }), new RegExp(`^The ${agent_type} writes only its ${what}: the path you were given, under .*\\.claude/process/repeats\\. `), path);
+    assert.match(run({ command: "node ~/.claude/hooks/capture.mjs --report x.md" }), new RegExp(`^The ${agent_type} runs only commands that read: `));
+  }
+});
+
 // reviewer-gate holds the ux-reviewer to its review: a ux-review-*.md in
 // a git dir's claude/ folder, which needn't exist yet (a prototype's
 // branch has no survey), and nothing else (the old gate let every call
@@ -1492,6 +1510,35 @@ test("capture --report: one signal per cause of a process review", () => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /^capture: the report needs a Project: line /);
   assert.equal(readFileSync(inbox, "utf8").split("\n").filter(Boolean).length, 2);
+  // the repeats-finder's proposals (and repeats.mjs --save's table) go in
+  // the same way, their source jobs
+  writeFileSync(
+    report,
+    [
+      "# Repeated work: proposals 2026-12-09",
+      "",
+      "Project: dotfiles",
+      "",
+      "## Causes",
+      "",
+      "1. **Take screenshots for a PR: 30 runs in 9 agents, 2.1M weighted, built by hand**",
+      "   Description: from the first pr:shots run to the table in the body",
+      "   Episodes: agent a1: pnpm pr:shots ·",
+      "   Fix: name it in repeats-jobs.json and label it",
+    ].join("\n"),
+  );
+  const finder = capture();
+  assert.equal(finder.status, 0, finder.stderr);
+  const proposal = JSON.parse(readFileSync(inbox, "utf8").split("\n").filter(Boolean).at(-1));
+  assert.deepEqual(
+    { source: proposal.source, project: proposal.project, proposed: proposal.proposed, note: proposal.note },
+    {
+      source: "jobs",
+      project: "dotfiles",
+      proposed: "name it in repeats-jobs.json and label it",
+      note: `Take screenshots for a PR: 30 runs in 9 agents, 2.1M weighted, built by hand (repeated work, proposals 2026-12-09, cause 1: ${report})`,
+    },
+  );
 });
 
 // user-words.mjs gives a starting ux-reviewer the user's own words from
@@ -3328,6 +3375,19 @@ describe("usage", () => {
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
+  // its CLI runs only as the main module (repeats.mjs imports it), and
+  // agents run it through ~/.claude/hooks, a symlink to the hooks folder,
+  // where a guard on argv[1] once ran nothing (.dotfiles#65)
+  test("the CLI runs through a symlinked hooks folder, and importing it runs nothing", () => {
+    const linked = join(scratchDir(), "hooks");
+    symlinkSync(HOOKS, linked);
+    const env = { ...process.env, HOME: scratchDir() };
+    const ran = spawnSync(process.execPath, [join(linked, "usage.mjs"), "--record", "nobody"], { encoding: "utf8", env });
+    assert.equal(ran.stdout, "No steps recorded for agent nobody.\n");
+    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(join(linked, "usage.mjs"))}).then((usage) => console.log(typeof usage.cost, typeof usage.ledger, typeof usage.short))`], { encoding: "utf8", env });
+    assert.equal(imported.stdout, "function function function\n");
+  });
+
   // usage.mjs and the modules it imports in a dotfiles-shaped tree, whose
   // docs/token-review.md is the log the hook reads
   test("--hook at SessionStart: says once a week, at a main session's startup, that the review is due", () => {
@@ -3631,8 +3691,6 @@ describe("steps", () => {
     }));
   const result = (id, minute) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id }] } });
   const told = (minute) => ({ type: "user", timestamp: at(minute), message: { content: "<task-notification>" } });
-  // weighed as usage.mjs does, cache reads at 0.05 and output at 5
-  const cost = (t) => t.cacheRead * 0.05 + t.output * 5 + t.input + t.cacheWrite * 1.25;
 
   test("reads: the usage audit's rule, word for word", () => {
     for (const [name, input, read] of [
@@ -4826,5 +4884,142 @@ describe("git hooks", () => {
     assert.match(ran.stderr, /^settings-format: home\/\.claude\/settings\.json: not valid JSON/m);
     assert.match(ran.stderr, /^pre-commit: .* so nothing was committed$/m);
     assert.equal(git(repo, "rev-list", "--count", "HEAD"), "1");
+  });
+});
+
+// repeats.mjs (docs/process.md, Repeated work): a call reduced keeps no
+// text an agent typed; a job's episodes by its rules; the kept labels
+// meet the bar; the digest groups a run by the program it spent most on
+describe("repeats", async () => {
+  const repeats = await import("./repeats.mjs");
+  const [PR, PROVE] = ["branch to ready PR", "prove a change"].map((name) => repeats.JOBS.find((job) => job.name === name));
+  // calls as steps.mjs's callsOf hands them over (with factsOf's facts), one a step, each costing 10
+  const callsOf = (list) =>
+    list.map(([name, input, more = {}], i) => {
+      const call = { name, input, ...more };
+      return repeats.reduce({ ...call, ...steps.factsOf(call) }, `${i + 1}.1`, 10);
+    });
+  const bash = (command, kind, more = {}) => ["Bash", { command }, { kind, ...more }];
+
+  test("a call keeps only listed words, flags without values, and shapes", () => {
+    const [call] = callsOf([bash(`curl -H "Authorization: Bearer sk-live-1234" --data=hunter2 https://jen.example/clients/maria-lopez.json && echo 'Maria owes 120'`, "other bash")]);
+    assert.equal(call.words, "curl -H · --data <.json> && echo ·");
+    for (const secret of ["sk-live", "hunter2", "jen", "maria", "Maria", "120"]) assert.doesNotMatch(JSON.stringify(call), new RegExp(secret));
+    const [write] = callsOf([["Write", { file_path: "/home/jen/clients/maria-lopez.md", content: "Maria" }, { kind: "edits" }]]);
+    assert.deepEqual(write.files, [".md"]);
+    assert.doesNotMatch(JSON.stringify(write), /maria|Maria|jen/);
+    // a value glued to a flag is no flag; a head, the one field the fixture
+    // keeps of a command, holds listed words alone
+    const [glued] = callsOf([bash("mysql -pHunter2 -Upostgres --maria-lopez && -v1060 x", "other bash")]);
+    assert.doesNotMatch(glued.words, /Hunter2|postgres|1060/);
+    const { words, ...kept } = glued;
+    assert.doesNotMatch(JSON.stringify(kept), /Hunter2|postgres|maria|1060/);
+    assert.deepEqual(glued.heads, []);
+  });
+
+  test("a program has one head, however its flags or package manager run it", () => {
+    const heads = (command) => repeats.headsOf(repeats.wordsOf(command));
+    for (const [command, head] of [
+      ["git -C /w/repo push -u origin b", "git push"],
+      ["gh -R owner/repo pr view 12", "gh pr"],
+      ["pnpm --filter @empire-cleaning/web test:change schedule", "pnpm test:change"],
+      ["pnpm --workspace-concurrency 1 test", "pnpm test"],
+      ["pnpm vitest run a.test.ts", "vitest"],
+      ["pnpm exec vitest run", "vitest"],
+      ["npx vitest", "vitest"],
+      ["pnpm tsc --noEmit", "tsc"],
+      ["pnpm prettier --write .", "prettier --write"],
+      ["node --permission --allow-fs-read=* ~/.claude/hooks/usage.mjs --record a1", "node usage.mjs"],
+      ["git diff main -- test", "git diff"],
+      ["node --test --test-name-pattern x change-hooks.test.mjs", "node --test"],
+      ["pnpm --filter @empire-cleaning/web run check", "pnpm check"],
+    ])
+      assert.deepEqual(heads(command), [head], command);
+  });
+
+  test("a PR episode needs its body written or a PR opened: a push alone is none", () => {
+    assert.deepEqual(repeats.episodesOf(callsOf([bash("git push -u origin feature", "git"), bash("gh pr view 12 --json state", "CI")]), PR), []);
+    const calls = callsOf([
+      bash("git push -u origin feature", "git"),
+      ["Write", { file_path: "/s/pr-body-feature.md" }, { kind: "edits" }],
+      bash("gh pr create --draft --body-file /s/pr-body-feature.md", "CI", { refused: "The PR body doesn't close F2" }),
+      bash("gh pr create --draft --body-file /s/pr-body-feature.md", "CI"),
+      bash("git commit -m fix", "git"),
+      bash("gh pr ready 12", "CI"),
+      bash("gh pr view 12", "CI"),
+    ]);
+    const [episode, ...rest] = repeats.episodesOf(calls, PR);
+    assert.deepEqual(rest, []);
+    // the commit inside isn't its call; a ready ends it
+    assert.deepEqual(episode.members, ["1.1", "2.1", "3.1", "4.1", "6.1"]);
+    assert.equal(episode.cost, 50);
+    assert.equal(episode.turnedDown, 1);
+  });
+
+  test("a proof starts at a test or check, takes no CI, and ends at the commit", () => {
+    const calls = callsOf([
+      bash("git status", "git"),
+      bash("pnpm test:change schedule", "tests"),
+      bash("gh run watch 99", "CI"),
+      bash("pnpm typecheck", "checks"),
+      bash("git commit -m change", "git"),
+      bash("pnpm lint", "checks"),
+    ]);
+    assert.deepEqual(
+      repeats.episodesOf(calls, PROVE).map((episode) => episode.members),
+      [["2.1", "4.1"], ["6.1"]],
+    );
+  });
+
+  test("a job's starts can be its members marked start", () => {
+    const job = { name: "j", members: [{ heads: "vitest", start: true }, { heads: "tail" }], idle: 5 };
+    const calls = callsOf([bash("tail -5 a.log", "reading"), bash("pnpm vitest", "tests"), bash("tail -5 a.log", "reading")]);
+    assert.deepEqual(repeats.episodesOf(calls, job).map((episode) => episode.members), [["2.1", "3.1"]]);
+  });
+
+  test("labels whose labeller can't be found are turned down, the folder given relative", () => {
+    const home = scratchDir();
+    const folder = join(home, "labels");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "calls.json"), JSON.stringify({ agents: [{ id: "a1", type: "builder", calls: callsOf([bash("pnpm vitest", "tests")]) }] }));
+    writeFileSync(join(folder, "labels-prove.json"), JSON.stringify({ job: "prove a change", agents: [{ agent: "a1", episodes: [{ calls: ["1.1"] }] }] }));
+    const ran = spawnSync(process.execPath, [join(HOOKS, "repeats.mjs"), "--score", "labels"], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
+    assert.match(ran.stdout, /^turned down labels-prove\.json: no labeller's transcript/m);
+    assert.doesNotMatch(ran.stdout, /prove a change/);
+  });
+
+  test("the kept labels meet the bar for each job, in all and in each proof set", () => {
+    const fixtures = JSON.parse(readFileSync(join(HOOKS, "fixtures/repeats-labels.json"), "utf8"));
+    // a month's re-label set (<YYYY-MM>) is read by the weekly review, a
+    // month below the bar being its finding, not a red build (token-review.md step 7)
+    for (const job of repeats.JOBS)
+      for (const set of [undefined, "tune", "holdout", "confirm"]) {
+        const score = repeats.scoreOf(fixtures, job, set);
+        if (score.agents) assert.ok(repeats.meets(score), `${job.name} (${set ?? "all"}): ${JSON.stringify({ caught: score.caught, extras: score.extras, cost: score.cost })}`);
+      }
+    // it keeps no words, which no rule matches on, and its heads hold only
+    // listed words, a hook's file name and headOf's two flags (D43)
+    assert.ok(fixtures.agents.every((agent) => agent.calls.every((call) => call.words === undefined)));
+    const hooks = new Set(readdirSync(HOOKS));
+    const unsafe = fixtures.agents
+      .flatMap((agent) => agent.calls.flatMap((call) => call.heads ?? []))
+      .filter((head) => !head.split(" ").every((word) => repeats.listed(word) || hooks.has(word) || ["--test", "--write"].includes(word)));
+    assert.deepEqual([...new Set(unsafe)], []);
+  });
+
+  test("the digest groups a run by the program it spent most on, and says what its groups reach", () => {
+    const agents = ["a1", "a2", "a3"].map((id) => ({
+      id,
+      type: "builder",
+      calls: [
+        { at: "1.1", tool: "Bash", kind: "git", status: "ok", words: "git fetch", heads: ["git fetch"], cost: 5 },
+        { at: "2.1", tool: "Bash", kind: "other bash", status: "ok", words: "pnpm install", heads: ["pnpm install"], cost: 50 },
+        { at: "3.1", tool: "Bash", kind: "git", status: "ok", words: "git worktree", heads: ["git worktree"], cost: 5 },
+      ],
+    }));
+    const digest = repeats.digestOf(agents, { jobs: [] });
+    assert.match(digest, /^## 1\. pnpm install$/m);
+    assert.doesNotMatch(digest, /^## 2\./m);
+    assert.match(digest, /These groups hold 180 of the 180 weighted/);
   });
 });

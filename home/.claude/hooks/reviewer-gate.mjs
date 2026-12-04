@@ -1,6 +1,7 @@
 // The change-reviewer reads, and writes its review: nothing else (and the
-// curator, the process-reviewer and the ux-reviewer, each of which writes
-// only its own output; the critical-reviewer, below: HELD). In
+// curator, the process-reviewer, the ux-reviewer and the repeated-work
+// labeller and finder, each of which writes only its own output; the
+// critical-reviewer, below: HELD). In
 // empire-cleaning#374 it ran vitest in the author's checkout while the
 // author's quick tests ran there, and 36 of theirs failed; its file's "use
 // Bash for reading only" didn't hold it (CristianCrane/.dotfiles#17). Its
@@ -192,6 +193,7 @@ const criticalRuns = (command, input) => {
 // (Capture)
 const CURATOR = join(homedir(), ".claude/process/curator");
 const REVIEWS = join(homedir(), ".claude/process/reviews");
+const REPEATS = join(homedir(), ".claude/process/repeats");
 
 // whether a path is a file under `dir`
 const under = (dir) => (path) => {
@@ -214,6 +216,10 @@ const HELD = {
   },
   curator: { owns: under(CURATOR), writes: () => `its output: the path you were given, under ${CURATOR}` },
   "process-reviewer": { owns: under(REVIEWS), writes: () => `its report: the path you were given, under ${REVIEWS}` },
+  // the repeated-work proof's labeller and the weekly finder
+  // (process.md, Repeated work)
+  "repeats-labeller": { owns: under(REPEATS), writes: () => `its labels: the path you were given, under ${REPEATS}` },
+  "repeats-finder": { owns: under(REPEATS), writes: () => `its proposals: the path you were given, under ${REPEATS}` },
   // a UX review (agents/ux-reviewer.md): of a change's design or
   // after-shots, or of a prototype, which has no survey, so none is asked
   // for beside it

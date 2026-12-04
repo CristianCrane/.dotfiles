@@ -29,6 +29,8 @@ For each signal, from the user's words first:
 
 A process review's run: its signals are one report's causes (`source: review`, each note naming the report under `~/.claude/process/reviews/`). Read the report whole, as its evidence is there; each cause you take is a fast-path proposal, put as one yes/no, and a cause it says came back after its fix landed is a repeat.
 
+Repeated work's signals (`source: jobs`, docs/process.md, Repeated work) are taken the same way, from the file each note names, read whole: a broken script's cause is a fix to that script; a proposed job is a yes/no on naming it in `hooks/repeats-jobs.json` and labelling it, judged on its 3 quoted episodes and its cost.
+
 Done when every signal is in a group or named noise.
 
 ## 3. Check every existing line (the history run, and whenever asked)
