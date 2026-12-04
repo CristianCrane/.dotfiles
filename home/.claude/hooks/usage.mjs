@@ -942,13 +942,14 @@ const churnCells = (period, book) => {
     return sorted.length ? `${Math.round(100 * sorted[Math.floor(sorted.length / 2)])}%` : "-";
   };
   const per = (key) => (churns.length ? (sumOf(churns, key) / churns.length).toFixed(1) : "-");
+  const atStakes = churns.filter((one) => one.atStakes);
   return [
     ["workstreams that opened a PR", String(churns.length)],
-    ["  share spent in the first review, median", median(churns.map((one) => one.firstLook))],
-    ["  share spent after it ended, median", median(churns.map((one) => one.after))],
-    ["  the same at stakes", median(churns.filter((one) => one.atStakes).map((one) => one.after))],
-    ["  late catches per workstream", per("lateCatches")],
-    ["  gate turn-downs per workstream", per("turnedDown")],
+    ["  share of their cost in the first review, median", median(churns.map((one) => one.firstLook))],
+    ["  share of their cost after it, median", median(churns.map((one) => one.after))],
+    ["    the same, at stakes (how many)", `${median(atStakes.map((one) => one.after))} (${atStakes.length})`],
+    ["  late catches each, mean", per("lateCatches")],
+    ["  gate turn-downs each, mean", per("turnedDown")],
   ];
 };
 
@@ -1046,7 +1047,9 @@ const week = (day) => {
   const [now] = measured;
   const head = ({ from, to }) => `${stamp(from).slice(0, 10)}..${stamp(later(to, -1)).slice(0, 10)}`;
   const first = messages.map((row) => row.at).sort()[0];
-  const types = Map.groupBy(now.rows, (row) => (row.agent ? (agents.get(row.agent)?.type ?? "unknown") : "main sessions"));
+  // the first steps row's start: churn has no workstream before it (U1)
+  const stepped = [...steps.values()].reduce((earliest, row) => (earliest && earliest <= new Date(row.from) ? earliest : new Date(row.from)), null);
+  const types =Map.groupBy(now.rows, (row) => (row.agent ? (agents.get(row.agent)?.type ?? "unknown") : "main sessions"));
   // each process review, with the agents it started: listed, not capped
   // (D47), so one far over the others shows beside them
   const reviews = costliest(workstreams(now.rows.filter((row) => row.agent && agents.get(lineage(agents, row.agent).at(-1))?.type === "process-reviewer"), book));
@@ -1067,9 +1070,10 @@ const week = (day) => {
     );
   });
   return [
-    `Week of ${head(periods[0])} beside the week before (${LEDGER}; weighted numbers are estimates, see usage.mjs's header):`,
+    `Week of ${head(periods[0])} beside the week before (weighted numbers are estimates: usage.mjs's header):`,
     ...columns([["", head(periods[0]), head(periods[1])], ...now.cells.map(([name], i) => [name, ...measured.map(({ cells }) => cells[i][1])])]),
     first && new Date(first) > periods[1].from && `The ledger's first row is ${stamp(first)}: the weeks before it read low.`,
+    stepped && stepped > periods[1].from && `The churn rows count only workstreams from ${stamp(stepped)}, when steps were first recorded.`,
     errors && `${plural(errors, "recording")} failed: the ledger's "error" rows say why.`,
     "",
     now.prs.why ? `Merged PRs: ${now.prs.why}` : `Merged PRs: ${[...now.prs.repos].map(([repo, n]) => `${repo} ${n}`).join(", ") || "none"}`,

@@ -3797,7 +3797,12 @@ describe("usage", () => {
     assert.deepEqual(cells["weighted per merged PR"], ["183k", "0"]);
     // no agent here opened a PR, so the churn rows have nothing to measure (the next test gives them some)
     assert.deepEqual(cells["workstreams that opened a PR"], ["0", "0"]);
-    assert.deepEqual(cells["share spent after it ended, median"], ["-", "-"]);
+    assert.deepEqual(cells["share of their cost after it, median"], ["-", "-"]);
+    assert.deepEqual(cells["the same, at stakes (how many)"], ["- (0)", "- (0)"]);
+    // the agents' steps were first recorded today, so the week before's churn starts there (U1), and a
+    // week whose week before starts after it says nothing of them
+    assert.match(ran.stdout, /^The churn rows count only workstreams from .*, when steps were first recorded\.$/m);
+    assert.doesNotMatch(week(["--week", "--since", day(8)]).stdout, /when steps were first recorded/);
     assert.match(ran.stdout, /^Merged PRs: o\/a 2, o\/b 1$/m);
     assert.match(ran.stdout, /^ {2}main s1 repo {2,}250k {2,}45\.5%$/m);
     assert.match(ran.stdout, /^ {2}change-reviewer {2,}175k {2,}31\.8% {2,}1$/m);
@@ -3872,11 +3877,13 @@ describe("usage", () => {
     // alone would read 100%); its late catches F2, U1, the CI commit and the one after a red check; its
     // one gate turn-down, not Claude Code's own
     assert.deepEqual(cells["workstreams that opened a PR"], ["2", "0"]);
-    assert.deepEqual(cells["share spent in the first review, median"], ["16%", "-"]);
-    assert.deepEqual(cells["share spent after it ended, median"], ["24%", "-"]);
-    assert.deepEqual(cells["the same at stakes"], ["24%", "-"]);
-    assert.deepEqual(cells["late catches per workstream"], ["2.0", "-"]);
-    assert.deepEqual(cells["gate turn-downs per workstream"], ["0.5", "-"]);
+    assert.deepEqual(cells["share of their cost in the first review, median"], ["16%", "-"]);
+    assert.deepEqual(cells["share of their cost after it, median"], ["24%", "-"]);
+    assert.deepEqual(cells["the same, at stakes (how many)"], ["24% (1)", "- (0)"]);
+    assert.deepEqual(cells["late catches each, mean"], ["2.0", "-"]);
+    assert.deepEqual(cells["gate turn-downs each, mean"], ["0.5", "-"]);
+    // the steps begin an hour ago, inside this week, so the week before's churn is said to start there (U1)
+    assert.match(ran.stdout, new RegExp(`^The churn rows count only workstreams from ${new Date(t(0)).toLocaleString("sv").slice(0, 16)}, when steps were first recorded\\.$`, "m"));
     // the record takes the phases together, each its own tree, the churn across them
     const record = JSON.parse(week(["--record", "p1,p2"]).stdout);
     assert.deepEqual(record.churn, { cost: 250, firstLook: 0.16, after: 0.24, lateCatches: 4, turnedDown: 1, atStakes: true });
