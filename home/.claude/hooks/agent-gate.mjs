@@ -31,7 +31,7 @@
 // session's folder, not the change's checkout.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { branchOf, checkoutOf, deny, designOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -72,7 +72,7 @@ const pastCap = (type, prompt) => {
   if (!pass) return;
   if (out.kind === "plan-review") {
     const survey = out.path.replace("/plan-review-", "/survey-");
-    const files = existsSync(survey) && Number(readFileSync(survey, "utf8").match(/^Expected files:\s*~?(\d+)/m)?.[1]);
+    const files = existsSync(survey) && expectedOf(readFileSync(survey, "utf8"));
     if (pass.files && files && files !== pass.files) return;
     return `${out.path} is written, and the plan review runs once: revise the survey for its findings, or give round 1 your case against one. A survey redone with a new Expected files (the 1.5x size cap) gets a plan pass of its own.`;
   }

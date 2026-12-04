@@ -384,12 +384,20 @@ export const stateFile = (cwd, kind, key) => {
   return path;
 };
 
+// a survey field's line by its label (`Stakes`, `Expected files`): what
+// follows the label's colon, trimmed, or undefined with no such line. The
+// one reader of them; designOf reads a block, not a line
+export const fieldOf = (text, label) => String(text ?? "").match(new RegExp(`^${label}:[ \\t]*(.*)$`, "m"))?.[1].trim();
+
+// a survey's Expected files, or null: `~14` and `14` alike
+export const expectedOf = (text) => Number(fieldOf(text, "Expected files")?.match(/^~?(\d+)/)?.[1]) || null;
+
 // whether the survey's `Stakes:` names money, sign-in or security (the
 // `change` skill, Survey); a survey with no such line (a dictated one)
 // isn't at stakes
 export const atStakes = (cwd, work) => {
   const path = stateFile(cwd, "survey", work.key);
-  const stakes = existsSync(path) ? readFileSync(path, "utf8").match(/^Stakes:\s*(.*)$/m)?.[1] : undefined;
+  const stakes = existsSync(path) ? fieldOf(readFileSync(path, "utf8"), "Stakes") : undefined;
   return stakes !== undefined && !/^none\b/.test(stakes);
 };
 
@@ -428,8 +436,7 @@ const survey = (cwd, key) => {
         : `\`${short[0]}\` could be ${short[1].length} files, such as \`${short[1][0]}\`: give the one you mean`;
     return { path, ok: false, fix };
   }
-  const expected = Number(text.match(/^Expected files:\s*~?(\d+)/m)?.[1]);
-  return { path, ok: true, expected: expected || null };
+  return { path, ok: true, expected: expectedOf(text) };
 };
 
 // the reviewers' files beside a survey, each absolute path in `text` (a
