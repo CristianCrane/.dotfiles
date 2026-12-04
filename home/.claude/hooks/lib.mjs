@@ -588,6 +588,11 @@ export const userRuled = (line, transcript) => {
     return false;
   }
 };
+// a line's ruling on finding `id`, from `ruled by the user` on: one that
+// follows `id` with no other finding's id between them, else null. A
+// survey answers its plan review on one line, and one ruling there closed
+// every id the line named (round 1's F9)
+export const rulingOn = (line, id) => line.match(new RegExp(`\\b${id}\\b(?:(?!\\b[FCU]\\d+\\b).)*?(${RULED}.*)$`))?.[1] ?? null;
 
 // null when the survey isn't dictated; else { holds: true }, or { why }:
 // the first limit the change is past. `pending` is the edit about to be
@@ -683,15 +688,15 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
 // 21M went on two stand-ins for answers the user then dropped): a finding
 // whose first line the plan or critical review marks `[the user's]` holds
 // the build until the user rules on it, in words they typed in this
-// session (userRuled): a line of the survey naming its id, or of the
-// review's own for it, carries `ruled by the user: "<their words>"`. The
+// session (userRuled): a line of the survey, or of the review's own for
+// it, carries `ruled by the user: "<their words>"` after its id (rulingOn). The
 // ids still open in each review, by path. What it can't hold: an answer
 // the user gave in another session, which they say again here
 export const USERS = "[the user's]";
 export const userCallsOpen = (cwd, key, transcript) => {
   const surveyPath = stateFile(cwd, "survey", key);
   const survey = existsSync(surveyPath) ? lines(readFileSync(surveyPath, "utf8")) : [];
-  const ruled = (line) => line.includes(RULED) && userRuled(line.slice(line.indexOf(RULED)), transcript);
+  const ruled = (id) => (line) => userRuled(rulingOn(line, id) ?? "", transcript);
   return [
     ["plan-review", "F"],
     ["critical-review", "C"],
@@ -702,8 +707,8 @@ export const userCallsOpen = (cwd, key, transcript) => {
     const ids = idsOf(text, letter).filter(
       (id) =>
         findingLine(text, id).includes(USERS) &&
-        !findingLines(text, id).some(ruled) &&
-        !survey.some((line) => new RegExp(`\\b${id}\\b`).test(line) && ruled(line)),
+        !findingLines(text, id).some(ruled(id)) &&
+        !survey.some(ruled(id)),
     );
     return ids.length ? [{ path, ids }] : [];
   });

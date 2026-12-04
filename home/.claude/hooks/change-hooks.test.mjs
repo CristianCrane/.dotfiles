@@ -484,6 +484,8 @@ const STATES = {
       owesRuled: [() => 'ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
       owesRuledUnsaid: [() => 'ruled by the user: "keep it as it stands"', "ship it"],
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
+      // one ruling after two ids closes the one just before it (round 1's F9)
+      owesRuledShared: [() => 'F2 too → ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
     }).map(([name, [closing, said]]) => [
       name,
       ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
@@ -932,6 +934,7 @@ const CASES = [
   // the author's word alone, or the user's unquoted, isn't their ruling
   ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
   ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
+  ["owesRuledShared", "gh pr ready", /F1: its ruling follows another finding's id on its line, so it closes that one/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
   ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["filedRecheck", "gh pr ready", /F1: `listed` and `filed in #<n>` close only a finding the review marks `\[polish\]`/],
@@ -1979,6 +1982,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.equal(edit(setUp({ plan: "F1. [recheck] a — a.ts\nF2. [polish] b → listed\n" })), null, "no mark, no hold");
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n` })), HELD, "a ruling the user never typed");
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
+  assert.match(edit(setUp({ survey: `Plan review: F1 taken. F2 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling after F2 on F1's line is F2's alone (round 1's F9)");
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
   assert.equal(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: `ok, ${RULING}, thanks` })), null, "the survey's line, in their words");
   assert.equal(

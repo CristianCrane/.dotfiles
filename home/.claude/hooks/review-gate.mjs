@@ -69,6 +69,7 @@ import {
   prStep,
   review,
   RULED,
+  rulingOn,
   stateFile,
   stillHead,
   unquote,
@@ -249,7 +250,9 @@ const unclosed = (cwd, section, id, review, transcript) => {
       return laterPass(review.path) ? null : "`listed` and `filed in #<n>` close only a later pass's `[polish]` (its header's `recheck <n>` or `pass <n>`), and the first look's are fixed: fix this one";
     }
     const word = wordOf(line);
-    if (word === RULED && userRuled(line, transcript)) return null;
+    if (word === RULED && userRuled(rulingOn(named, id) ?? "", transcript)) return null;
+    if (word === RULED && userRuled(line, transcript))
+      return "its ruling follows another finding's id on its line, so it closes that one: give each finding its own line, its ruling after its id";
     if (word === RULED && !words.includes(word))
       return "`ruled by the user:` closes it with the user's own words in quotes (`ruled by the user: \"<their words>\"`, 8 characters or more), as they typed them in this session, and the review's own word on it doesn't say it either";
     if (word && words.includes(word)) return null;
@@ -331,7 +334,7 @@ const owedOf = (one, section, transcript) => {
   const ruled = one.ids.filter((id) => {
     const line = findingLine(one.text, id);
     const open = owesRecheck(one, id) && (!line.includes("→") || /^(?:open|held|reopened)\b/.test(closingOf(line)));
-    return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(closingOf(named), transcript));
+    return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(rulingOn(named, id) ?? "", transcript));
   });
   return Math.max(0, one.toRecheck - ruled.length);
 };
