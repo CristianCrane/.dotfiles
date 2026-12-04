@@ -114,11 +114,13 @@ const catchUp = (dir, branch, theirs, done) => {
   return null;
 };
 
-hook(() => {
+// catches ~/.dotfiles up with origin's main: the line to say, or nothing
+// when there's nothing to do or say
+const catchUpDotfiles = () => {
   const dir = join(homedir(), ".dotfiles");
-  if (!existsSync(dir)) return;
+  if (!existsSync(dir)) return null;
   const held = join(git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"), "claude/catch-up.lock");
-  if (!lock(held)) return;
+  if (!lock(held)) return null;
   try {
     // offline, or beside another session's fetch: it goes as far as the last
     // fetch brought origin
@@ -132,11 +134,10 @@ hook(() => {
     const branch = theirs.slice("origin/".length);
     const was = git(dir, "rev-parse", "HEAD");
     const behind = Number(git(dir, "rev-list", "--count", `HEAD..${theirs}`));
-    if (!behind) return;
+    if (!behind) return null;
     const done = { staged: 0 };
     const stuck = catchUp(dir, branch, theirs, done);
-    if (stuck)
-      return { systemMessage: `~/.dotfiles is ${plural(behind, "commit")} behind ${theirs} and was left as it is: ${stuck}.` };
+    if (stuck) return `~/.dotfiles is ${plural(behind, "commit")} behind ${theirs} and was left as it is: ${stuck}.`;
     const now = git(dir, "rev-parse", "HEAD");
     const matched = done.staged ? ` (${plural(done.staged, "uncommitted file")} there already matched it)` : "";
     const nix = paths(git(dir, "diff", "--name-only", "--no-renames", "-z", was, now, "--", "*.nix", "flake.lock"));
@@ -146,10 +147,13 @@ hook(() => {
     const changed = [nix.length && `${nix.join(", ")} changed`, moved.length && `${moved.join(", ")} added or removed`].filter(Boolean);
     const count = nix.length + moved.length;
     const rebuild = count ? `; ${changed.join(", and ")}: run \`rebuild\` to apply ${count === 1 ? "it" : "them"}` : "";
-    return {
-      systemMessage: `~/.dotfiles caught up with ${theirs}: ${plural(behind, "commit")}, ${was.slice(0, 7)}..${now.slice(0, 7)}${matched}${rebuild}.`,
-    };
+    return `~/.dotfiles caught up with ${theirs}: ${plural(behind, "commit")}, ${was.slice(0, 7)}..${now.slice(0, 7)}${matched}${rebuild}.`;
   } finally {
     rmSync(held, { recursive: true, force: true });
   }
+};
+
+hook(() => {
+  const line = catchUpDotfiles();
+  return line && { systemMessage: line };
 });
