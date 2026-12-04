@@ -72,7 +72,7 @@
 // review runs; otherwise it reads two small files and prints nothing.
 //
 // It is also the status line (`--status`, settings.json's statusLine): the
-// model, how full the context is, its tokens, and the plan's two windows,
+// model, how full the context is, and the plan's two windows,
 // from the input Claude Code gives a status line
 // (code.claude.com/docs/en/statusline, Available data: `rate_limits`,
 // five_hour and seven_day, each a used_percentage and a resets_at in epoch
@@ -846,12 +846,12 @@ const lastKnown = (line) => {
 // number says it too, for a reader who can't tell the colours apart)
 const tinted = (text, used) => (used >= 90 ? `\x1b[31m${text}\x1b[0m` : used >= 75 ? `\x1b[33m${text}\x1b[0m` : text);
 
-// The status line: the model in cyan, how full the context is, its tokens,
-// and each of the plan's windows, its used % and when it resets in the
-// user's zone. The input has the windows from a session's first reply on;
-// before it, the line shows the last reading any session saved, as a fresh
-// session is when the user picks what to start, and a window with neither
-// (or reset since) is left off, with no placeholder. Input that can't be read still prints the
+// The status line: the model in cyan, how full the context is, and each of
+// the plan's windows, its used % and when it resets in the user's zone. The
+// input has the windows from a session's first reply on; before it, the line
+// shows the last reading any session saved, as a fresh session is when the
+// user picks what to start, and a window with neither (or reset since) is
+// left off, with no placeholder. Input that can't be read still prints the
 // line's frame and exits 1, as the jq one-liner this replaced did. The line
 // is printed before the reading is saved, and a save that fails costs only
 // the reading: the Tokens line then says the window has no reading, or has
@@ -864,7 +864,6 @@ const status = () => {
   } catch {}
   const context = input?.context_window;
   const model = input ? (input.model?.display_name ?? "unknown") : "";
-  const tokens = input ? (context?.total_input_tokens ?? 0) + (context?.total_output_tokens ?? 0) : "";
   // the last row, from the file's end: the status line runs after every
   // reply, and the file gains a row each time a window's used % moves
   let last = null;
@@ -881,7 +880,7 @@ const status = () => {
     })
     .join("");
   const ctx = wholeHalfEven(context?.used_percentage ?? 0);
-  process.stdout.write(`\x1b[36m${model}\x1b[0m | ${tinted(`ctx: ${ctx}%`, ctx)} | tokens: ${tokens}${windows}`);
+  process.stdout.write(`\x1b[36m${model}\x1b[0m | ${tinted(`ctx: ${ctx}%`, ctx)}${windows}`);
   if (!input) process.exitCode = 1;
   try {
     if (!row) return;

@@ -3155,14 +3155,15 @@ describe("usage", () => {
 
   // each line is what settings.json's jq one-liner printed for that input,
   // run under bash before --status replaced it (2026-11-11), but for the
-  // colour a context nearly full has since (2026-12-04)
+  // colour a context nearly full has since and the tokens dropped from it
+  // (2026-12-04: "remove", the user)
   test("--status: the status line the jq one-liner printed, input by input", () => {
     const { run } = scratch();
     const context = (used_percentage, total_input_tokens, total_output_tokens) => ({
       model: { id: "claude-opus-5-5", display_name: "Opus 5.5" },
       context_window: { used_percentage, total_input_tokens, total_output_tokens },
     });
-    const line = (model, used, tokens) => `\x1b[36m${model}\x1b[0m | ctx: ${used}% | tokens: ${tokens}`;
+    const line = (model, used) => `\x1b[36m${model}\x1b[0m | ctx: ${used}%`;
     for (const [input, stdout, status = 0] of [
       // a real input's fields (Claude Code 2.1.308)
       [
@@ -3170,21 +3171,21 @@ describe("usage", () => {
           model: { id: "claude-haiku-5-5", display_name: "Haiku 5.5" },
           context_window: { total_input_tokens: 47233, total_output_tokens: 4, context_window_size: 1000000, used_percentage: 5, remaining_percentage: 95 },
         },
-        line("Haiku 5.5", 5, 47237),
+        line("Haiku 5.5", 5),
       ],
       // a session's first input, before any reply
-      [{ model: { display_name: "Haiku 5.5" }, context_window: { total_input_tokens: 0, total_output_tokens: 0, used_percentage: null } }, line("Haiku 5.5", 0, 0)],
-      [{ model: {}, context_window: { used_percentage: null } }, line("unknown", 0, 0)],
-      [{}, line("unknown", 0, 0)],
-      [context(41.7, 1200, 345), line("Opus 5.5", 42, 1545)],
-      [context(2.49, 1, 1), line("Opus 5.5", 2, 2)],
+      [{ model: { display_name: "Haiku 5.5" }, context_window: { total_input_tokens: 0, total_output_tokens: 0, used_percentage: null } }, line("Haiku 5.5", 0)],
+      [{ model: {}, context_window: { used_percentage: null } }, line("unknown", 0)],
+      [{}, line("unknown", 0)],
+      [context(41.7, 1200, 345), line("Opus 5.5", 42)],
+      [context(2.49, 1, 1), line("Opus 5.5", 2)],
       // a half goes to the even number
-      [context(0.5, 1, 1), line("Opus 5.5", 0, 2)],
-      [context(2.5, 1, 1), line("Opus 5.5", 2, 2)],
-      [context(3.5, 1, 1), line("Opus 5.5", 4, 2)],
-      [context(100, 1234567, 7654321), "\x1b[36mOpus 5.5\x1b[0m | \x1b[31mctx: 100%\x1b[0m | tokens: 8888888"],
-      ["", line("", 0, ""), 1],
-      ["not json", line("", 0, ""), 1],
+      [context(0.5, 1, 1), line("Opus 5.5", 0)],
+      [context(2.5, 1, 1), line("Opus 5.5", 2)],
+      [context(3.5, 1, 1), line("Opus 5.5", 4)],
+      [context(100, 1234567, 7654321), "\x1b[36mOpus 5.5\x1b[0m | \x1b[31mctx: 100%\x1b[0m"],
+      ["", line("", 0), 1],
+      ["not json", line("", 0), 1],
     ]) {
       // text goes in as it is: stdin that isn't JSON
       const ran = typeof input === "string" ? run(["--status"], undefined, { input }) : run(["--status"], input);
@@ -3219,7 +3220,7 @@ describe("usage", () => {
     const nowhere = scratchDir();
     writeFileSync(join(nowhere, ".claude"), "a file where the folder would go");
     const ran = runHook("usage", { model: { display_name: "Opus 5.5" }, rate_limits: limits(6) }, { args: ["--status"], env: { ...process.env, HOME: nowhere } });
-    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0 | 5h: 6% (4:30 AM) | week: 71% (Sun 6:00 AM)");
+    assert.equal(ran.stdout, "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | 5h: 6% (4:30 AM) | week: 71% (Sun 6:00 AM)");
     assert.equal(ran.status, 0, ran.stderr);
   });
 
@@ -3227,7 +3228,7 @@ describe("usage", () => {
   // gives it, on a machine whose clock is UTC (2026-12-04)
   test("--status: the plan's windows, the 5-hour one first, each with its used % and when it resets in New York", () => {
     const { run } = scratch();
-    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 42% | tokens: 123456";
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 42%";
     const input = (rate_limits) => JSON.stringify({ model: { display_name: "Opus 5.5" }, context_window: { used_percentage: 42, total_input_tokens: 123000, total_output_tokens: 456 }, rate_limits });
     const window = (used_percentage, resets_at) => ({ used_percentage, resets_at });
     for (const [limits, windows] of [
@@ -3268,7 +3269,7 @@ describe("usage", () => {
   // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come
   test("--status: before a session's first reply, the windows show as the last reading saved, until they reset", () => {
     const { home, run } = scratch();
-    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0% | tokens: 0";
+    const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0%";
     const first = { model: { display_name: "Opus 5.5" }, context_window: { used_percentage: null, total_input_tokens: 0, total_output_tokens: 0 } };
     const saved = (...rows) => {
       mkdirSync(join(home, ".claude/usage"), { recursive: true });
