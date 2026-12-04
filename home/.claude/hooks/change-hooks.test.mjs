@@ -192,6 +192,11 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
 
+// a survey at stakes, and the hash of its Design a critical plan pass
+// records (L210)
+const AT_STAKES = "Change: x\nStakes: money: a refund\nDesign:\n  1. refund through the provider\n  2. record it on the Bill\nExpected files: 1\n  b.txt\n";
+const DESIGN = lib.designOf(AT_STAKES);
+
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -642,6 +647,12 @@ const STATES = {
       passDesign:{ "ux-review-design": "# UX review: feature @ abc1234, first pass, 1 to recheck\n" },
       passDesignDone: { "ux-review-design": "# UX review: feature @ abc1234, pass 2, 0 to recheck\n" },
       passCriticalPlan: { "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
+      // L210: a critical plan pass names the survey's Design it reads, and
+      // runs again only on one changed since
+      criticalFirst: { survey: AT_STAKES },
+      criticalSame: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, plan, design ${DESIGN}, 1 to recheck\n` },
+      criticalChanged: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, design 0000000, 1 to recheck\n" },
+      criticalUnnamed: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
     }).map(([name, files]) => [
       name,
       [
@@ -966,7 +977,16 @@ const CASES = [
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesignDone", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
   ["passCriticalPlan", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
-  ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass, which runs once/],
+  ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass of the survey's Design, and a plan pass runs again only on a Design changed since/],
+  ["criticalFirst", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`^A critical plan pass reads the survey's Design as it is now: name \`design ${DESIGN}\` in its prompt`)],
+  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
+  ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
+  ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalUnnamed", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
+  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
   // whatever the files, a reviewer's prompt names its output
   ["passPlanRedone", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
@@ -1921,6 +1941,34 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   const critical = setUp({ plan: "F1. [recheck] a — a.ts\n", critical: "C1. [the user's] shown, sure: refunds go to the old card — a.ts\nC2. shown, sure: a double charge — a.ts\n" });
   assert.match(edit(critical), /^Before this edit, the user rules on C1 in \/.*\/critical-review-feature\.md, each marked/, "a critical review's, C2 not held");
   assert.deepEqual(lib.userCallsOpen(critical.repo, BRANCH, critical.transcript).map(({ ids }) => ids), [["C1"]], "the pure check, for phase 2's scripts");
+});
+
+// L210: at stakes, edits wait for the critical plan pass of the survey's
+// Design as it is now; a diff pass ends the wait, the build being past
+test("survey-gate: at stakes, edits wait for the critical plan pass of the Design as it is now", () => {
+  const edit = (critical, survey = AT_STAKES) => {
+    const { repo } = scratchRepo();
+    write(repo, "survey", survey);
+    write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+    if (critical) write(repo, "critical-review", critical);
+    const ran = runHook("survey-gate", { tool_input: { file_path: join(repo, "b.txt"), content: "x\n" }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const owed = (why) =>
+    new RegExp(
+      `^Before this edit, the critical-reviewer reads the survey's Design \\(design ${DESIGN}\\), as its Stakes isn't \`none\`: ${why}\\. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${DESIGN}\` in its prompt and its output /.*/critical-review-feature\\.md\\. The edit goes through once that's written\\.$`,
+    );
+  assert.match(edit(), owed("it has no plan pass yet"));
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design ${DESIGN}, 1 to recheck\n`), null, "the plan pass of this Design");
+  assert.match(edit(`# Critical review: ${BRANCH} @ abc1234, plan, design 0000000, 1 to recheck\n`), owed("its plan pass read design 0000000, and the survey's Design has changed since"));
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, plan, 1 to recheck\n`), null, "a plan pass from before L210, its Design unknown");
+  assert.equal(edit(`# Critical review: ${BRANCH} @ abc1234, diff, 1 to recheck\n`), null, "a diff pass: the build is past the plan");
+  assert.equal(edit(null, AT_STAKES.replace(/^Stakes: .*$/m, "Stakes: none: no")), null, "not at stakes");
+  // the hash reads the Design block alone, its whitespace runs as one space
+  assert.equal(lib.designOf(AT_STAKES.replace("Expected files: 1", "Expected files: 3").replace("  1. refund", "    1.  refund")), DESIGN);
+  assert.notEqual(lib.designOf(AT_STAKES.replace("on the Bill", "on the Job")), DESIGN);
+  assert.notEqual(lib.designOf(AT_STAKES.replace("  2. record it on the Bill\n", "  2. record it on the Bill\n  3. email the client\n")), DESIGN);
 });
 
 // a prototype branch (the change skill's rule) skips the survey and the

@@ -10,6 +10,7 @@
 // routes, round after round (47b0a6c, 3b948a6, then 6442db7 took this
 // shape; the cases: change-hooks.test.mjs).
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -445,8 +446,10 @@ export const reviewFiles = (text) =>
 // a review file's first line, as the reviewer writes it (change-reviewer.md,
 // ux-reviewer.md, critical-reviewer.md, Output): the commit it read, which
 // pass it is (plan, round 1, recheck <n>, pass <n>), its `<r> to recheck`
-// (the fixes it still owes a look: the `change` skill's Review), and, for a
-// plan review, the survey's Expected files it read. The one reader of the
+// (the fixes it still owes a look: the `change` skill's Review), for a
+// plan review the survey's Expected files it read, and for a critical
+// plan pass the survey's Design it read (`design <hash>`: designOf). The
+// one reader of the
 // headers: review(), review-gate and agent-gate take them from it. Null
 // when there's no file
 export const passOf = (path) => {
@@ -462,6 +465,7 @@ export const passOf = (path) => {
     pass: number(/\bpass (\d+)\b/),
     toRecheck: number(/\b(\d+) to recheck\b/),
     files: number(/\b(\d+) expected files?\b/),
+    design: head.match(/\bdesign ([0-9a-f]{7})\b/)?.[1] ?? null,
   };
 };
 
@@ -656,7 +660,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
     };
   const plan = planReview(cwd, work.key);
   if (!plan.ok && docSweep(cwd, work, pending)) return { survey: found, missing: null };
-  const waits = () => userCallsMissing(cwd, work, found, input) ?? pastCap(cwd, work, plan, found, pending);
+  const waits = () => userCallsMissing(cwd, work, found, input) ?? designMissing(cwd, work) ?? pastCap(cwd, work, plan, found, pending);
   if (!plan.ok) {
     const dictated = dictatedHolds(cwd, work, input, pending);
     if (dictated?.holds) return { survey: found, missing: null };
@@ -704,6 +708,39 @@ const userCallsMissing = (cwd, work, found, input) => {
   if (!open.length) return null;
   const named = open.map(({ path, ids }) => `${ids.join(", ")} in ${path}`).join("; ");
   return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do; the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
+};
+
+// The Design a critical plan pass read (L210; empire-cleaning #601, where
+// a fix redesigned money code that no one read again until it was built):
+// the survey's `Design:` block, each run of whitespace one space, as the
+// first 7 hex of its sha1. The plan pass records it in its header
+// (`design <hash>`), so a Design changed after it is read again: agent-gate
+// lets one more plan pass through for it, and the edit gate waits for that
+// pass while the survey is at stakes (designOwed). The wait ends when the
+// pass's file is written, not when its call starts, so a call turned down
+// or cut short spends nothing; a diff pass's header ends it, the build
+// being past the plan. A plan header naming no design was written before
+// L210 and can't show what it read, so it owes nothing: on 2026-12-04 one
+// such pass (empire-cleaning's money-lint) would have held a build running
+// then for a pass with no change shown
+export const designOf = (survey) => {
+  const block = survey.match(/^Design:[^\n]*(?:\n(?:[ \t][^\n]*|))*/m)?.[0] ?? "";
+  return createHash("sha1").update(flat(block)).digest("hex").slice(0, 7);
+};
+export const designOwed = (cwd, key) => {
+  const surveyPath = stateFile(cwd, "survey", key);
+  if (!existsSync(surveyPath) || !atStakes(cwd, { key })) return null;
+  const design = designOf(readFileSync(surveyPath, "utf8"));
+  const path = stateFile(cwd, "critical-review", key);
+  const pass = passOf(path);
+  if (!pass) return { path, design, why: "it has no plan pass yet" };
+  if (!pass.plan || !pass.design || pass.design === design) return null;
+  return { path, design, why: `its plan pass read design ${pass.design}, and the survey's Design has changed since` };
+};
+const designMissing = (cwd, work) => {
+  const owed = designOwed(cwd, work.key);
+  if (!owed) return null;
+  return `the critical-reviewer reads the survey's Design (design ${owed.design}), as its Stakes isn't \`none\`: ${owed.why}. Run it in plan mode, as the \`change\` skill's Plan review says, with \`design ${owed.design}\` in its prompt and its output ${owed.path}`;
 };
 
 // how a comment line starts: `#` in HASH files, `//` in SLASHES files;
