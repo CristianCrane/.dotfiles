@@ -217,6 +217,16 @@
             "async": true
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/skills-back.mjs\"",
+            "timeout": 10
+          }
+        ]
       }
     ]
   },

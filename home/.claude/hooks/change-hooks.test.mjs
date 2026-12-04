@@ -13,7 +13,8 @@
 // usage (the ledger of tokens spent, its reports, and the
 // SessionStart check that the weekly review is due), steps (one agent's
 // profile from its transcript), main-session (the
-// main session's SessionStart message), pr-conflict (the note that a PR
+// main session's SessionStart message), skills-back (what a compaction
+// lost of the skills loaded), pr-conflict (the note that a PR
 // conflicting with its base runs no CI), settings-format, docs (CI's
 // docs check and the curator's lint), and the repo's .githooks (pre-commit, which runs settings-format, and post-commit). Run
 // from the repo root:
@@ -5106,6 +5107,22 @@ describe("main-session", () => {
     assert.equal(readFileSync(join(both.repo, "home/.claude/CLAUDE.md"), "utf8"), "rules\nmore rules\n");
   });
 
+  // an agent's compaction fires SessionStart with `agent_id` (2.1.332)
+  test("an agent gets no main-session.md: nothing when sound, the warning alone when damaged", () => {
+    const { repo, home } = dotfiles();
+    const run = () =>
+      runHook("main-session", { hook_event_name: "SessionStart", session_id: "s", agent_id: "a1", agent_type: "builder", cwd: home, source: "compact" }, { env: { ...process.env, HOME: home } });
+    assert.equal(run().stdout, "");
+    writeFileSync(join(repo, "home/.claude/CLAUDE.md"), "");
+    const { systemMessage, hookSpecificOutput } = JSON.parse(run().stdout);
+    assert.match(systemMessage, /^WARNING: this session started with ~\/\.claude\/CLAUDE\.md empty, /);
+    assert.equal(
+      hookSpecificOutput.additionalContext,
+      "The session-start check of ~/.dotfiles found the damage below. Put it first in your report, with its git commands, " +
+        `for the main session to put to the user; run none of them yourself.\n\n${systemMessage}`,
+    );
+  });
+
   test("runs beside an emptied lib.mjs (a stop can empty any file in ~/.claude/hooks)", () => {
     const hooks = scratchDir();
     for (const file of ["main-session.mjs", "main-session.md"]) copyFileSync(join(HOOKS, file), join(hooks, file));
@@ -5114,6 +5131,135 @@ describe("main-session", () => {
     writeFileSync(join(repo, "home/.claude/CLAUDE.md"), "");
     const ran = spawnSync(process.execPath, [join(hooks, "main-session.mjs")], { input: "{}", encoding: "utf8", env: { ...process.env, HOME: home } });
     assert.match(JSON.parse(ran.stdout).systemMessage, /^WARNING: this session started with ~\/\.claude\/CLAUDE\.md empty, /);
+  });
+});
+
+// skills-back.mjs at a compaction, and steps.mjs's restoresOf under it, fed
+// transcripts in the shapes Claude Code 2.1.332 writes: a compact_boundary
+// row, then attachment rows (a file read before it, the skills invoked,
+// each cut at 20,000 characters), then the calls after it
+describe("skills-back", () => {
+  const T = "2026-12-04T10:00:00.000Z";
+  const call = (name, input) => ({ type: "assistant", timestamp: T, message: { content: [{ type: "tool_use", id: "t", name, input }] } });
+  const boundary = { type: "system", subtype: "compact_boundary", timestamp: T, compactMetadata: { trigger: "auto", preTokens: 160000, durationMs: 60000 } };
+  const summary = { type: "user", isCompactSummary: true, timestamp: T, message: { content: "This session is being continued … <command-name>/testing</command-name>" } };
+  const skills = (named) => ({
+    type: "attachment",
+    timestamp: T,
+    attachment: {
+      type: "invoked_skills",
+      skills: Object.entries(named).map(([name, cut]) => ({ name, path: `userSettings:${name}`, content: cut ? "# Head\n\n[... skill content truncated for compaction; use Read on the skill path if you need the full text]" : "# Head\n" })),
+    },
+  });
+  const file = (filename) => ({ type: "attachment", timestamp: T, attachment: { type: "file", filename, content: { type: "text" }, displayPath: filename } });
+  const typed = (command) => ({ type: "user", timestamp: T, message: { content: `<command-name>/${command}</command-name>\n<command-message>${command}</command-message>` } });
+
+  // the hook's words for Claude after `rows` (a main session's transcript,
+  // or with `agent`, that agent's beside it), under a scratch HOME; null for none
+  const back = (rows, { agent } = {}) => {
+    const home = scratchDir();
+    const session = join(home, ".claude/projects/p/s.jsonl");
+    const path = agent ? steps.agentTranscript(session, agent) : session;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    const ran = runHook("skills-back", { hook_event_name: "SessionStart", source: "compact", transcript_path: session, ...(agent && { agent_id: agent, agent_type: "builder" }) }, { env: { ...process.env, HOME: home } });
+    assert.equal(ran.status, 0, ran.stderr);
+    if (!ran.stdout) return null;
+    const { hookSpecificOutput } = JSON.parse(ran.stdout);
+    assert.equal(hookSpecificOutput.hookEventName, "SessionStart");
+    return { text: hookSpecificOutput.additionalContext, home };
+  };
+
+  test("an agent: the skills cut or not brought back, and the step file not re-attached", () => {
+    const step = (file) => `/elsewhere/.claude/skills/${file}`;
+    const rows = [
+      call("Skill", { skill: "change" }),
+      call("Skill", { skill: "ui" }),
+      call("Skill", { skill: "testing" }),
+      call("Read", { file_path: step("change/survey.md") }),
+      call("Read", { file_path: step("change/review.md") }),
+      call("Read", { file_path: step("ui/design.md") }),
+      call("Read", { file_path: step("ui/SKILL.md") }),
+      boundary,
+      summary,
+      file(step("ui/design.md")),
+      skills({ change: true, testing: false }),
+    ];
+    assert.equal(
+      back(rows, { agent: "a1" }).text,
+      "This compaction brought back not the `ui` skill, and the `change` skill cut short. Invoke each again with the Skill tool before your next step, " +
+        "so you work from the whole of each. Read /elsewhere/.claude/skills/change/review.md again too: you were working from it, and the compaction kept only its summary.",
+    );
+  });
+
+  test("the main session's transcript; nothing said when each skill came back whole and no step file is missing", () => {
+    assert.equal(back([call("Skill", { skill: "change" }), boundary, skills({ change: false })]), null);
+    assert.equal(back([boundary, summary]), null);
+    assert.equal(back([]), null);
+    assert.equal(
+      back([call("Skill", { skill: "ui" }), boundary, skills({ ui: true })]).text,
+      "This compaction brought back the `ui` skill cut short. Invoke it again with the Skill tool before your next step, so you work from the whole of it.",
+    );
+  });
+
+  test("a step file under ~ is shown from ~", () => {
+    const home = scratchDir();
+    const session = join(home, ".claude/projects/p/s.jsonl");
+    mkdirSync(dirname(session), { recursive: true });
+    const rows = [call("Read", { file_path: join(home, ".claude/skills/change/build.md") }), boundary, summary];
+    writeFileSync(session, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const ran = runHook("skills-back", { hook_event_name: "SessionStart", source: "compact", transcript_path: session }, { env: { ...process.env, HOME: home } });
+    assert.equal(
+      JSON.parse(ran.stdout).hookSpecificOutput.additionalContext,
+      "You were working from ~/.claude/skills/change/build.md: read it again unless it's whole in your context.",
+    );
+  });
+
+  test("this compaction's rows not on disk yet: names what was loaded and asks for what isn't whole", () => {
+    // the last compaction already has a call after it, so this one's boundary is still to come
+    const rows = [
+      typed("mattpocock-skills:retro"),
+      typed("compact"),
+      call("Skill", { skill: "change" }),
+      boundary,
+      skills({ change: true, "mattpocock-skills:retro": false }),
+      call("Read", { file_path: "/h/.claude/skills/change/review.md" }),
+      call("Bash", { command: "ls" }),
+    ];
+    assert.equal(
+      back(rows).text,
+      'Before this compaction you loaded the `mattpocock-skills:retro` and `change` skills. If one isn\'t whole in your context now (missing, or ending "[... skill content truncated"), ' +
+        "invoke it again with the Skill tool before your next step. You were working from /h/.claude/skills/change/review.md: read it again unless it's whole in your context.",
+    );
+    assert.equal(
+      back([call("Skill", { skill: "ui" })]).text,
+      'Before this compaction you loaded the `ui` skill. If it isn\'t whole in your context now (missing, or ending "[... skill content truncated"), invoke it again with the Skill tool before your next step.',
+    );
+  });
+
+  test("restoresOf: each compaction's skills, a call before any re-attachment meaning none came back, and those loaded again", () => {
+    const restores = steps.restoresOf([
+      typed("testing"),
+      call("Skill", { skill: "change" }),
+      call("Read", { file_path: "/h/.claude/skills/change/survey.md" }),
+      boundary,
+      summary,
+      // no invoked_skills row: the call after it says none came back
+      call("Bash", { command: "ls" }),
+      call("Skill", { skill: "change" }),
+      boundary,
+      file("/h/.claude/skills/change/survey.md"),
+      skills({ change: true, testing: false }),
+      boundary,
+    ]);
+    assert.deepEqual(
+      restores.map(({ steps: files, ...restore }) => ({ ...restore, steps: [...files] })),
+      [
+        { invoked: ["testing", "change"], lost: [{ name: "testing", how: "gone" }, { name: "change", how: "gone" }], again: ["change"], followed: true, steps: [["change", "/h/.claude/skills/change/survey.md"]] },
+        { invoked: ["testing", "change"], lost: [{ name: "change", how: "cut" }], again: [], followed: false, steps: [] },
+        { invoked: ["testing", "change"], lost: null, again: [], followed: false, steps: [["change", "/h/.claude/skills/change/survey.md"]] },
+      ],
+    );
   });
 });
 

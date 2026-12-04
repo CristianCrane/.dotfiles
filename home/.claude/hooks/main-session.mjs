@@ -1,7 +1,8 @@
 // At session start, adds main-session.md, the rules only the main session
-// needs, to its context. Agents never get SessionStart output (0 of 700
-// agent transcripts held any, 2026-11-19), so it costs them nothing; it is
-// sent again after a clear or a compaction.
+// needs, to its context; it is sent again after a clear or a compaction.
+// An agent's compaction fires SessionStart too (its input has `agent_id`:
+// on 2.1.332, 2026-12-04), and the agent gets the damage warning alone, as
+// main-session.md is ~1,100 tokens of rules for someone else.
 //
 // First it checks ~/.dotfiles, whose home/.claude is ~/.claude, for what a
 // machine stop leaves (catch-up.mjs's header): a tracked file empty or
@@ -198,16 +199,28 @@ const FOR_CLAUDE =
   "anything else, and offer to run its git commands, saving any text it says to copy out first. A file restored " +
   "under ~/.claude takes effect once Claude Code restarts; quitting prints the command that reopens this conversation.";
 
+// the same line for an agent, which reports to whoever spawned it
+const FOR_AGENT =
+  "The session-start check of ~/.dotfiles found the damage below. Put it first in your report, with its git commands, " +
+  "for the main session to put to the user; run none of them yourself.";
+
+// an agent's compaction fires SessionStart too, its input carrying `agent_id`
+let agent = false;
+try {
+  agent = Boolean(JSON.parse(readFileSync(0, "utf8")).agent_id);
+} catch {}
+
 let warning = null;
 try {
   warning = check();
 } catch {}
-console.log(
-  JSON.stringify({
-    ...(warning && { systemMessage: warning }),
-    hookSpecificOutput: {
-      hookEventName: "SessionStart",
-      additionalContext: warning ? `${FOR_CLAUDE}\n\n${warning}\n\n${rules}` : rules,
-    },
-  }),
-);
+// an agent gets the warning alone, never main-session.md
+const lead = agent ? FOR_AGENT : FOR_CLAUDE;
+const said = [warning && `${lead}\n\n${warning}`, !agent && rules].filter(Boolean).join("\n\n");
+if (said)
+  console.log(
+    JSON.stringify({
+      ...(warning && { systemMessage: warning }),
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: said },
+    }),
+  );

@@ -285,6 +285,66 @@ export const agentTranscripts = (since) => {
     }
   return found;
 };
+
+// how a skill re-attached after a compaction says it was cut: Claude Code
+// brings back each skill a conversation invoked, cut at 20,000 characters
+export const SKILL_CUT = "skill content truncated";
+// a skill's step file: any .md in a skill's folder but its SKILL.md
+const STEP_FILE = /\.claude\/skills\/([^/]+)\/(?!SKILL\.md$)[^/]+\.md$/;
+const COMMAND = /<command-name>\/([^<\s]+)<\/command-name>/g;
+
+// What each compaction in a transcript's rows brought back of the skills
+// loaded before it, one entry per compaction, in order: `invoked`, those
+// skills (by the Skill tool, or a slash command typed, once a re-attachment
+// names it a skill); `lost`, each brought back cut short or not at all
+// ({ name, how: "cut" | "gone" }), null until a re-attachment or a call
+// follows it (a call first: none came back, as on 2026-12-04, cause unknown);
+// `steps`, the step file of each skill read last before it (skill to path)
+// and not re-attached after it; `again`, the lost ones invoked again before
+// the next compaction; `followed`, whether a call came after it.
+// skills-back.mjs reads the last one, usage.mjs each.
+export const restoresOf = (rows) => {
+  const typed = (row) =>
+    row.type === "user" && !row.isCompactSummary
+      ? [typeof row.message?.content === "string" ? row.message.content : (row.message?.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("")]
+          .flatMap((text) => [...text.matchAll(COMMAND)].map(([, name]) => name))
+      : [];
+  // a slash command is a skill when some re-attachment names it (not /compact or /clear)
+  const skills = new Set(rows.flatMap((row) => (row.attachment?.type === "invoked_skills" ? (row.attachment.skills ?? []).map(({ name }) => name) : [])));
+  const invoked = new Set();
+  const steps = new Map();
+  const restores = [];
+  let current = null;
+  for (const row of rows) {
+    if (row.type === "system" && row.subtype === "compact_boundary") {
+      current = { invoked: [...invoked], lost: null, steps: new Map(steps), again: [], followed: false };
+      restores.push(current);
+      continue;
+    }
+    const attachment = row.attachment;
+    if (current && !current.followed && attachment?.type === "invoked_skills" && !current.lost) {
+      const back = new Map((attachment.skills ?? []).map(({ name, content }) => [name, String(content).includes(SKILL_CUT) ? "cut" : "whole"]));
+      current.lost = current.invoked.filter((name) => back.get(name) !== "whole").map((name) => ({ name, how: back.has(name) ? "cut" : "gone" }));
+    }
+    if (current && !current.followed && attachment?.type === "file")
+      for (const [skill, path] of current.steps) if (path === attachment.filename) current.steps.delete(skill);
+    for (const name of typed(row)) if (skills.has(name)) invoked.add(name);
+    if (row.type !== "assistant") continue;
+    for (const part of row.message?.content ?? []) {
+      if (part.type !== "tool_use") continue;
+      // a call with no re-attachment before it: the compaction brought back none
+      if (current && !current.followed) current.lost ??= current.invoked.map((name) => ({ name, how: "gone" }));
+      if (current) current.followed = true;
+      if (part.name === "Skill" && part.input?.skill) {
+        invoked.add(part.input.skill);
+        if (current?.lost?.some(({ name }) => name === part.input.skill) && !current.again.includes(part.input.skill)) current.again.push(part.input.skill);
+      }
+      const step = part.name === "Read" && STEP_FILE.exec(part.input?.file_path ?? "");
+      if (step) steps.set(step[1], part.input.file_path);
+    }
+  }
+  return restores;
+};
 const REVIEWERS = ["change-reviewer", "critical-reviewer"];
 // any `gh pr` step, its verb; `happened` lists the ones that make or move a PR
 const PR_ANY = prStep("[a-z]+");
