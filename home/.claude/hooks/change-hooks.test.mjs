@@ -4158,6 +4158,57 @@ describe("usage", () => {
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
+  // L242: a0dbad62f7edaa25e built #606 in one worktree, then planned #610
+  // in another, and #606's record counted both
+  test("--week and --record: a builder that went on to a second PR in another worktree counts each PR's work apart", () => {
+    const { gh, home } = scratch();
+    const t = (minute) => Date.now() - (60 - minute) * 60_000;
+    const w1 = { checkout: "repo-one" };
+    const w2 = { checkout: "repo-two" };
+    const rows = [
+      { kind: "agent", at: now, session: "s1", agent: "b1", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "r1", parent: "b1", type: "change-reviewer" },
+      { kind: "agent", at: now, session: "s1", agent: "r2", parent: "b1", type: "change-reviewer" },
+      { kind: "steps", at: now, session: "s1", agent: "b1", from: t(0), to: t(50), cost: 680, happened: [
+        // before it named a worktree: in both
+        { what: "skill", at: t(0), name: "change" },
+        { what: "work", at: t(0), cost: 100, ...w1 },
+        { what: "commit", at: t(5), sha: "aaaaaaa", answers: [], cost: 50, ...w1 },
+        { what: "review", at: t(10), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: 5 * 60_000, ...w1 },
+        { what: "commit", at: t(20), sha: "aaaaaab", answers: ["F1"], cost: 30, ...w1 },
+        { what: "pr", at: t(21), action: "create", number: 7, repo: "o/a", ...w1 },
+        { what: "work", at: t(30), cost: 400, ...w2 },
+        { what: "review", at: t(40), reviewer: "change-reviewer", look: "diff", round: 2, agent: "r2", ms: 5 * 60_000, ...w2 },
+        { what: "commit", at: t(45), sha: "ccccccc", answers: ["F3"], cost: 100, ...w2 },
+        { what: "pr", at: t(50), action: "create", number: 8, repo: "o/a", ...w2 },
+        { what: "turned down", at: t(50), about: "x", ...w2 },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(10), to: t(15), cost: 40, happened: [] },
+      { kind: "steps", at: now, session: "s1", agent: "r2", from: t(40), to: t(45), cost: 60, happened: [] },
+    ];
+    mkdirSync(join(home, ".claude/usage"), { recursive: true });
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const prs = `'[{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/a"}}]'`;
+    const week = gh(`if [ "$1" = search ]; then echo ${prs}; elif [ "$3" = 7 ]; then echo '{"commits":[{"oid":"aaaaaaa0"},{"oid":"aaaaaab0"}]}'; else echo '{"commits":[{"oid":"ccccccc0"}]}'; fi`);
+    // #7 of b1's repo-one items (180) and r1 (40): 30 after its review, 14%; #8 of
+    // its repo-two items (500) and r2 (60): 100 after, 18%. Each one late catch,
+    // and #8 the turn-down; counted whole, each PR would hold both's
+    const ran = week(["--week", "--since", day(-6)]);
+    assert.equal(ran.status, 0, ran.stderr);
+    const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
+    assert.deepEqual(cells["share of their cost after it, median"], ["18%", "-"]);
+    assert.deepEqual(cells["late catches each, mean"], ["1.0", "-"]);
+    assert.deepEqual(cells["gate turn-downs each, mean"], ["0.5", "-"]);
+    // the record of one worktree: its items, the one before any, and only the agents it started
+    const record = JSON.parse(week(["--record", "b1", "--worktree", "repo-one"]).stdout);
+    assert.deepEqual(record.churn, { cost: 220, firstLook: 40 / 220, after: 30 / 220, lateCatches: 1, turnedDown: 0, atStakes: false });
+    assert.equal(record.cost, 180);
+    assert.deepEqual(record.happened.map((item) => item.what), ["skill", "work", "commit", "review", "commit", "pr"]);
+    assert.deepEqual(record.below.map((below) => below.agent), ["r1"]);
+    // with none named, the whole agent, as before
+    assert.equal(JSON.parse(week(["--record", "b1"]).stdout).below.length, 2);
+  });
+
   // its CLI runs only as the main module (repeats.mjs imports it), and
   // agents run it through ~/.claude/hooks, a symlink to the hooks folder,
   // where a guard on argv[1] once ran nothing (.dotfiles#65)
@@ -4234,7 +4285,7 @@ describe("usage", () => {
         { kind: "session", at, session: "s1", cwd: repo },
         // the change in two phases (the change skill, Phases): b0 built it, b1's agent opened the PR
         { kind: "agent", at, session: "s1", agent: "b0", parent: null, type: "builder", cwd: repo },
-        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"] }] },
+        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"], checkout: "wt7" }] },
         { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
         { kind: "steps", at, session: "s1", agent: "b1", from: Date.now() - 30_000, cost: 1, happened: [] },
         { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
@@ -4268,6 +4319,8 @@ describe("usage", () => {
         title: "T",
         closedAt: "2026-12-02T10:00:00Z",
         agents: ["b0", "b1"],
+        // the worktree its commit was made in (L242), which the reviewer's --record takes
+        checkouts: ["wt7"],
         branch: "b7",
         project: basename(repo),
         files: join(repo, ".git/worktrees/wt7/claude"),
@@ -4293,7 +4346,7 @@ describe("usage", () => {
     assert.equal(prompt({ agent_id: "x" }), "");
     assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
     const said = prompt();
-    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time.* and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed\.$/);
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, built in worktree wt7, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time.* and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed\.$/);
     // the user's call of 2026-12-02: the next message, in this session or another, hears nothing new
     assert.equal(prompt(), "");
     assert.equal(prompt({ session_id: "s10" }), "");
@@ -4450,7 +4503,7 @@ describe("usage", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\] \[--worktree <name>\[,<name>…\]\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
@@ -4950,6 +5003,42 @@ describe("steps", () => {
     const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
     assert.equal(watch.ms, 6 * 60000);
     assert.equal(happened.find((item) => item.what === "wait").ms, 6 * 60000);
+  });
+
+  // L242: one builder, two PRs, each in a worktree of its own (a0dbad62f7edaa25e: #606, then #610)
+  test("profileOf: each item in the worktree its call ran in, a call naming none leaving it where it was", () => {
+    const bash = (command) => ["Bash", { command }];
+    const said = (id, minute, content) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+    const { happened } = steps.profileOf(
+      [
+        ...step("m1", 1, 100, [["Skill", { skill: "change" }]]),
+        ...step("m2", 2, 100, [bash("cd /r && git worktree add ../r-one -b one origin/main")]),
+        ...step("m3", 3, 100, [bash('cd /h/r-one && git commit -q -m "Change: x"')]),
+        said("m3-0", 3, "[one 1111111] Change: x"),
+        ...step("m4", 4, 100, [["Agent", { subagent_type: "change-reviewer", prompt: "Mode: round 1. Repo root /h/r-one, output /r/.git/worktrees/r-one/claude/review-one.md" }]]),
+        // the main checkout, read: still in r-one
+        ...step("m5", 5, 100, [["Read", { file_path: "/r/docs/x.md" }], bash("cd /r && git log -1")]),
+        ...step("m6", 6, 100, [bash("cd /r && git worktree add -b two /h/r-two origin/main")]),
+        // its cd leaves it in r-two, whatever else the command names
+        ...step("m7", 7, 100, [bash('cd /h/r-two/packages && git diff --stat ../../r-one && git commit -q -m "Change: y"')]),
+        said("m7-0", 7, "[two 2222222] Change: y"),
+        { type: "system", subtype: "compact_boundary", timestamp: at(8), compactMetadata: { durationMs: 1000 } },
+        ...step("m8", 9, 100),
+      ],
+      cost,
+    );
+    const where = happened.filter((item) => item.what !== "work").map((item) => [item.what, item.sha ?? item.reviewer ?? item.name ?? "", item.checkout]);
+    assert.deepEqual(where, [
+      ["skill", "change", undefined],
+      ["commit", "1111111", "r-one"],
+      ["review", "change-reviewer", "r-one"],
+      ["commit", "2222222", "r-two"],
+      ["compaction", "", "r-two"],
+    ]);
+    // the work between is each worktree's, a stretch never across two
+    const works = happened.filter((item) => item.what === "work").map((item) => item.checkout);
+    assert.deepEqual([...new Set(works)], [undefined, "r-one", "r-two"]);
+    assert.deepEqual(steps.worktreesOf([{ calls: [{ input: { command: "git -C /r worktree add --detach /h/r-three HEAD" } }] }]), ["r-three"]);
   });
 
   // recheck 2 F29: a round's brief names the other reviews too, which may
