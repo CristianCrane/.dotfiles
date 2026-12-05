@@ -889,7 +889,9 @@ const CASES = [
   ["fixNamed", "gh pr ready 12", NAMED],
   ["polishFixed", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) .*a later pass's `\[polish\]` needs no fix: `listed` closes it\): .* run the change-reviewer on HEAD/],
   ["polishFirstLook", "gh pr ready", THROUGH],
+  ["polishFirstLook", "gh pr ready 12", NAMED],
   ["polishBeside", "gh pr ready", THROUGH],
+  ["polishBeside", "gh pr ready 12", NAMED],
   // L245: a survey naming a reader needs Before / after, a bug fix's too
   ["seenNoBefore", "gh pr ready", /^The survey for feature says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`: .*a bug fix's too/],
   ["seenNoBefore", "gh pr create --title t --body-file <body>", /says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`.* Or open it as a draft/],
@@ -1103,7 +1105,7 @@ const CASES = [
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passCriticalOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passDesign", "critical-reviewer: diff of feature", /prompt names no output path/],
-  ...["passCitedInBody", "passCiTopic"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
+  ...["passCitedInBody", "passCiTopic", "passPolishFixed"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
   ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
   // survey-gate: the build's size cap, and a reviewer's file kept to it
   ["capped", "<repo>/b.txt", THROUGH],
