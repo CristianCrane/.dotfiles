@@ -28,7 +28,7 @@
 // author's checkout instead (signals 87992f97, a8b1a199; L190). So in the
 // author's checkout it runs only what the change-reviewer may; anything
 // else runs in its own scratch folder (lib's ownScratch), where its copy
-// is: the folder a command runs in (its last `cd`, or git's `-C`) and
+// is: the folder a command runs in (where its `cd`s lead, or git's `-C`) and
 // every path its words name are there, or it's a file command (rm, mkdir,
 // cp …) whose paths all are; git there runs only what changes that copy
 // alone (COPY_ONLY) on a HEAD kept detached (a checkout or switch with
@@ -197,8 +197,9 @@ const pastCopy = (args) => {
 // why a held agent's command writes outside its own folder, or null, read
 // as each text it runs as (readers.mjs's expansions: `S=<folder>`, a for
 // loop's words): each redirect that writes lands where `mine` takes, and
-// each simple command reads, or is a file command (FILE_COMMANDS) whose
-// every path is `mine` (L243: `S=<own>; mkdir -p $S && cat > $S/x`). For
+// each simple command reads, or is a file command (FILE_COMMANDS) that
+// names a path, every one `mine` (L243: `S=<own>; mkdir -p $S && cat >
+// $S/x`), and none runs under `xargs`, whose paths come from its input. For
 // any other command, `other(name, args, dir, unread)`, when given (the
 // critical-reviewer's copy), says it passes (`pass`), why it runs outside
 // (`why`), or the folder its words name paths from (`dir`), each of which
@@ -215,6 +216,9 @@ const runsOutside = (command, input, mine, other) => {
       const why = notReader(one.words);
       if (!why) continue;
       const [name, ...args] = one.words.slice(one.words.findIndex((word) => !/^\w+=/.test(word)));
+      // xargs hands it paths from its input, which this can't read (round 1 F12)
+      if (one.wrappers.includes("xargs")) return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
+      if (FILE_COMMANDS.has(name) && !args.some((word) => !/^-/.test(word))) return `\`${name}\` names no path this can read`;
       let dir = one.dir;
       if (!FILE_COMMANDS.has(name)) {
         const ran = other?.(name, args, one.dir, unread);

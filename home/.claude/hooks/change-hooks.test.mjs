@@ -1606,6 +1606,11 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       [`for f in ${own}/a ${home}/b; do rm $f; done`, /names .*\/b, outside your own folder/],
       [`for f in $(ls); do rm ${own}/$f; done`, /can't read|isn't/],
       [`cat > $X/y <<'EOF'\na\nEOF`, /writes|can't read/],
+      // paths from xargs' input, or none at all (round 1 F12: through on
+      // its parent)
+      [`find ${home} -name x | xargs rm -f`, /`xargs rm` gets its paths from its input/],
+      [`cd ${own} && find ${home} | xargs -I{} rm {}`, /`xargs rm` gets its paths from its input/],
+      [`cd ${own} && rm -f`, /`rm` names no path this can read/],
     ])
       assert.match(run({ command }), why, `${agent_type}: ${command}`);
   }
@@ -1671,6 +1676,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     [`cd ${own}/wt && git -C ${repo} stash`, /`git` runs in .*, outside your own copy/],
     [`cd ${own}/wt && rm ${repo}/b.txt`, /names .*b\.txt, outside your own folder/],
     [`rm b.txt`, /names .*b\.txt, outside your own folder/],
+    [`cd ${own}/wt && find ${repo} | xargs rm -f`, /`xargs rm` gets its paths from its input/], // round 1 F12
     [`cd $X/wt && pnpm test`, /outside your own copy|can't read/],
     [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
     [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo

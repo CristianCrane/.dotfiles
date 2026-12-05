@@ -616,8 +616,10 @@ export function* editsBy(command, cwd) {
 
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
-// lib's dirOf: the last `cd` before it), every word but its name as a
-// path from there (`paths`, each { path, glob }), and the redirects
+// lib's dirOf: where the `cd`s before it lead, each from the one before),
+// the words a wrapper (`xargs`, `timeout` …) put before it (`wrappers`),
+// every word but its name as a path from there (`paths`, each { path,
+// glob }), and the redirects
 // (each with its `path`) and heredoc bodies within it, and for an
 // interpreter (`program`) each path-like token of its program. Every word
 // counts, as which are paths is the caller's to say (a doc, a Markdown
@@ -639,6 +641,7 @@ export const pathsOf = (command, cwd) => {
       return {
         ...one,
         words,
+        wrappers: one.words.slice(0, one.words.length - words.length),
         dir,
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
         redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),

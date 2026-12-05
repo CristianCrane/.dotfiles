@@ -170,7 +170,7 @@ export const own = (path) => /\/\.git\/|^\/tmp\//.test(String(path));
 export const CHARS_PER_TOKEN = 2.7;
 
 // where a call's relative paths start: `cwd`, or the folder a Bash
-// command's last `cd` leaves (lib's dirOf)
+// command's `cd`s leave it in (lib's dirOf)
 const baseOf = (call, cwd) => {
   const command = call.name === "Bash" && String(call.input?.command ?? "");
   return command ? dirOf(command, masked(command), command.length, cwd) : cwd;
