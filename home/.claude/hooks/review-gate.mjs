@@ -93,6 +93,7 @@ import {
   unreadSince,
   userMessages,
   userRuled,
+  uxReviewKind,
   WORD,
   workOf,
   worktrees,
@@ -391,7 +392,17 @@ const otherReview = (cwd, work, kind, title, letter, pass) => {
 // 2026-11-26, when a survey's Stakes, fixed from `none`, could close
 // `fixed in the survey` on the body's word with no critical pass run
 // (dotfiles review F9)
-const uxReview = (cwd, work) => otherReview(cwd, work, "ux-review", "UX review", "U", "<first pass | pass <n>>") ?? { path: stateFile(cwd, "ux-review", work.key), reason: "missing" };
+// A printed change's (L248) is its design file, ready once a later pass has
+// read what the build prints: no commit since it names no finding
+const uxReview = (cwd, work) => {
+  const kind = uxReviewKind(cwd, work.key);
+  const path = stateFile(cwd, kind, work.key);
+  const sha = kind === "ux-review-design" && existsSync(path) && passOf(path).sha;
+  const unread = sha ? unreadSince(cwd, sha) : [];
+  if (unread.length)
+    return { path, reason: `it last read ${sha}, and ${unread.map((one) => one.slice(0, 7)).join(", ")} came after it naming no finding: the change is printed text, so its after review is a later pass of this design file, reading the output HEAD prints` };
+  return otherReview(cwd, work, kind, "UX review", "U", "<first pass | pass <n>>") ?? { path, reason: "missing" };
+};
 const criticalReview = (cwd, work) =>
   otherReview(cwd, work, "critical-review", "Critical review", "C", "<plan | diff | recheck <n>>") ??
   (atStakes(cwd, work) ? { path: stateFile(cwd, "critical-review", work.key), reason: "missing, and the survey's Stakes isn't `none`" } : null);
@@ -406,7 +417,7 @@ const otherNotReady = (other, branch) =>
 // critical review's, and with Before / after (or once it exists) the UX
 // review's; or why one isn't ready
 const reviewsOf = (cwd, work, found, seen) => {
-  const ux = seen || existsSync(stateFile(cwd, "ux-review", work.key)) ? uxReview(cwd, work) : null;
+  const ux = seen || existsSync(stateFile(cwd, uxReviewKind(cwd, work.key), work.key)) ? uxReview(cwd, work) : null;
   const others = [ux, criticalReview(cwd, work)].filter(Boolean);
   const bad = others.find((other) => !other.ok);
   return bad ? { why: otherNotReady(bad, work.branch) } : { reviews: [found, ...others] };

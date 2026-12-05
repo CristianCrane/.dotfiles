@@ -852,6 +852,17 @@ export const seenBy = (text) => {
   const reader = fieldOf(text, "Seen by");
   return reader === undefined || /^none\b/.test(reader) ? null : reader;
 };
+// A change whose reader reads a script's output (`Seen by: printed: …`)
+// has one UX loop (L248; .dotfiles#80's churn rows, built with no design
+// read): its design review's samples are printed by code, and its after
+// review is a later pass of that same file, reading the real output. Its
+// UX review's kind is `ux-review-design`; every other change's after-shots
+// review is `ux-review`
+export const printed = (text) => /^printed:/.test(seenBy(text) ?? "");
+export const uxReviewKind = (cwd, key) => {
+  const survey = stateFile(cwd, "survey", key);
+  return existsSync(survey) && printed(readFileSync(survey, "utf8")) ? "ux-review-design" : "ux-review";
+};
 const designReviewMissing = (cwd, work) => {
   const path = stateFile(cwd, "survey", work.key);
   const reader = existsSync(path) && seenBy(readFileSync(path, "utf8"));

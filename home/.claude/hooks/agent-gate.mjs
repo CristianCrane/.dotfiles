@@ -33,7 +33,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
-import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -41,7 +41,7 @@ import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishI
 const OWED_BY = {
   review: ["review"],
   "ux-review": ["ux-review"],
-  "critical-review": ["review", "ux-review", "critical-review"],
+  "critical-review": ["review", "ux-review", "ux-review-design", "critical-review"],
 };
 const RULE = `after the first look a reviewer comes back only to read fixes its own review marks \`[recheck]\`, the critical-reviewer any review's (${step("Review")}, 2026-11-26)`;
 
@@ -57,6 +57,11 @@ const pastCap = (type, prompt) => {
   const map = out.kind === "ux-review-design" && out.path.replace("/ux-review-design-", "/paths-");
   if (map && existsSync(map) && !String(prompt).includes(map))
     return `The change has a path map, ${map}: name it in the design review's prompt, so the review reads every state it maps, and one no shot shows is a finding (${step("Design review")}).`;
+  // printed text's after review is a later pass of its design file (L248)
+  const survey = (kind) => out.path.replace(`/${kind}-`, "/survey-");
+  const isPrinted = (kind) => out.kind === kind && existsSync(survey(kind)) && printed(readFileSync(survey(kind), "utf8"));
+  if (isPrinted("ux-review"))
+    return `The survey says this change is printed text (\`Seen by: printed: …\`), so its after review is a later pass of ${out.path.replace("/ux-review-", "/ux-review-design-")}, reading the output HEAD prints, not a file of its own (${step("Review")}).`;
   const pass = passOf(out.path);
   // a critical plan pass reads the survey's Design as it is now, named in
   // its prompt for its header (L210), and runs again only on a Design
@@ -81,8 +86,14 @@ const pastCap = (type, prompt) => {
     if (pass.files && files && files !== pass.files) return;
     return `${out.path} is written, and the plan review runs once: revise the survey for its findings, or give round 1 your case against one. A survey redone with a new Expected files (the 1.5x size cap) gets a plan pass of its own.`;
   }
-  if (out.kind === "ux-review-design")
+  if (out.kind === "ux-review-design") {
+    // a printed change's design pass reads commits since it that name no
+    // finding: the build, or new work
+    try {
+      if (isPrinted("ux-review-design") && pass.sha && unreadSince(checkoutOf(out.path), pass.sha).length) return;
+    } catch {}
     return pass.toRecheck ? undefined : `${out.path} leaves nothing to recheck (its header's \`<r> to recheck\` is ${pass.toRecheck ?? "missing"}), and ${RULE}: fix what's left on the design, or put your case against a finding to the user.`;
+  }
   // the critical review's one diff pass, after its plan pass
   if (out.kind === "critical-review" && pass.plan) return;
   // a later pass: a review it reads for owes a recheck, and there are fixes
@@ -95,7 +106,7 @@ const pastCap = (type, prompt) => {
   try {
     batch = out.kind === "review" && processBatch(branchOf(checkout));
     // a later pass's `[polish]` fixed is new work too (L244)
-    const polish = ["review", "critical-review", "ux-review"].flatMap((kind) => polishIds(join(dirname(out.path), `${kind}-${key}`)));
+    const polish = ["review", "critical-review", "ux-review", "ux-review-design"].flatMap((kind) => polishIds(join(dirname(out.path), `${kind}-${key}`)));
     if (out.kind === "review" && pass.sha && unreadSince(checkout, pass.sha, undefined, polish).length) return;
     if (out.kind === "ux-review" && pass.sha && unseenScreens(checkout, pass.sha).length) return;
   } catch {}

@@ -199,6 +199,8 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
 const AT_STAKES = "Change: x\nStakes: money: a refund\nDesign:\n  1. refund through the provider\n  2. record it on the Bill\nExpected files: 1\n  b.txt\n";
 const DESIGN = lib.designOf(AT_STAKES);
 
+// a survey whose reader reads a script's output (L248)
+const PRINTED = "Change: a.\nSeen by: printed: the user, reading usage.mjs --week\n";
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -362,6 +364,27 @@ const STATES = {
           const state = scratchRepo({ review: true, body: BODY });
           write(state.repo, "survey", `Change: c.\n${line}\n`);
           return state;
+        },
+      ],
+    ]),
+  ),
+  // printed text (L248): its UX review is its design file, ready once a
+  // later pass reads the build (printedUnread: the build came after the
+  // design's last pass; printedRead: a pass read it)
+  ...Object.fromEntries(
+    Object.entries({ printedUnread: "first pass", printedRead: "pass 2" }).map(([name, pass]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo();
+          write(state.repo, "survey", "Change: c.\nSeen by: printed: the user, reading usage.mjs --week\n");
+          const designed = git(state.repo, "rev-parse", "--short", "HEAD");
+          commit(state.repo, "c.txt", "c\n");
+          const head = git(state.repo, "rev-parse", "--short", "HEAD");
+          write(state.repo, "review", `# Change review: ${BRANCH} @ ${head}, round 1, 0 to recheck\n`);
+          write(state.repo, "ux-review-design", `# UX review: ${BRANCH} @ ${pass === "pass 2" ? head : designed}, ${pass}, 0 to recheck\n`);
+          return { ...state, body: write(state.repo, "pr-body", prBody(git(state.repo, "rev-parse", "HEAD"), "- New: nothing\n", { before: BEFORE })) };
         },
       ],
     ]),
@@ -699,6 +722,17 @@ const STATES = {
       // a design is fixed in place, with no commit: its own count opens its pass
       passDesign:{ "ux-review-design": "# UX review: feature @ abc1234, first pass, 1 to recheck\n" },
       passDesignDone: { "ux-review-design": "# UX review: feature @ abc1234, pass 2, 0 to recheck\n" },
+      // L248: printed text's after review is a later pass of its design
+      // file, through on a commit since it that names no finding; a
+      // screen's design is fixed in place, so the same commit opens none
+      ...Object.fromEntries(
+        Object.entries({
+          printedBuilt: [PRINTED, "Change: the rows"],
+          printedFixed: [PRINTED, "Fix: the rows (U1)"],
+          designBuilt: ["Change: a.\nSeen by: Jen, on the Bill\n", "Change: the rows"],
+        }).map(([name, [survey, commit]]) => [name, { survey, "ux-review-design": (head) => `# UX review: feature @ ${head}, first pass, 0 to recheck\n`, commit }]),
+      ),
+      printedShots: { survey: PRINTED },
       // L213: a change with a path map names it in its design review's brief
       designMapped: { paths: "- Bill: refunded → the Refunds heading\n" },
       passCriticalPlan: { "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
@@ -923,6 +957,8 @@ const CASES = [
   ["uxElsewhere", "gh pr ready", /it read 0000000, no commit on this branch/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
+  ["printedUnread", "gh pr ready", /needs its UX review, and it isn't ready \(it last read [0-9a-f]{7}, and [0-9a-f]{7} came after it naming no finding: .*a later pass of this design file, reading the output HEAD prints\), with output \/.*\/ux-review-design-feature\.md/],
+  ["printedRead", "gh pr ready", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["criticalUnclosed", "gh pr ready", /C1: no line names it/],
@@ -1043,6 +1079,10 @@ const CASES = [
   ["passUx", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesignDone", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["printedBuilt", "ux-reviewer: output printed at HEAD, output <out>/ux-review-design-feature.md", THROUGH],
+  ["printedFixed", "ux-reviewer: output printed at HEAD, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["designBuilt", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["printedShots", "ux-reviewer: shots, output <out>/ux-review-feature.md", /this change is printed text .*its after review is a later pass of \/.*\/ux-review-design-feature\.md/],
   ["designMapped", "ux-reviewer: design, map <out>/paths-feature.md, output <out>/ux-review-design-feature.md", THROUGH],
   ["designMapped", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /^The change has a path map, \/.*\/paths-feature\.md: name it in the design review's prompt/],
   ["designMapped", "ux-reviewer: paths, map <out>/paths-feature.md, output <out>/ux-review-paths-feature.md", THROUGH],
