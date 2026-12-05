@@ -351,6 +351,21 @@ const STATES = {
       ],
     ]),
   ),
+  // a survey whose Seen by names a reader, or none, and a body with no
+  // Before / after (L245)
+  ...Object.fromEntries(
+    Object.entries({ seenNoBefore: "Seen by: Jen, on the Bill", seenNone: "Seen by: none" }).map(([name, line]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, body: BODY });
+          write(state.repo, "survey", `Change: c.\n${line}\n`);
+          return state;
+        },
+      ],
+    ]),
+  ),
   // main merged in after the review's last pass: its commits aren't the
   // branch's, so none waits on a read (red at a411298, which listed main's
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
@@ -841,6 +856,11 @@ const CASES = [
   ["polishFixed", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) .*a later pass's `\[polish\]` needs no fix: `listed` closes it\): .* run the change-reviewer on HEAD/],
   ["polishFirstLook", "gh pr ready", THROUGH],
   ["polishBeside", "gh pr ready", THROUGH],
+  // L245: a survey naming a reader needs Before / after, a bug fix's too
+  ["seenNoBefore", "gh pr ready", /^The survey for feature says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`: .*a bug fix's too/],
+  ["seenNoBefore", "gh pr create --title t --body-file <body>", /says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`.* Or open it as a draft/],
+  ["seenNoBefore", "gh pr create --draft --title t --body-file <body>", THROUGH],
+  ["seenNone", "gh pr ready", THROUGH],
   ["readyElsewhere", "cd <repo> && gh pr ready", THROUGH],
   ["readyElsewhere", "gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["readyElsewhere", "cd <repo> && gh pr ready 12", NAMED],

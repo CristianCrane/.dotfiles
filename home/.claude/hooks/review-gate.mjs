@@ -85,6 +85,7 @@ import {
   review,
   RULED,
   rulingOn,
+  seenBy,
   stateFile,
   step,
   stillHead,
@@ -452,6 +453,13 @@ const owedOf = (one, section, transcript) => {
 // nothing is new work, which the
 // change-reviewer reads (agent-gate lets it through)
 const notReady = (cwd, work, found, section, seen, transcript) => {
+  // a change a person sees shows it before and after, always (L245:
+  // empire-cleaning #604 skipped its shots as "a bug fix proven by tests",
+  // and its before shot showed the claim about main untrue)
+  const surveyPath = stateFile(cwd, "survey", work.key);
+  const reader = !seen && existsSync(surveyPath) && seenBy(readFileSync(surveyPath, "utf8"));
+  if (reader)
+    return `The survey for ${work.branch} says a person sees this change (Seen by: ${reader}), and the PR body has no \`**Before / after:**\`: show what it changes, each screen or output, before (on the default branch) and after, as ${step("PR body")} says, a bug fix's too.`;
   const { why, reviews } = reviewsOf(cwd, work, found, seen);
   if (why) return why;
   const owing = reviews.filter((one) => owedOf(one, section, transcript) > 0);

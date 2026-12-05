@@ -32,7 +32,7 @@ A PR body says what a reader needs to check the change, and nothing else, writte
 
 - **Problem** and **Fix**: one sentence each, in the repo's own words.
 - **Check these**: up to 5 links to the lines that matter most (one or two for a small change), each a permalink at HEAD's full sha as the body is written, with a few words on why.
-- **Before / after**: only for a change a person sees, and then always: screenshots of each screen it changes, before and after side by side, made as the repo's CLAUDE.md says.
+- **Before / after**: only for a change a person sees, and then always, a bug fix's too: screenshots of each screen it changes, before (on the default branch) and after side by side, made as the repo's CLAUDE.md says. The PR can't leave draft without it while the survey's `Seen by:` names a reader (L245).
 - **Tests**: only for a change to the server or other code a person doesn't see: permalinks to the most relevant tests, at HEAD's full sha too, saying which one was red on the old code.
 - **Change**, collapsed: the blank line after `</summary>` lets GitHub draw the heading. One line per pattern, per review finding and per `Seen nearby:` item; the findings' lines are `node ~/.claude/hooks/review-gate.mjs --closings`'s output, pasted, as the gate knows each closing it takes (an open one it names, to fix first). When the PR has refactor commits, Change names what they retired and says how behaviour was shown unchanged.
 

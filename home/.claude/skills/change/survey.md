@@ -14,7 +14,8 @@ Patterns touched:
 Simplest shape: <what> (~<n> files)
 Plan: refactor first | extend — <the reason, when extend>
 Commits:
-  - refactor | change | cleanup: <what>
+  - refactor: <what>; unchanged: <the test that pins it>
+  - change | cleanup: <what>
 Expected files: <n>
 Seen nearby:
   - <problem> — <path>
