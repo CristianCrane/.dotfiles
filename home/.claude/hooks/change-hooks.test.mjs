@@ -962,6 +962,7 @@ const CASES = [
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["printedUnread", "gh pr ready", /needs its UX review, and it isn't ready \(it last read [0-9a-f]{7}, and [0-9a-f]{7} came after it naming no finding: .*a later pass of this design file, reading the output HEAD prints\), with output \/.*\/ux-review-design-feature\.md/],
   ["printedRead", "gh pr ready", THROUGH],
+  ["printedRead", "gh pr ready 12", NAMED],
   ["criticalClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["criticalUnclosed", "gh pr ready", /C1: no line names it/],
@@ -1107,7 +1108,7 @@ const CASES = [
   ["passCriticalOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passDesign", "critical-reviewer: diff of feature", /prompt names no output path/],
   ...["passCitedInBody", "passCiTopic", "passPolishFixed"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
-  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
+  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody", "printedBuilt"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
   // survey-gate: the build's size cap, and a reviewer's file kept to it
   ["capped", "<repo>/b.txt", THROUGH],
   ["capped", "<repo>/d.txt", /feature is past 1\.5x the 1 files its plan review counted \(3 with this edit, against 2;/],
