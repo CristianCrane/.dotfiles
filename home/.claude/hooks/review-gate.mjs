@@ -84,6 +84,7 @@ import {
   prStep,
   review,
   RULED,
+  RULING_FORM,
   rulingOn,
   seenBy,
   stateFile,
@@ -289,7 +290,7 @@ const unclosed = (cwd, section, id, review, transcript) => {
     if (word === RULED && userRuled(line, transcript))
       return "its ruling follows another finding's id on its line, so it closes that one: give each finding its own line, its ruling after its id";
     if (word === RULED && !words.includes(word))
-      return "`ruled by the user:` closes it with the user's own words in quotes (`ruled by the user: \"<their words>\"`, 8 characters or more), as they typed them in this session, and the review's own word on it doesn't say it either";
+      return `\`ruled by the user:\` closes it with the user's own words from this session, ${RULING_FORM}, and the review's own word on it doesn't say it either`;
     if (word && words.includes(word)) return null;
     if (word === "fixed elsewhere" && !/^fixed elsewhere:\s*\S/.test(line)) return "`fixed elsewhere` says where, after its colon (`fixed elsewhere: <where>`)";
     if (FIXED_WORDS.includes(word) && !owesRecheck(review, id)) return null;
@@ -438,7 +439,7 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
     }),
   );
   if (open.length)
-    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line, its closing after the line's last → opening with one of ${CLOSINGS}: \`fixed in <sha>\` a commit on this branch, \`fixed in the survey\` or \`fixed elsewhere:\` on the body's word for a finding owing no recheck (one owing one in the review's own word too), \`conceded:\` and \`turned down:\` in the review's own word, \`ruled by the user: "<their words>"\` as they typed them. \`node ~/.claude/hooks/review-gate.mjs --closings\` prints each line.`;
+    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line, its closing after the line's last → opening with one of ${CLOSINGS}: \`fixed in <sha>\` a commit on this branch, \`fixed in the survey\` or \`fixed elsewhere:\` on the body's word for a finding owing no recheck (one owing one in the review's own word too), \`conceded:\` and \`turned down:\` in the review's own word, ${RULING_FORM}. \`node ~/.claude/hooks/review-gate.mjs --closings\` prints each line.`;
 };
 
 // the fixes a review still owes a recheck: its header's `<r> to recheck`,
@@ -475,7 +476,7 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
   if (why) return why;
   const owing = reviews.filter((one) => owedOf(one, section, transcript) > 0);
   if (owing.length)
-    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (${step("Review")}); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
+    return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (${step("Review")}); a case against one goes to the user, and the body closes it ${RULING_FORM}.`;
   if (found.sha) {
     const unnamed = unreadSince(cwd, found.sha, undefined, reviews.flatMap((one) => polishIds(one.path)));
     if (unnamed.length)

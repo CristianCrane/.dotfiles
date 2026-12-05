@@ -607,36 +607,67 @@ const leaves = (value, path = "", into = {}) => {
   return into;
 };
 
-// the messages the user typed in this session, each's text with its
-// whitespace runs as one space: the transcript's `origin.kind: "human"`
-// entries, never an agent's relay, a tool result or a task notification
-// (a subagent's hook input carries the main session's transcript_path)
-export const userMessages = (transcript) =>
+// the transcript's entries in order, each as { said, asked }: `said` the
+// text of a message the user typed (an `origin.kind: "human"` entry, never
+// an agent's relay, a tool result or a task notification; a subagent's
+// hook input carries the main session's transcript_path), `asked` the
+// main session's own text, each with its whitespace runs as one space
+const turnsOf = (transcript) =>
   lines(readFileSync(transcript, "utf8")).flatMap((line) => {
     try {
       const entry = JSON.parse(line);
-      if (entry.type !== "user" || entry.isMeta || entry.origin?.kind !== "human") return [];
       const content = entry.message?.content;
-      return [flat(typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join(" "))];
+      const text = () => flat(typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join(" "));
+      if (entry.type === "user" && !entry.isMeta && entry.origin?.kind === "human") return [{ said: text() }];
+      if (entry.type === "assistant" && !entry.isSidechain) return [{ asked: text() }];
+      return [];
     } catch {
       return [];
     }
   });
 
+// the messages the user typed in this session
+export const userMessages = (transcript) => turnsOf(transcript).flatMap(({ said }) => (said === undefined ? [] : [said]));
+
 // whether the user typed `quote` in this session
 export const userTyped = (transcript, quote) => userMessages(transcript).some((text) => text.includes(flat(quote)));
 
+// whether the user typed `words` in answer to `question`: a message of
+// theirs holds the words, and the main session's text since their message
+// before it holds the question
+export const userAnswered = (transcript, words, question) => {
+  let asked = "";
+  for (const turn of turnsOf(transcript)) {
+    if (turn.asked !== undefined) asked += ` ${turn.asked}`;
+    else if (turn.said.includes(flat(words)) && asked.includes(flat(question))) return true;
+    else asked = "";
+  }
+  return false;
+};
+
 // the user outranks the reviewer: a case put to them closes by their
-// ruling, quoted (`ruled by the user: "<their words>"`, at the start of
-// `line`) from a message they typed in this session (userTyped, as a
-// dictated survey's quote is): the author's word alone ended a `[recheck]`
-// finding with no fix and no reader (review-gate's round 1 F30)
+// ruling (RULING_FORM, at the start of `line`), from a message they typed
+// in this session: their words alone at 8 characters or more (userTyped,
+// as a dictated survey's quote is), or at any length beside the question
+// they answer (userAnswered: a "Yep" to a precise question had to be said
+// again in more words, 3ff638d9, L250). The author's word alone ended a
+// `[recheck]` finding with no fix and no reader (review-gate's round 1
+// F30). Every turn-down and doc that asks for a ruling quotes this form
 export const RULED = "ruled by the user";
-const wordsOf = (ruling) => ruling.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
+export const RULING_FORM =
+  '`ruled by the user: "<their words>"`, as they typed them (8 characters or more), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`, the question as the main session wrote it before their answer';
+// a ruling's words and the question they answer, if it names one (it runs
+// to the line's last `"`, so it may quote too); null for no ruling, short
+// words with no question, or a question under 8 characters
+export const rulingOf = (ruling) => {
+  const [, words, question] = ruling.match(/^ruled by the user:\s*"([^"]+)"(?:\s+to\s+"(.+)")?/) ?? [];
+  if (!words || (question === undefined ? words.length < 8 : flat(question).length < 8)) return null;
+  return { words, question };
+};
 export const userRuled = (line, transcript) => {
-  const words = wordsOf(line);
+  const ruling = rulingOf(line);
   try {
-    return Boolean(words && transcript && userTyped(transcript, words));
+    return Boolean(ruling && transcript && (ruling.question === undefined ? userTyped(transcript, ruling.words) : userAnswered(transcript, ruling.words, ruling.question)));
   } catch {
     return false;
   }
@@ -743,7 +774,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
 // whose first line the plan or critical review marks `[the user's]` holds
 // the build until the user rules on it, in words they typed in this
 // session (userRuled): a line of the survey, or of the review's own for
-// it, carries `ruled by the user: "<their words>"` after its id (rulingOn).
+// it, carries a ruling (RULING_FORM) after its id (rulingOn).
 // A ruling checked so is kept, its words' hash by review and id, in a
 // state file beside the survey (`rulings-<key>.md`), so a later session
 // takes the same words without the user saying them again (round 1's
@@ -763,9 +794,12 @@ export const userCallsOpen = (cwd, key, transcript) => {
   const before = JSON.stringify(kept);
   const ruled = (kind, id) => (line) => {
     const ruling = rulingOn(line, id) ?? "";
-    const words = wordsOf(ruling);
-    if (!words) return false;
-    const hash = createHash("sha1").update(flat(words)).digest("hex").slice(0, 12);
+    const said = rulingOf(ruling);
+    if (!said) return false;
+    const hash = createHash("sha1")
+      .update(said.question === undefined ? flat(said.words) : `${flat(said.words)}\0${flat(said.question)}`)
+      .digest("hex")
+      .slice(0, 12);
     if (kept[`${kind} ${id}`] === hash) return true;
     if (!userRuled(ruling, transcript)) return false;
     kept[`${kind} ${id}`] = hash;
@@ -786,7 +820,7 @@ export const userCallsOpen = (cwd, key, transcript) => {
     );
     // the ids the survey holds a ruling on that no check here took: words
     // typed in a session before rulings were kept, or changed since
-    const unheard = ids.filter((id) => survey.some((line) => wordsOf(rulingOn(line, id) ?? "")));
+    const unheard = ids.filter((id) => survey.some((line) => rulingOf(rulingOn(line, id) ?? "")));
     return ids.length ? [{ path, ids, unheard }] : [];
   });
   try {
@@ -801,7 +835,7 @@ const userCallsMissing = (cwd, work, found, input) => {
   const unheard = open.flatMap(({ unheard }) => unheard);
   if (unheard.length)
     return `the survey (${found.path}) holds a ruling on ${unheard.join(", ")}, marked \`${USERS}\`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here, as they typed them, and the edit goes through. If they were never the user's words, end your phase and report each call with what each answer would do`;
-  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds (the \`ui\` skill's edges: one, several, capped, none; L246); the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
+  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds (the \`ui\` skill's edges: one, several, capped, none; L246); the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with ${RULING_FORM}`;
 };
 
 // The Design a critical plan pass read (L210; empire-cleaning #601, where

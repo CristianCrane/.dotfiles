@@ -189,7 +189,10 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
   let transcript;
   if (said !== undefined) {
     transcript = join(scratchDir(), "t.jsonl");
-    writeFileSync(transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: said } })}\n`);
+    // a list is the session's turns: a string the user's, `{ asked }` the main session's
+    const turn = (one) =>
+      one.asked === undefined ? { type: "user", origin: { kind: "human" }, message: { role: "user", content: one } } : { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: one.asked }] } };
+    writeFileSync(transcript, (Array.isArray(said) ? said : [said]).map((one) => `${JSON.stringify(turn(one))}\n`).join(""));
   }
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
@@ -555,6 +558,11 @@ const STATES = {
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
       // one ruling after two ids closes the one just before it (round 1's F9)
       owesRuledShared: [() => 'F2 too → ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
+      // a short answer closes it beside the question it answered, the main
+      // session's text since the user's message before it (L250)
+      owesRuledAsked: [() => 'ruled by the user: "Yep" to "hold resend for PR 2?"', ["hi", { asked: "One call is yours. F1: hold resend for PR 2?" }, "Yep"]],
+      owesRuledAskedOther: [() => 'ruled by the user: "Yep" to "hold resend for PR 2?"', [{ asked: "One call is yours. F1: hold resend for PR 2?" }, "later", { asked: "Merge it now?" }, "Yep"]],
+      owesRuledShortBare: [() => 'ruled by the user: "Yep"', "Yep"],
     }).map(([name, [closing, said]]) => [
       name,
       ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
@@ -1034,8 +1042,12 @@ const CASES = [
   ["owesRuled", "gh pr ready", THROUGH],
   ["owesRuled", "gh pr ready 12", NAMED],
   // the author's word alone, or the user's unquoted, isn't their ruling
-  ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
-  ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
+  ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session, `ruled by the user: "<their words>"`, as they typed them \(8 characters or more\), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`/],
+  ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
+  ["owesRuledAsked", "gh pr ready", THROUGH],
+  ["owesRuledAsked", "gh pr ready 12", NAMED],
+  ["owesRuledAskedOther", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
+  ["owesRuledShortBare", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
   ["owesRuledShared", "gh pr ready", /F1: its ruling follows another finding's id on its line, so it closes that one/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
   ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
@@ -2384,7 +2396,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
   };
-  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds \(the `ui` skill's edges: one, several, capped, none; L246\); the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
+  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds \(the `ui` skill's edges: one, several, capped, none; L246\); the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words>"`, as they typed them \(8 characters or more\), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`, the question as the main session wrote it before their answer\. The edit goes through once that's written\.$/s;
 
   const marked = setUp();
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
@@ -2396,6 +2408,10 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
   assert.match(edit(setUp({ survey: `Plan review: F1 taken. F2 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling after F2 on F1's line is F2's alone (round 1's F9)");
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
+  // or any length beside the question they answered (L250)
+  const ASKED = 'F1 ruled by the user: "Yep" to "keep the "old" price for now?"';
+  assert.equal(edit(setUp({ survey: `Plan review: ${ASKED}\n`, said: [{ asked: 'F1 is yours: keep the "old" price for now?' }, "Yep"] })), null, "a short answer to the question");
+  assert.match(edit(setUp({ survey: `Plan review: ${ASKED}\n`, said: [{ asked: "Merge it?" }, "Yep"] })), UNHEARD, "a short answer to another question");
   assert.equal(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: `ok, ${RULING}, thanks` })), null, "the survey's line, in their words");
   assert.equal(
     edit(setUp({ plan: `F1. [the user's] the price rule — a.ts\n## Previous findings\n- F1 [the user's] the price rule → ruled by the user: "${RULING}"\n`, said: RULING })),

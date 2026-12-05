@@ -33,7 +33,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
-import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, processBatch, REVIEW_KINDS, reviewFiles, RULING_FORM, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -113,7 +113,7 @@ const pastCap = (type, prompt) => {
   if (!owed && !batch)
     return `No fix the ${type} reads is owed a recheck (${owers.join(", ")}: each header reads 0 to recheck, or there's no file)${out.kind === "ux-review" ? ", and no commit since its shots changes what a person sees (a screen's file or its words, its subject naming no `U<n>`)" : ""}, and ${RULE}. Fix what's left with no pass: each commit's subject names the finding it fixes, and the PR body closes it; a case against one goes to the user, whose ruling closes it.`;
   if (pass.sha && stillHead(checkout, pass.sha))
-    return `${out.path} already reads HEAD (${pass.sha}, or only comment lines since), and ${RULE}: commit the fixes first. A case against a finding with no fix to read goes to the user, whose ruling closes it (\`ruled by the user:\`).`;
+    return `${out.path} already reads HEAD (${pass.sha}, or only comment lines since), and ${RULE}: commit the fixes first. A case against a finding with no fix to read goes to the user, whose ruling closes it (${RULING_FORM}).`;
 };
 
 // A message to a builder past its plan review is turned down once, quoting
