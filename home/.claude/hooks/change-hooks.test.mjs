@@ -897,6 +897,7 @@ const CASES = [
   ["seenNoBefore", "gh pr create --title t --body-file <body>", /says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`.* Or open it as a draft/],
   ["seenNoBefore", "gh pr create --draft --title t --body-file <body>", THROUGH],
   ["seenNone", "gh pr ready", THROUGH],
+  ["seenNone", "gh pr ready 12", NAMED],
   ["readyElsewhere", "cd <repo> && gh pr ready", THROUGH],
   ["readyElsewhere", "gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["readyElsewhere", "cd <repo> && gh pr ready 12", NAMED],
