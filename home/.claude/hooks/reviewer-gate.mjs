@@ -53,7 +53,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { deny, designOf, hook, inGitDir, inside, ownScratch } from "./lib.mjs";
+import { CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
 import { notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
@@ -118,6 +118,17 @@ const criticalHeader = (path, input) => {
   const survey = join(dirname(file), basename(file).replace(/^critical-review-/, "survey-"));
   const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : "<the hash in your prompt>";
   return `A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line (\`# Critical review: <branch> @ <short sha>, plan, design ${design}, <n> to recheck\`), as critical-reviewer.md's Output says. The edit gate and the next plan pass read it.`;
+};
+
+// why a review's Previous findings can't go as written: a closing that
+// opens with no word of lib's CLOSINGS, as the gates read only that word
+// (L236; .dotfiles#85's reader of free closings cost four rechecks, ~1.7M
+// of 8.0M). Its text as the Write or Edit leaves it
+const closings = (path, input) => {
+  const unlisted = unlistedClosings(written(resolve(path), input));
+  if (!unlisted.length) return;
+  const cut = (line) => (line.length > 160 ? `${line.slice(0, 157)}…` : line);
+  return `${path}'s Previous findings: ${unlisted.map((line) => `\`${cut(line)}\``).join("; ")} ${unlisted.length === 1 ? "opens" : "open"} its closing with no listed word. Each closing, after its line's last → (outside code), opens with one of ${CLOSINGS}, and that word covers the whole finding: one with parts takes the word of a part that still holds it (\`open\`, \`reopened\`, \`held\`), and the parts follow in plain words (change-reviewer.md, Output). The gates read only that word.`;
 };
 
 // commands that act only on the paths in their words, wherever they run
@@ -257,6 +268,7 @@ const READS =
 const HELD = {
   "change-reviewer": {
     owns: ownReview,
+    checks: closings,
     writes: () => "its review: the output path you were given, a plan-review or review file beside the survey in the git dir",
   },
   curator: { owns: under(CURATOR), writes: () => `its output: the path you were given, under ${CURATOR}` },
@@ -277,11 +289,12 @@ const HELD = {
         return false;
       }
     },
+    checks: closings,
     writes: () => "its review: the output path you were given, a ux-review-<branch>.md in the git dir's claude/ folder",
   },
   "critical-reviewer": {
     owns: criticalOwns,
-    checks: criticalHeader,
+    checks: (path, input) => criticalHeader(path, input) ?? (/\.md$/.test(path) ? closings(path, input) : undefined),
     writes: () => "its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)",
     runs: criticalRuns,
     ran: (why, input) => {

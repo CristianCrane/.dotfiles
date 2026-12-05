@@ -1524,6 +1524,50 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   assert.doesNotMatch(said, /under null/);
 });
 
+// L236: a review's Previous findings each close with a word of lib's
+// CLOSINGS, held where the review is written, as the gates read only that
+// word. The refused shapes are real ones: 78859f00's critical review
+// (`met, built`, `coordinator's ruling stands`), e64d78cb's (`fixed
+// elsewhere: in the samples` passes), #85's labelled parts
+test("reviewer-gate: a review's closings open with a listed word, for each reviewer that writes one", () => {
+  const { repo } = scratchRepo();
+  write(repo, "survey", "Change: x\n");
+  const run = (agent_type, kind, content) => {
+    const ran = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type, tool_input: { file_path: stateFile(repo, kind, BRANCH), content } });
+    return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const review = (previous) => `# Change review: ${BRANCH} @ abc1234, recheck 1, 0 to recheck\n## Previous findings\n${previous}## Findings\n- F9 a finding's own bullet → met\n## Searched\n- rg x → met\n`;
+  const fine = [
+    "- F1 [recheck] a → fixed in abc1234",
+    "- F2 b → fixed in the survey",
+    "- F3 c → fixed elsewhere: in the samples",
+    "- F4 d → open: (a) is fixed in abc1234, (b) still",
+    "- F5 e → reopened: g undoes it",
+    "- F6 f → held: still wrong",
+    "- F7 g → conceded: rare",
+    "- F8 h → turned down: not this change's",
+    '- F10 i quotes `→ met` in code → ruled by the user: "leave it"',
+  ];
+  assert.equal(run("change-reviewer", "review", review(`${fine.join("\n")}\n`)), "");
+  assert.equal(run("change-reviewer", "plan-review", review("")), "", "a plan review has none");
+  const LISTED = /'s Previous findings: .* its closing with no listed word\. Each closing, after its line's last → \(outside code\), opens with one of `fixed in <sha>`, `fixed \(<shot>\)`.*The gates read only that word\.$/;
+  for (const line of ["- F1 [recheck] a → met, built: the held group", "- F1 a → coordinator's ruling stands: no floor", "- F1 a → (a) fixed in abc1234; (b) open: still", "- F1 a → fixed: the survey answers it", "- F1 a → answered: issues #416", "- F1 a with no arrow"]) {
+    const said = run("change-reviewer", "review", review(`${line}\n`));
+    assert.match(said, LISTED, line);
+    assert.ok(said.includes(`\`${line}\``), line);
+  }
+  // the UX template's own word passes, and the critical-reviewer's file is
+  // checked after its header
+  assert.equal(run("ux-reviewer", "ux-review", `# UX review: ${BRANCH} @ abc1234, pass 2, 0 to recheck\n## Previous findings\n- U1 [recheck] a → fixed (web-1.png)\n`), "");
+  assert.match(run("ux-reviewer", "ux-review", `# UX review: ${BRANCH} @ abc1234, pass 2, 0 to recheck\n## Previous findings\n- U1 a → fixed for case 7\n`), LISTED);
+  assert.match(run("critical-reviewer", "critical-review", `# Critical review: ${BRANCH} @ abc1234, diff, 0 to recheck\n## Previous findings\n- C3 a → met, built\n`), LISTED);
+  // an Edit is read as it leaves the file
+  const file = write(repo, "review", review(`${fine[0]}\n`));
+  const edit = (old_string, new_string) => JSON.parse(runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "change-reviewer", tool_input: { file_path: file, old_string, new_string } }).stdout || "null");
+  assert.match(edit("fixed in abc1234", "fixed.").hookSpecificOutput.permissionDecisionReason, LISTED);
+  assert.equal(edit("fixed in abc1234", "conceded: rare"), null);
+});
+
 // capture.mjs writes one raw signal to ~/.claude/process/inbox.jsonl, with
 // its id, the session Claude Code sets, and the checkout's folder; a kind
 // it doesn't know, or nothing said, writes nothing
@@ -1771,7 +1815,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g (F6)");
   const head = git(state.repo, "rev-parse", "--short", "HEAD");
   const review = (sha, previous, findings) => write(state.repo, "review", `# Change review: ${BRANCH} @ ${sha}, recheck 1, 1 to recheck\n## Previous findings\n${previous}## Findings\n${findings}`);
-  review(head, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n`, "F4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\nF6. g reads the wrong file — g.txt\n");
+  review(head, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → fixed in ${h}, the rest in the survey\n`, "F4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\nF6. g reads the wrong file — g.txt\n");
   commit(state.repo, "e.txt", "e\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: e (F5)");
   const fixed = git(state.repo, "rev-parse", "--short", "HEAD");
@@ -1785,7 +1829,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
     `F3: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F3, and its reviewer's next pass gives its word`,
     `F7: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F7, or put your case to its reviewer's next pass`,
     `- Review: F8 h → fixed in ${h}`,
-    `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,
+    `- Review: F9 i → fixed in ${h}, the rest in the survey`,
     "- Review: F4 d → listed",
     `F5: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F5, and its reviewer's next pass gives its word`,
     `F6: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F6, or put your case to its reviewer's next pass`,
@@ -1810,24 +1854,24 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   // F18's line, F19)
   assert.equal(tags(`- F7 [recheck] f → fixed in ${h}: a \`→ open:\` case\n`), `- Review: F7 f → fixed in ${h}: a \`→ open:\` case`);
   assert.match(tags(`- F7 [recheck] f → reopened: g undoes what was fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}; (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
-  // a label after a comma starts a part, and a backtick with no closer is
-  // plain text (recheck 3 F22, F21)
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}, (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h},(b) open: still\n`), /^F7: open in .*: it owes a recheck/, "without its space too (recheck 4 F23)");
+  // the word that opens a closing covers the whole finding, so one with a
+  // part still holding it opens with that part's word (L236), and a sha
+  // it quotes further on doesn't close it; a backtick with no closer is
+  // plain text (recheck 3 F21)
+  assert.match(tags(`- F7 [recheck] f → open: (b) still, though (a) is fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
   assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");
   // the recheck gives its word on F3 and F5
-  review(c, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → fixed in ${c}\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n- F4 [polish] d\n- F5 [recheck] e reads the wrong file → fixed in ${fixed}\n- F6 g reads the wrong file\n`, "");
+  review(c, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → fixed in ${c}\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → fixed in ${h}, the rest in the survey\n- F4 [polish] d\n- F5 [recheck] e reads the wrong file → fixed in ${fixed}\n- F6 g reads the wrong file\n`, "");
   // from another worktree, by the branch's name
   const elsewhere = join(scratchDir(), "main");
   git(state.repo, "worktree", "add", "-q", elsewhere, "main");
   ran = closings(elsewhere, BRANCH);
   assert.equal(ran.status, 0, ran.stderr);
   const lines = ran.stdout.trim().split("\n");
-  assert.deepEqual(lines.slice(2), [`- Review: F3 c → fixed in ${c}`, `- Review: F7 f → fixed in ${f7}`, `- Review: F8 h → fixed in ${h}`, `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,"- Review: F4 d → listed", `- Review: F5 e reads the wrong file → fixed in ${fixed}`, `- Review: F6 g reads the wrong file → fixed in ${g}`]);
+  assert.deepEqual(lines.slice(2), [`- Review: F3 c → fixed in ${c}`, `- Review: F7 f → fixed in ${f7}`, `- Review: F8 h → fixed in ${h}`, `- Review: F9 i → fixed in ${h}, the rest in the survey`,"- Review: F4 d → listed", `- Review: F5 e reads the wrong file → fixed in ${fixed}`, `- Review: F6 g reads the wrong file → fixed in ${g}`]);
   assert.match(closings(elsewhere, "nope").stderr, /^review-gate: nope is checked out in no worktree of this repo/);
   assert.match(closings(state.repo, "a", "b").stderr, /^Usage: /);
 
@@ -1839,7 +1883,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   };
   assert.match(reason(`${lines.join("\n")}\n`), /has 1 to recheck/);
   // a closing copied wrong comes back with the line it takes
-  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace("(b) fixed in the survey", "(b) open: still")}\n`);
+  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace(`→ fixed in ${h}, the rest`, `→ open: still, though fixed in ${h}, the rest`)}\n`);
   assert.match(wrong, /F9: its closing still holds it \(`open`\)/, "a sha it quotes doesn't close a line that holds it (recheck 2 F19)");
   assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
   assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);

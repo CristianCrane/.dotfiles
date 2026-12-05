@@ -52,6 +52,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import {
   argsOf,
+  arrowAt,
+  CLOSINGS,
+  closingOf,
+  STANDS,
+  POLISH,
   atStakes,
   base,
   stackedOn,
@@ -223,40 +228,24 @@ const shapeOf = (text, cwd) => {
 // line passes with one only when the review gives the finding it too, as
 // the word after the last → of its own line for the finding, but for a
 // fix off the branch (FIXED_WORDS) to a finding owing no recheck (unclosed).
-// Both lines are read after their last →, as a finding's text before it
-// can quote one of the words (dotfiles review F13, 2026-11-23)
+// Both lines are read after their last → (lib's closingOf), as a
+// finding's text before it can quote one of the words (dotfiles review
+// F13, 2026-11-23), and only by the word that opens the closing (lib's
+// CLOSINGS, L236)
 const FIXED_WORDS = ["fixed in the survey", "fixed elsewhere"];
 const REVIEWERS_WORDS = [...FIXED_WORDS, "conceded", "turned down", "ruled by the user"];
 // the user outranks the reviewer: a case put to them, when no pass of the
 // reviewer runs to weigh it, closes by their ruling in the body alone
 // (lib's userRuled)
 // a later pass's polish, marked `[polish]` in the review, needs no fix: it
-// closes on the body's list (`listed`) or in an issue (the `change` skill's
-// Review, 2026-11-26). Only a later pass's (its header's `recheck <n>` or
-// `pass <n>`): the first look's file is most changes' last, and its polish
-// is fixed (round 1 F31)
-const POLISH = /^(?:listed|filed in #\d+)\b/;
+// closes on the body's list (`listed`) or in an issue (lib's POLISH; the
+// `change` skill's Review, 2026-11-26). Only a later pass's (its header's
+// `recheck <n>` or `pass <n>`): the first look's file is most changes'
+// last, and its polish is fixed (round 1 F31)
 const laterPass = (path) => {
   const pass = passOf(path);
   return Boolean(pass?.recheck || pass?.pass);
 };
-// where a line's word begins: its last → outside a `code` span, or -1
-// (a review that quotes `→ open:` in its word isn't saying open; recheck 2
-// F18's own line)
-// A backtick opens a span only with a closer after it, as Markdown pairs
-// them: a stray one, or one a cut left alone, is plain text (recheck 3
-// F21)
-const arrowAt = (line) => {
-  const chars = [...line];
-  let at = -1;
-  let code = false;
-  for (const [i, char] of chars.entries()) {
-    if (char === "`" && (code || chars.indexOf("`", i + 1) >= 0)) code = !code;
-    else if (char === "→" && !code) at = i;
-  }
-  return at;
-};
-const closingOf = (line) => [...line].slice(arrowAt(line) + 1).join("").trim();
 // whether the review marks finding `id` `[tag]`: in the tags that open
 // its line, after its id, not in its words (a finding about `[recheck]`
 // read as owing one; recheck 1 F18)
@@ -286,7 +275,7 @@ const unclosed = (cwd, section, id, review, transcript) => {
     .map(wordOf);
   const whys = named.map((named) => {
     const line = closingOf(named);
-    if (holds(line)) return `its closing still holds it (\`${partsOf(line).find((part) => STANDS.test(part)).match(STANDS)[0]}\`): fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`;
+    if (STANDS.test(line)) return `its closing still holds it (\`${line.match(STANDS)[0]}\`): fix it, its commit's subject naming ${id}, or put your case to its reviewer's next pass`;
     if (POLISH.test(line)) {
       if (!tagged(review, id, "polish"))
         return "`listed` and `filed in #<n>` close only a finding the review marks `[polish]`: fix this one";
@@ -308,9 +297,8 @@ const unclosed = (cwd, section, id, review, transcript) => {
     if (sha) return onBranch(cwd, sha) ? null : `\`fixed in ${sha}\` is no commit on this branch: after a rebase or an amend, give the new sha; a fix that landed elsewhere (main, another PR) is \`fixed elsewhere: <where>\`, as the review says`;
     if (/\bfixed\b/.test(line))
       return "it says fixed, but in no commit on this branch: a fix to the survey's text is `fixed in the survey`, one anywhere else (an issue, a comment) is `fixed elsewhere: <where>`, as the review says";
-    if (/\banswered\b/.test(line))
-      return "`answered` closes nothing: a finding is `fixed in <sha>`, `fixed in the survey` or `fixed elsewhere:` (one owing a recheck in the review's own word too), or takes the review's own word on it (`conceded:`, `turned down:`), or `ruled by the user:`";
-    return "its line says neither `fixed in`, `listed` or `filed in #<n>` for a `[polish]` finding, `ruled by the user:`, nor the review's own word on it";
+    if (/\banswered\b/.test(line)) return `\`answered\` closes nothing: a closing opens with one of ${CLOSINGS}`;
+    return `its closing opens with none of ${CLOSINGS}`;
   });
   return whys.includes(null) ? null : whys[0];
 };
@@ -318,27 +306,16 @@ const unclosed = (cwd, section, id, review, transcript) => {
 // the review's own last word on finding `id` of `review`, after its
 // line's last →, if any
 const saidOf = (review, id) => findingLines(review.text, id).filter((line) => arrowAt(line) >= 0).map(closingOf).at(-1);
-// a closing's parts, split at `;` or before a label, each without its
-// `(a)` / `(b), (c)` labels: `(a) fixed in 1ecdb36; (b) open: …` is two,
-// and so is `(a) fixed in 1ecdb36, (b) open: …`, with or without its space
-// (recheck 3 F22, recheck 4 F23)
-const partsOf = (closing) =>
-  (closing ?? "")
-    .split(/\s*;\s*|(?<!\([a-z]\),?)(?:[,.]\s*|\s+)(?=\([a-z]\)[,\s])/)
-    .map((part) => part.trim().replace(/^(?:\([a-z]\)[,\s]*)+/, ""));
-// whether any part of a closing still holds its finding
-const STANDS = /^(?:open|held|reopened)\b/;
-const holds = (closing) => partsOf(closing).some((part) => STANDS.test(part));
-// the `fixed in <sha>` a review's word `said` opens with, its first part's
-// (recheck 2 F19: one quoted further on, `reopened: g undoes what was fixed
-// in X`, isn't its word)
-const fixedSha = (said) => partsOf(said)[0].match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
-// whether the review's word `said` on a finding is that it's fixed: its
-// first part says `fixed` (`fixed`, `fixed in <sha>` of the branch, `(a)
-// fixed in X`), and no part still holds it. Its other parts may say more
-// in its own words (`…; the definition's fault (F12) is fixed in Y`)
+// the `fixed in <sha>` a review's word `said` opens with (recheck 2 F19:
+// one quoted further on, `reopened: g undoes what was fixed in X`, isn't
+// its word)
+const fixedSha = (said) => (said ?? "").match(/^fixed in ([0-9a-f]{7,40})\b/)?.[1];
+// whether the review's word `said` on a finding is that it's fixed: it
+// opens with `fixed` (`fixed in <sha>` of the branch, `fixed (<shot>)`),
+// which covers the whole finding, as a part that still holds it would
+// open with its own word (lib's CLOSINGS)
 const fixedWord = (cwd, said) => {
-  if (!/^fixed\b/.test(partsOf(said)[0]) || holds(said)) return false;
+  if (!/^fixed\b/.test(said ?? "")) return false;
   const sha = fixedSha(said);
   return !sha || onBranch(cwd, sha);
 };
@@ -448,7 +425,7 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
     }),
   );
   if (open.length)
-    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line ending \`fixed in <sha>\` (a commit on this branch), \`listed\` or \`filed in #<n>\` for a \`[polish]\` finding, \`ruled by the user: "<their words>"\`, \`fixed in the survey\` or \`fixed elsewhere:\` (one owing a recheck in the review's own word too), or the review's own word on it, after its line's last → (\`conceded:\`, \`turned down:\`). \`node ~/.claude/hooks/review-gate.mjs --closings\` prints each line.`;
+    return `The PR body's Change section (${body}) doesn't close every finding of ${reviews.map((one) => one.path).join(" and ")}: ${open.join("; ")}. Each finding gets its own line, its closing after the line's last → opening with one of ${CLOSINGS}: \`fixed in <sha>\` a commit on this branch, \`fixed in the survey\` or \`fixed elsewhere:\` on the body's word for a finding owing no recheck (one owing one in the review's own word too), \`conceded:\` and \`turned down:\` in the review's own word, \`ruled by the user: "<their words>"\` as they typed them. \`node ~/.claude/hooks/review-gate.mjs --closings\` prints each line.`;
 };
 
 // the fixes a review still owes a recheck: its header's `<r> to recheck`,
@@ -460,7 +437,7 @@ const unclosedAll = (cwd, work, found, body, section, seen, transcript) => {
 const owedOf = (one, section, transcript) => {
   const ruled = one.ids.filter((id) => {
     const line = findingLine(one.text, id);
-    const open = owesRecheck(one, id) && (arrowAt(line) < 0 || /^(?:open|held|reopened)\b/.test(closingOf(line)));
+    const open = owesRecheck(one, id) && (arrowAt(line) < 0 || STANDS.test(closingOf(line)));
     return open && (section ?? []).some((named) => new RegExp(`\\b${id}\\b`).test(named) && userRuled(rulingOn(named, id) ?? "", transcript));
   });
   return Math.max(0, one.toRecheck - ruled.length);

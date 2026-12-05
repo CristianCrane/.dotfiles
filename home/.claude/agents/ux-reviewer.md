@@ -62,6 +62,8 @@ P<n>. <screen>: <state>: left out | nothing reaches it | the catalog's <piece> â
 - <screen, case>: <one line on why>
 ```
 
+Each closing opens with one of these words, as change-reviewer.md's Output says; reviewer-gate holds it.
+
 The header's `<r> to recheck` counts the `[recheck]` findings your passes haven't seen fixed, and the PR gate takes each closing on whose word the `change` skill's PR body (`~/.claude/skills/change/pr-body.md`) says.
 
 Write it as the global CLAUDE.md's "Writing for me" says, as the user reads it, a repo's terms from its glossary. Reply with the output's path, the count of findings, how many are to recheck, and how many states weren't drawn (for a path map, how many states it left out).

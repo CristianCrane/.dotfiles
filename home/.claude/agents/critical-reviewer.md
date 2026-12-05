@@ -48,4 +48,6 @@ C<n>. <shown | suspicion>, <how sure>: <the claim> — <paths>
    Got in: <diff pass only: the plan held it | the build brought it in>
 ```
 
+Each closing opens with one of these words, as change-reviewer.md's Output says; reviewer-gate holds it.
+
 Reply with the output's path, the count of findings (shown and suspicions), how many are to recheck, and the three that matter most, one line each.

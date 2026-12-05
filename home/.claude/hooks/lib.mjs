@@ -1033,6 +1033,52 @@ export const tagsOf = (line, id) => {
   return { tags: opening?.[1] ?? "", words: opening ? line.slice(opening[0].length) : line };
 };
 
+// where a line's closing begins: its last → outside a `code` span, or -1
+// (a review that quotes `→ open:` in its word isn't saying open; recheck 2
+// F18's own line). A backtick opens a span only with a closer after it,
+// as Markdown pairs them: a stray one, or one a cut left alone, is plain
+// text (recheck 3 F21)
+export const arrowAt = (line) => {
+  const chars = [...line];
+  let at = -1;
+  let code = false;
+  for (const [i, char] of chars.entries()) {
+    if (char === "`" && (code || chars.indexOf("`", i + 1) >= 0)) code = !code;
+    else if (char === "→" && !code) at = i;
+  }
+  return at;
+};
+export const closingOf = (line) => [...line].slice(arrowAt(line) + 1).join("").trim();
+
+// The words a finding's closing opens with: one list (L236). A reviewer
+// writes one of them first, and that word covers the whole finding (one
+// with parts takes the word of a part that still holds it), as
+// reviewer-gate holds a review to when it's written; so review-gate reads
+// only that word. A reader of free closings cost .dotfiles#85 four
+// rechecks (~1.7M of 8.0M), each fix to its reading making a new bug.
+// FIXED: a commit on the branch, a UX review's shot, the survey, or off
+// the branch; STANDS: the finding still holds; REVIEWERS: the reviewer's
+// own word, or the user's ruling; POLISH: a PR body's, for a later pass's
+// `[polish]`
+export const FIXED = /^fixed (?:in (?:the survey\b|[0-9a-f]{7,40}\b)|elsewhere\b|\()/;
+export const STANDS = /^(?:open|reopened|held)\b/;
+export const REVIEWERS = /^(?:conceded|turned down|ruled by the user)\b/;
+export const POLISH = /^(?:listed\b|filed in #\d+\b)/;
+export const CLOSINGS =
+  "`fixed in <sha>`, `fixed (<shot>)` (a UX review's), `fixed in the survey`, `fixed elsewhere: <where>`, `open: <why>`, `reopened: <how>`, `held: <why>`, `conceded: <why>`, `turned down: <reason>` or `ruled by the user: <ruling>`, and in a PR body, for a later pass's `[polish]`, `listed` or `filed in #<n>`";
+export const listedClosing = (closing) => [FIXED, STANDS, REVIEWERS, POLISH].some((word) => word.test(closing));
+// the lines of a review's Previous findings whose closing doesn't open
+// with a listed word, a finding's line with no → among them
+export const unlistedClosings = (text) => {
+  const at = String(text ?? "").search(/^## Previous findings\b/m);
+  if (at < 0) return [];
+  const section = lines(text.slice(at)).slice(1);
+  const end = section.findIndex((line) => /^## /.test(line));
+  return section
+    .slice(0, end < 0 ? undefined : end)
+    .filter((line) => /^- [A-Z]\d+\b/.test(line) && !(arrowAt(line) >= 0 && listedClosing(closingOf(line))));
+};
+
 // whether `sha` names a commit the branch adds to its base
 export const onBranch = (cwd, sha) => {
   try {
