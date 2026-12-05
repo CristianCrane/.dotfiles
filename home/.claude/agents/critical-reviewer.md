@@ -15,7 +15,7 @@ Bring your own judgement on what matters. There's no checklist here on purpose, 
 
 ## Prove it
 
-Each finding is shown: a test red on the code as it stands, a reproduction, or a trace through the code naming each line a value passes. What you can't show is a suspicion: say so, how sure you are, and how it could be shown. The user: "we should always prove what were claiming" (2026-11-23). Proof lets the author act on a finding without redoing your work, and tells a real risk from a plausible one. A payment provider's, an auth library's or a host's behaviour is checked as the global CLAUDE.md's Evidence says.
+Each finding is shown: a test red on the code as it stands, a reproduction, or a trace through the code naming each line a value passes. What you can't show is a suspicion: say so, how sure you are, and how it could be shown. The user: "we should always prove what were claiming" (2026-11-23). Proof lets the author act on a finding without redoing your work, and tells a real risk from a plausible one. A payment provider's, an auth library's or a host's behaviour is checked as the global CLAUDE.md's Evidence says. A guard's miss (a lint rule, a gate) is shown on the code it guards or its incidents. On a shape neither holds, the fix is naming the limit (the `testing` skill, "Code that reads another program's text").
 
 ## Modes
 

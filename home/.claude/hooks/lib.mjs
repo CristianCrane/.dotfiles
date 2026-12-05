@@ -965,12 +965,36 @@ export const stillHead = (cwd, sha) => {
 // 17 files of new work after round 1, cited F7, F9 and F10 there and got
 // no review. A bare CI is a subject's topic ("Change: CI's Docs check …").
 // FIXES is what a subject names it fixes (steps.mjs reads a commit's answers by it)
+// A subject naming only `polish`, ids of a later pass's `[polish]`
+// (polishIds), is unread too: that finding needs no fix, so a commit
+// for it is new work, as empire-cleaning #604's d3f95402 merged rule
+// logic no reviewer read (L244)
 export const FIXES = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/;
-export const unreadSince = (cwd, sha, fixes = FIXES) => {
+export const unreadSince = (cwd, sha, fixes = FIXES, polish = []) => {
   const { on, own } = ownSince(cwd, sha);
+  const onlyPolish = (subject) => {
+    const ids = subject.match(/\b[FCU]\d+\b/g) ?? [];
+    return ids.length > 0 && ids.every((id) => polish.includes(id)) && !/\([^)]*\bCI\b[^)]*\)/.test(subject);
+  };
   return own
     .map((one) => one.sha)
-    .filter((one) => !on || !fixes.test(git(cwd, "log", "-1", "--format=%s", one)));
+    .filter((one) => {
+      if (!on) return true;
+      const subject = git(cwd, "log", "-1", "--format=%s", one);
+      return !fixes.test(subject) || onlyPolish(subject);
+    });
+};
+
+// the ids a review file marks `[polish]` when it's a later pass's (its
+// header's `recheck <n>` or `pass <n>`; the first look's polish is
+// fixed): unreadSince's `polish`. None for a missing file
+export const polishIds = (path) => {
+  const pass = passOf(path);
+  if (!pass?.recheck && !pass?.pass) return [];
+  const text = readFileSync(path, "utf8");
+  return ["F", "C", "U"]
+    .flatMap((letter) => idsOf(text, letter))
+    .filter((id) => findingLines(text, id).some((line) => tagsOf(line, id).tags.includes("[polish]")));
 };
 
 // whether a file changes what a person sees: one a page is drawn from

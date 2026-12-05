@@ -322,6 +322,35 @@ const STATES = {
       ],
     ]),
   ),
+  // a commit whose subject names only a `[polish]` finding (L244): a later
+  // pass's needs no fix, so its commit is new work no review has read
+  // (empire-cleaning #604's d3f95402); the first look's polish is fixed
+  // as any finding is, and a subject naming another id beside it is a fix
+  ...Object.fromEntries(
+    Object.entries({
+      polishFixed: ["recheck 1, 0 to recheck", "Fix: the nit (F2)", "listed"],
+      polishFirstLook: ["round 1, 0 to recheck", "Fix: the nit (F2)", "fixed in HEAD"],
+      polishBeside: ["recheck 1, 0 to recheck", "Fix: the nit and the bug (F1 F2)", "listed"],
+    }).map(([name, [header, message, closing]]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({
+            review: "## Findings\n- F1 [recheck] a bug → fixed\n- F2 [polish] a nit\n",
+            header,
+            body: (head) => prBody(head, `- Review: F1 a bug → fixed in HEAD\n- Review: F2 a nit → ${closing}\n`),
+          });
+          writeFileSync(join(state.repo, "c.txt"), "c\n");
+          git(state.repo, "add", ".");
+          git(state.repo, "commit", "-qm", message);
+          const sha = git(state.repo, "rev-parse", "--short", "HEAD");
+          writeFileSync(state.body, readFileSync(state.body, "utf8").replaceAll("fixed in HEAD", `fixed in ${sha}`));
+          return state;
+        },
+      ],
+    ]),
+  ),
   // main merged in after the review's last pass: its commits aren't the
   // branch's, so none waits on a read (red at a411298, which listed main's
   // c.txt); a merge's own edit is, as no pass read it (red at a411298,
@@ -603,6 +632,11 @@ const STATES = {
           passCiFix: "Fix: callOffice stays local to the Job page (knip, CI)",
         }).map(([name, commit]) => [name, { review: (head) => `# Change review: feature @ ${head}, round 1, 0 to recheck\n`, commit }]),
       ),
+      // a commit naming only a later pass's `[polish]` is new work (L244)
+      passPolishFixed: {
+        review: (head) => `# Change review: feature @ ${head}, recheck 1, 0 to recheck\n## Findings\n- F2 [polish] a nit\n`,
+        commit: "Fix: the nit (F2)",
+      },
       passRebased: {
         review: "# Change review: feature @ abc1234, round 1, 0 to recheck\n",
         "ux-review": "# UX review: feature @ abc1234, first pass, 0 to recheck\n",
@@ -804,6 +838,9 @@ const CASES = [
   ["citedInBody", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject/],
   ["fixNamed", "gh pr ready", THROUGH],
   ["fixNamed", "gh pr ready 12", NAMED],
+  ["polishFixed", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) .*a later pass's `\[polish\]` needs no fix: `listed` closes it\): .* run the change-reviewer on HEAD/],
+  ["polishFirstLook", "gh pr ready", THROUGH],
+  ["polishBeside", "gh pr ready", THROUGH],
   ["readyElsewhere", "cd <repo> && gh pr ready", THROUGH],
   ["readyElsewhere", "gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["readyElsewhere", "cd <repo> && gh pr ready 12", NAMED],
@@ -964,6 +1001,7 @@ const CASES = [
   ["passUnread", "ux-reviewer: shots, output <out>/ux-review-feature.md", /^No fix the ux-reviewer reads is owed a recheck/],
   ["passFixNamed", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
   ["passCitedInBody", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
+  ["passPolishFixed", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passCiTopic", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passCiFix", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
   ["passChangeOwes", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],

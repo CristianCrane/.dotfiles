@@ -76,6 +76,7 @@ import {
   masked,
   onBranch,
   passOf,
+  polishIds,
   positional,
   processBatch,
   prArgs,
@@ -457,9 +458,9 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
   if (owing.length)
     return `${owing.map((one) => `${one.path} has ${owedOf(one, section, transcript)} to recheck`).join("; ")}: a reviewer still owes those fixes a read. Commit each fix, its subject naming the finding, and run that reviewer's next pass (${step("Review")}); a case against one goes to the user, and the body closes it \`ruled by the user: "<their words>"\`, as they typed them.`;
   if (found.sha) {
-    const unnamed = unreadSince(cwd, found.sha);
+    const unnamed = unreadSince(cwd, found.sha, undefined, reviews.flatMap((one) => polishIds(one.path)));
     if (unnamed.length)
-      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (${step("Review")}).`;
+      return `${unnamed.map((sha) => sha.slice(0, 7)).join(", ")} came after the change review's last pass (${found.sha}) and name${unnamed.length === 1 ? "s" : ""} no finding it fixes in its subject (\`F<n>\`, \`C<n>\`, \`U<n>\`, or \`(CI)\`; ids in the body alone are cited in passing; a later pass's \`[polish]\` needs no fix: \`listed\` closes it): name the findings a fix fixes in its subject, as \`Fix: … (F3 U2)\` (\`git commit --amend\` or a reword); a commit that fixes none is new work no review has read, so run the change-reviewer on HEAD (${step("Review")}).`;
   }
   return notesOpen(cwd, work);
 };

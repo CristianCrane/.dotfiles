@@ -33,7 +33,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
-import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -94,7 +94,9 @@ const pastCap = (type, prompt) => {
   let batch = false;
   try {
     batch = out.kind === "review" && processBatch(branchOf(checkout));
-    if (out.kind === "review" && pass.sha && unreadSince(checkout, pass.sha).length) return;
+    // a later pass's `[polish]` fixed is new work too (L244)
+    const polish = ["review", "critical-review", "ux-review"].flatMap((kind) => polishIds(join(dirname(out.path), `${kind}-${key}`)));
+    if (out.kind === "review" && pass.sha && unreadSince(checkout, pass.sha, undefined, polish).length) return;
     if (out.kind === "ux-review" && pass.sha && unseenScreens(checkout, pass.sha).length) return;
   } catch {}
   if (!owed && !batch)
