@@ -292,24 +292,32 @@ export const prArgs = (command, hidden, step) => {
   return { end, args, elsewhere };
 };
 
-// the folder a command runs in at `at`: the last `cd` before it, if any, found in the
-// masked command with its substitutions blanked too (so a `cd` in a
-// heredoc, a quote or a substitution doesn't count) and read from the original
+// the folder a command runs in at `at`: each `cd` before it in turn, a
+// relative one from where the last left it (`cd repo && cd web`), found
+// in the masked command with its substitutions and each `( … )` closed
+// before `at` blanked too (so a `cd` in a heredoc, a quote, a
+// substitution or a finished subshell doesn't count; L243) and read from
+// the original. A `)` with no `(` open (a case pattern's) closes nothing
 export const dirOf = (command, hidden, at, cwd) => {
   const outside = hidden.slice(0, at).split("");
   for (const { start, end } of substitutions(command)) outside.fill(" ", start, end);
+  const open = [];
+  outside.forEach((char, index) => {
+    if (char === "(") open.push(index);
+    else if (char === ")" && open.length) outside.fill(" ", open.pop(), index + 1);
+  });
   const cds = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, "dg"))];
-  if (cds.length === 0) return cwd;
-  const [start, end] = cds.at(-1).indices[1];
-  const dir = unquote(command.slice(start, end)).replace(/^~(?=\/|$)/, homedir());
-  return resolve(cwd, dir);
+  return cds.reduce((dir, cd) => {
+    const [start, end] = cd.indices[1];
+    return resolve(dir, unquote(command.slice(start, end)).replace(/^~(?=\/|$)/, homedir()));
+  }, cwd);
 };
 
 // the edited file's own checkout (the nearest folder that exists: a new
 // file's own may not yet), so an edit in a worktree counts that worktree;
 // through a symlink (~/.claude's links into the dotfiles), the checkout
 // it really is in, so the link is gated like its target; for a shell
-// command, the folder its last `cd` leaves (an agent's shell starts in its
+// command, the folder its `cd`s leave (an agent's shell starts in its
 // parent's folder on every call, so it works in its own worktree by cd)
 export const cwdFor = (input) => {
   const command = input.tool_input?.command;
@@ -357,7 +365,7 @@ export const workOf = (cwd, input) => {
 
 // whether git ignores `path` in `cwd`'s checkout (a path outside it, or
 // any other error, counts as not ignored)
-const ignored = (cwd, path) => {
+export const ignored = (cwd, path) => {
   try {
     git(cwd, "check-ignore", "--quiet", "--", path);
     return true;
@@ -599,36 +607,67 @@ const leaves = (value, path = "", into = {}) => {
   return into;
 };
 
-// the messages the user typed in this session, each's text with its
-// whitespace runs as one space: the transcript's `origin.kind: "human"`
-// entries, never an agent's relay, a tool result or a task notification
-// (a subagent's hook input carries the main session's transcript_path)
-export const userMessages = (transcript) =>
+// the transcript's entries in order, each as { said, asked }: `said` the
+// text of a message the user typed (an `origin.kind: "human"` entry, never
+// an agent's relay, a tool result or a task notification; a subagent's
+// hook input carries the main session's transcript_path), `asked` the
+// main session's own text, each with its whitespace runs as one space
+const turnsOf = (transcript) =>
   lines(readFileSync(transcript, "utf8")).flatMap((line) => {
     try {
       const entry = JSON.parse(line);
-      if (entry.type !== "user" || entry.isMeta || entry.origin?.kind !== "human") return [];
       const content = entry.message?.content;
-      return [flat(typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join(" "))];
+      const text = () => flat(typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join(" "));
+      if (entry.type === "user" && !entry.isMeta && entry.origin?.kind === "human") return [{ said: text() }];
+      if (entry.type === "assistant" && !entry.isSidechain) return [{ asked: text() }];
+      return [];
     } catch {
       return [];
     }
   });
 
+// the messages the user typed in this session
+export const userMessages = (transcript) => turnsOf(transcript).flatMap(({ said }) => (said === undefined ? [] : [said]));
+
 // whether the user typed `quote` in this session
 export const userTyped = (transcript, quote) => userMessages(transcript).some((text) => text.includes(flat(quote)));
 
+// whether the user typed `words` in answer to `question`: a message of
+// theirs holds the words, and the main session's text since their message
+// before it holds the question
+export const userAnswered = (transcript, words, question) => {
+  let asked = "";
+  for (const turn of turnsOf(transcript)) {
+    if (turn.asked !== undefined) asked += ` ${turn.asked}`;
+    else if (turn.said.includes(flat(words)) && asked.includes(flat(question))) return true;
+    else asked = "";
+  }
+  return false;
+};
+
 // the user outranks the reviewer: a case put to them closes by their
-// ruling, quoted (`ruled by the user: "<their words>"`, at the start of
-// `line`) from a message they typed in this session (userTyped, as a
-// dictated survey's quote is): the author's word alone ended a `[recheck]`
-// finding with no fix and no reader (review-gate's round 1 F30)
+// ruling (RULING_FORM, at the start of `line`), from a message they typed
+// in this session: their words alone at 8 characters or more (userTyped,
+// as a dictated survey's quote is), or at any length beside the question
+// they answer (userAnswered: a "Yep" to a precise question had to be said
+// again in more words, 3ff638d9, L250). The author's word alone ended a
+// `[recheck]` finding with no fix and no reader (review-gate's round 1
+// F30). Every turn-down and doc that asks for a ruling quotes this form
 export const RULED = "ruled by the user";
-const wordsOf = (ruling) => ruling.match(/^ruled by the user:\s*"([^"]{8,})"/)?.[1];
+export const RULING_FORM =
+  '`ruled by the user: "<their words>"`, as they typed them (8 characters or more), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`, the question as the main session wrote it before their answer';
+// a ruling's words and the question they answer, if it names one (it runs
+// to the line's last `"`, so it may quote too); null for no ruling, short
+// words with no question, or a question under 8 characters
+export const rulingOf = (ruling) => {
+  const [, words, question] = ruling.match(/^ruled by the user:\s*"([^"]+)"(?:\s+to\s+"(.+)")?/) ?? [];
+  if (!words || (question === undefined ? words.length < 8 : flat(question).length < 8)) return null;
+  return { words, question };
+};
 export const userRuled = (line, transcript) => {
-  const words = wordsOf(line);
+  const ruling = rulingOf(line);
   try {
-    return Boolean(words && transcript && userTyped(transcript, words));
+    return Boolean(ruling && transcript && (ruling.question === undefined ? userTyped(transcript, ruling.words) : userAnswered(transcript, ruling.words, ruling.question)));
   } catch {
     return false;
   }
@@ -735,7 +774,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
 // whose first line the plan or critical review marks `[the user's]` holds
 // the build until the user rules on it, in words they typed in this
 // session (userRuled): a line of the survey, or of the review's own for
-// it, carries `ruled by the user: "<their words>"` after its id (rulingOn).
+// it, carries a ruling (RULING_FORM) after its id (rulingOn).
 // A ruling checked so is kept, its words' hash by review and id, in a
 // state file beside the survey (`rulings-<key>.md`), so a later session
 // takes the same words without the user saying them again (round 1's
@@ -755,9 +794,12 @@ export const userCallsOpen = (cwd, key, transcript) => {
   const before = JSON.stringify(kept);
   const ruled = (kind, id) => (line) => {
     const ruling = rulingOn(line, id) ?? "";
-    const words = wordsOf(ruling);
-    if (!words) return false;
-    const hash = createHash("sha1").update(flat(words)).digest("hex").slice(0, 12);
+    const said = rulingOf(ruling);
+    if (!said) return false;
+    const hash = createHash("sha1")
+      .update(said.question === undefined ? flat(said.words) : `${flat(said.words)}\0${flat(said.question)}`)
+      .digest("hex")
+      .slice(0, 12);
     if (kept[`${kind} ${id}`] === hash) return true;
     if (!userRuled(ruling, transcript)) return false;
     kept[`${kind} ${id}`] = hash;
@@ -778,7 +820,7 @@ export const userCallsOpen = (cwd, key, transcript) => {
     );
     // the ids the survey holds a ruling on that no check here took: words
     // typed in a session before rulings were kept, or changed since
-    const unheard = ids.filter((id) => survey.some((line) => wordsOf(rulingOn(line, id) ?? "")));
+    const unheard = ids.filter((id) => survey.some((line) => rulingOf(rulingOn(line, id) ?? "")));
     return ids.length ? [{ path, ids, unheard }] : [];
   });
   try {
@@ -793,7 +835,7 @@ const userCallsMissing = (cwd, work, found, input) => {
   const unheard = open.flatMap(({ unheard }) => unheard);
   if (unheard.length)
     return `the survey (${found.path}) holds a ruling on ${unheard.join(", ")}, marked \`${USERS}\`, in words the user typed in no message of this session, nor of the one where it was first checked: the user says those words again here, as they typed them, and the edit goes through. If they were never the user's words, end your phase and report each call with what each answer would do`;
-  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do; the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with \`ruled by the user: "<their words, as they typed them>"\``;
+  return `the user rules on ${named}, each marked \`${USERS}\`: a call only they make, and work built on a guess at it is work their answer can undo (empire-cleaning #599). End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds (the \`ui\` skill's edges: one, several, capped, none; L246); the main session asks the user. Once they've answered, the survey (${found.path}) gets a line naming each id with ${RULING_FORM}`;
 };
 
 // The Design a critical plan pass read (L210; empire-cleaning #601, where
@@ -843,6 +885,17 @@ const designMissing = (cwd, work) => {
 export const seenBy = (text) => {
   const reader = fieldOf(text, "Seen by");
   return reader === undefined || /^none\b/.test(reader) ? null : reader;
+};
+// A change whose reader reads a script's output (`Seen by: printed: …`)
+// has one UX loop (L248; .dotfiles#80's churn rows, built with no design
+// read): its design review's samples are printed by code, and its after
+// review is a later pass of that same file, reading the real output. Its
+// UX review's kind is `ux-review-design`; every other change's after-shots
+// review is `ux-review`
+export const printed = (text) => /^printed:/.test(seenBy(text) ?? "");
+export const uxReviewKind = (cwd, key) => {
+  const survey = stateFile(cwd, "survey", key);
+  return existsSync(survey) && printed(readFileSync(survey, "utf8")) ? "ux-review-design" : "ux-review";
 };
 const designReviewMissing = (cwd, work) => {
   const path = stateFile(cwd, "survey", work.key);
@@ -957,12 +1010,36 @@ export const stillHead = (cwd, sha) => {
 // 17 files of new work after round 1, cited F7, F9 and F10 there and got
 // no review. A bare CI is a subject's topic ("Change: CI's Docs check …").
 // FIXES is what a subject names it fixes (steps.mjs reads a commit's answers by it)
+// A subject naming only `polish`, ids of a later pass's `[polish]`
+// (polishIds), is unread too: that finding needs no fix, so a commit
+// for it is new work, as empire-cleaning #604's d3f95402 merged rule
+// logic no reviewer read (L244)
 export const FIXES = /\b[FCU]\d+\b|\([^)]*\bCI\b[^)]*\)/;
-export const unreadSince = (cwd, sha, fixes = FIXES) => {
+export const unreadSince = (cwd, sha, fixes = FIXES, polish = []) => {
   const { on, own } = ownSince(cwd, sha);
+  const onlyPolish = (subject) => {
+    const ids = subject.match(/\b[FCU]\d+\b/g) ?? [];
+    return ids.length > 0 && ids.every((id) => polish.includes(id)) && !/\([^)]*\bCI\b[^)]*\)/.test(subject);
+  };
   return own
     .map((one) => one.sha)
-    .filter((one) => !on || !fixes.test(git(cwd, "log", "-1", "--format=%s", one)));
+    .filter((one) => {
+      if (!on) return true;
+      const subject = git(cwd, "log", "-1", "--format=%s", one);
+      return !fixes.test(subject) || onlyPolish(subject);
+    });
+};
+
+// the ids a review file marks `[polish]` when it's a later pass's (its
+// header's `recheck <n>` or `pass <n>`; the first look's polish is
+// fixed): unreadSince's `polish`. None for a missing file
+export const polishIds = (path) => {
+  const pass = passOf(path);
+  if (!pass?.recheck && !pass?.pass) return [];
+  const text = readFileSync(path, "utf8");
+  return ["F", "C", "U"]
+    .flatMap((letter) => idsOf(text, letter))
+    .filter((id) => findingLines(text, id).some((line) => tagsOf(line, id).tags.includes("[polish]")));
 };
 
 // whether a file changes what a person sees: one a page is drawn from
@@ -1031,6 +1108,52 @@ export const findingLine = (text, id) => findingLines(text, id)[0] ?? "";
 export const tagsOf = (line, id) => {
   const opening = line.match(new RegExp(`^(?:- )?${id}\\.?\\s*((?:\\[[^\\]]*\\]\\s*)*)`));
   return { tags: opening?.[1] ?? "", words: opening ? line.slice(opening[0].length) : line };
+};
+
+// where a line's closing begins: its last → outside a `code` span, or -1
+// (a review that quotes `→ open:` in its word isn't saying open; recheck 2
+// F18's own line). A backtick opens a span only with a closer after it,
+// as Markdown pairs them: a stray one, or one a cut left alone, is plain
+// text (recheck 3 F21)
+export const arrowAt = (line) => {
+  const chars = [...line];
+  let at = -1;
+  let code = false;
+  for (const [i, char] of chars.entries()) {
+    if (char === "`" && (code || chars.indexOf("`", i + 1) >= 0)) code = !code;
+    else if (char === "→" && !code) at = i;
+  }
+  return at;
+};
+export const closingOf = (line) => [...line].slice(arrowAt(line) + 1).join("").trim();
+
+// The words a finding's closing opens with: one list (L236). A reviewer
+// writes one of them first, and that word covers the whole finding (one
+// with parts takes the word of a part that still holds it), as
+// reviewer-gate holds a review to when it's written; so review-gate reads
+// only that word. A reader of free closings cost .dotfiles#85 four
+// rechecks (~1.7M of 8.0M), each fix to its reading making a new bug.
+// FIXED: a commit on the branch, a UX review's shot, the survey, or off
+// the branch; STANDS: the finding still holds; REVIEWERS: the reviewer's
+// own word, or the user's ruling; POLISH: a PR body's, for a later pass's
+// `[polish]`
+export const FIXED = /^fixed (?:in (?:the survey\b|[0-9a-f]{7,40}\b)|elsewhere\b|\()/;
+export const STANDS = /^(?:open|reopened|held)\b/;
+export const REVIEWERS = /^(?:conceded|turned down|ruled by the user)\b/;
+export const POLISH = /^(?:listed\b|filed in #\d+\b)/;
+export const CLOSINGS =
+  "`fixed in <sha>`, `fixed (<shot>)` (a UX review's), `fixed in the survey`, `fixed elsewhere: <where>`, `open: <why>`, `reopened: <how>`, `held: <why>`, `conceded: <why>`, `turned down: <reason>` or `ruled by the user: <ruling>`, and in a PR body, for a later pass's `[polish]`, `listed` or `filed in #<n>`";
+export const listedClosing = (closing) => [FIXED, STANDS, REVIEWERS, POLISH].some((word) => word.test(closing));
+// the lines of a review's Previous findings whose closing doesn't open
+// with a listed word, a finding's line with no → among them
+export const unlistedClosings = (text) => {
+  const at = String(text ?? "").search(/^## Previous findings\b/m);
+  if (at < 0) return [];
+  const section = lines(text.slice(at)).slice(1);
+  const end = section.findIndex((line) => /^## /.test(line));
+  return section
+    .slice(0, end < 0 ? undefined : end)
+    .filter((line) => /^- [A-Z]\d+\b/.test(line) && !(arrowAt(line) >= 0 && listedClosing(closingOf(line))));
 };
 
 // whether `sha` names a commit the branch adds to its base

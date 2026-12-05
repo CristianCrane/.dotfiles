@@ -83,7 +83,7 @@
 // By hand:
 //
 //   node ~/.claude/hooks/usage.mjs --agent <id>             one workstream's What happened (`summary`), its Tokens line (its share of each window), then where it went (`breakdown`)
-//   node ~/.claude/hooks/usage.mjs --record <id>[,<id>…]    what one workstream did, item by item, as JSON for a process review (`recordOf`); a change built in phases, each phase's, with the churn across them
+//   node ~/.claude/hooks/usage.mjs --record <id>[,<id>…]    what one workstream did, item by item, as JSON for a process review (`recordOf`); a change built in phases, each phase's, with the churn across them; with `--worktree`, only what it did in those worktrees (`scoped`: an agent that went on to another PR)
 //   node ~/.claude/hooks/usage.mjs [--since <YYYY-MM-DD>]   each workstream and main session since then, in token counts and weighted (default: today)
 //   node ~/.claude/hooks/usage.mjs --week [--since <YYYY-MM-DD>]   the weekly review's measures: the 7 days from then beside the 7 before (default: the 7 days before today)
 //   node ~/.claude/hooks/usage.mjs --restep [<id>…]         each agent's steps row (or these agents') read again from its transcript, after steps.mjs changes how it reads the calls (`restep`)
@@ -985,7 +985,11 @@ const churnCells = (period, book, stepped) => {
     if (inside(row) && Array.isArray(row.happened))
       for (const item of row.happened) if (item.what === "pr" && item.action === "create" && item.repo && item.number) opened.set(`${item.repo}#${item.number}`, item);
   const churns = [...opened.values()]
-    .map(({ repo, number }) => churnOf(phasesOf(repo, number, prOf(repo, number)?.shas ?? [], book), book))
+    .map(({ repo, number }) => {
+      const shas = prOf(repo, number)?.shas ?? [];
+      const ids = phasesOf(repo, number, shas, book);
+      return churnOf(ids, scoped(ids, book, prCheckouts(ids, book, repo, number, shas)));
+    })
     .filter(Boolean);
   const median = (list) => {
     const sorted = list.filter((n) => n !== null).sort((a, b) => a - b);
@@ -1281,6 +1285,39 @@ const phasesOf = (repo, number, shas, { agents, steps }) => {
   return [...tops].filter((id) => steps.has(id)).sort((a, b) => new Date(steps.get(a).from) - new Date(steps.get(b).from));
 };
 
+// the worktrees `repo`#`number` was built in, by the checkout steps.mjs
+// tagged on `ids`' items that opened it or made its commits (`shas`)
+const prCheckouts = (ids, { steps }, repo, number, shas) => {
+  const its = (item) =>
+    (item.what === "pr" && item.action === "create" && item.repo === repo && item.number === number) ||
+    (item.what === "commit" && item.sha?.length >= 7 && shas.some((sha) => sha.startsWith(item.sha)));
+  const items = ids.flatMap((id) => steps.get(id)?.happened ?? []);
+  return [...new Set(items.filter(its).map((item) => item.checkout).filter(Boolean))];
+};
+
+// The ledger as one PR's work saw it (L242): `ids`' items in another of
+// their worktrees left out, with their cost and the agents they started,
+// so a builder that went on to a second PR in a new worktree isn't
+// counted in the first's (a0dbad62f7edaa25e: #606, then #610's plan). An
+// item tagged with no worktree (before the agent named one, or a row read
+// before items had one) stays. The whole ledger when `checkouts` is empty
+const scoped = (ids, book, checkouts) => {
+  if (!checkouts?.length) return book;
+  const steps = new Map(book.steps);
+  const gone = new Set();
+  for (const id of ids) {
+    const row = steps.get(id);
+    if (!Array.isArray(row?.happened)) continue;
+    const away = (item) => item.checkout && !checkouts.includes(item.checkout);
+    const out = row.happened.filter(away);
+    if (!out.length) continue;
+    for (const item of out) if (item.agent) gone.add(item.agent);
+    steps.set(id, { ...row, happened: row.happened.filter((item) => !away(item)), cost: row.cost - sumOf(out, "cost") });
+  }
+  const agents = new Map([...book.agents].filter(([agent]) => !lineage(book.agents, agent).some((up) => gone.has(up))));
+  return { ...book, agents, steps };
+};
+
 const shownPRs = () => new Set(existsSync(SHOWN) ? lines(readFileSync(SHOWN, "utf8")) : []);
 
 // how much a PR's work churned, for the ranking: the tokens it spent after
@@ -1322,11 +1359,12 @@ const refreshDue = () => {
       }
       const { branch, shas } = known.get(key);
       const agents = phasesOf(pr.repo, pr.number, shas, book);
-      const churn = churnOf(agents, book);
+      const checkouts = prCheckouts(agents, book, pr.repo, pr.number, shas);
+      const churn = churnOf(agents, scoped(agents, book, checkouts));
       // a clean PR, or one recorded before `happened` was a list, gets none
       if (!churn || churn.lateCatches + churn.turnedDown === 0) continue;
       const here = places.get(pr.repo) ?? [];
-      candidates.push({ ...pr, agents, branch, project: here[0]?.project ?? pr.repo.split("/")[1], files: branch && filesOf(pr.repo, branch, here), report, churn });
+      candidates.push({ ...pr, agents, checkouts, branch, project: here[0]?.project ?? pr.repo.split("/")[1], files: branch && filesOf(pr.repo, branch, here), report, churn });
     }
     const due = candidates.sort(byChurn);
     // only this week's PRs are asked about again
@@ -1343,7 +1381,7 @@ const refreshDue = () => {
 
 // a due PR as the main session briefs its reviewer with it
 const dueLine = (pr) =>
-  `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: ${pr.agents.length > 1 ? `its ${pr.agents.length} phases' agents ${pr.agents.join(",")}` : `workstream agent ${pr.agents[0]}`}, project ${pr.project}, ` +
+  `- ${pr.repo}#${pr.number}, "${pr.title}", merged ${String(pr.closedAt).slice(0, 10)}: ${pr.agents.length > 1 ? `its ${pr.agents.length} phases' agents ${pr.agents.join(",")}` : `workstream agent ${pr.agents[0]}`}${pr.checkouts?.length ? `, built in worktree ${pr.checkouts.join(",")}` : ""}, project ${pr.project}, ` +
   `its change files ${pr.files ?? `not found (branch ${pr.branch ?? "unknown"})`}, report to ${pr.report}`;
 
 // At a main session's prompt (not a task notification), each due PR not
@@ -1451,9 +1489,9 @@ const restep = (ids) => {
 // the CLI, when run rather than imported (repeats.mjs reads the ledger,
 // cost and its number formats through its exports)
 if (import.meta.main) {
-  const RUNS = "[--agent <id>] [--record <id>[,<id>…]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
+  const RUNS = "[--agent <id>] [--record <id>[,<id>…] [--worktree <name>[,<name>…]]] [--week] [--since <YYYY-MM-DD>] [--restep [<id>…]] [--due]";
   const { values: flags, positionals } = flagsOf("usage", RUNS, {
-    options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" } },
+    options: { hook: { type: "boolean" }, status: { type: "boolean" }, agent: { type: "string" }, record: { type: "string" }, worktree: { type: "string" }, week: { type: "boolean" }, since: { type: "string" }, restep: { type: "boolean" }, due: { type: "boolean" } },
     allowPositionals: true,
   });
   // only --restep takes ids; a stray word anywhere else (`--week 2026-11-20`,
@@ -1471,7 +1509,8 @@ if (import.meta.main) {
   } else if (flags.status) status();
   else if (flags.restep) console.log(restep(positionals));
   else if (flags.record) {
-    const record = recordOf(flags.record.split(","), ledger());
+    const ids = flags.record.split(",");
+    const record = recordOf(ids, scoped(ids, ledger(), flags.worktree?.split(",")));
     console.log(record ? JSON.stringify(record, null, 1) : `No steps recorded for agent ${flags.record.split(",").join(" or ")}.`);
     if (!record) process.exitCode = 1;
   }

@@ -28,6 +28,78 @@ Kept from step 3 on: per kind of call and reach, the matching verdicts in a row,
 
 ## Entries
 
+### 2026-12-05: fast path, process review of .dotfiles#86 and captures
+
+The user's verdict, 2026-12-05, in the main session: "Yes to 1-4 but I don't understand what 5 is trying to say", and once 5 was explained, "you already decided this", on the curator's list (`~/.claude/process/curator/fast-2026-12-05a.md`): yes to 1 to 4, no to 5 (signal 4dab7bb7). Built in .dotfiles' batch process-batch-2026-12-05-gates.
+
+- L248 yes · environment → dotfiles · global · recommended yes
+  Text a script prints gets one UX loop: the survey's `Seen by:` takes `printed:`, the design samples are printed by code from a scratch copy of the printer, and the after review is a later pass of the same `ux-review-design-…` file, which review-gate's Before / after wait and pr-body.md follow · signals 3a526aa8 · caught by no rule · repeat of —
+- L249 yes · environment → dotfiles · global · recommended yes
+  The edit gate holds shell writes: survey-gate's matcher adds Bash|Monitor, and a path readers.mjs's `writtenBy` finds inside a checkout, outside its git dir and not ignored waits on beforeEdit as an edit tool's does; what it can't read stays change-check's nudge. The week's shell calls made while an edit was held are replayed first and listed in the PR · signals bf91db95, 3ff638d9 · caught by the change skill's review.md §2, "edits go through once it's written" · repeat of L226
+- L250 yes · environment → dotfiles · global · recommended yes
+  `ruled by the user: "<words>" to "<question>"` settles a call at any length: the user's message holds the words and the main session's last text before it holds the question; a bare quote still needs 8 characters · signals 3ff638d9 · caught by no rule (a gate that misreads) · repeat of —
+- L251 yes · rule line → global CLAUDE.md · global · recommended yes
+  Environment engineering gains: "A check left to a person (a hold until someone looks, a box on a to-do list, a step after the merge) first names what they'd see that a test or an agent can't; when that's nothing, the gap is a missing check, and building it is the fix" · signals b119dccf · caught by no rule · repeat of —
+- L252 no · none → dotfiles · global · recommended no
+  No new change for #610's "met, built" deadlock: L236's closing-word check refuses those closings where they're written, and its tests take the shapes; e64d78cb's two lists of closing words become one in L236 · signals 78859f00, e64d78cb · caught by no rule · repeat of L236
+
+### 2026-12-04: fast path, process review of empire-cleaning#604
+
+The user's verdict, 2026-12-04: "Yes to all three for #604. Your reasoning aligned with my judgement.", on the curator's list (`~/.claude/process/curator/fast-2026-12-04h.md`): yes to 1 to 3, no to 4 as recommended (signal ee024ec7). Item 4's test shapes (chained cds, a `(cd …)` subshell) go to L243 (b).
+
+- L244 yes · environment → dotfiles · global · recommended yes
+  A guard's miss is shown on the code it guards or its incidents (testing/SKILL.md:15, critical-reviewer.md Prove it, change-reviewer.md Findings), and a commit whose subject names only a later pass's `[polish]` ids counts as unread before ready, the turn-down saying `listed` closes it; review.md's step 3 fixes every finding but a later pass's `[polish]` · signals 391b5fff · caught by testing/SKILL.md:15, "Code that reads another program's text" · repeat of L212
+- L245 yes · environment → dotfiles · global · recommended yes
+  review-gate's ready check needs **Before / after:** in the body when the survey's `Seen by:` names a reader; a refactor that moves logic pins each branch of the old code with a test written before the move, and the survey's refactor line says which (`- refactor: <what>; unchanged: <the test that pins it>`) · signals dbaafffa · caught by the change skill's PR body, "Before / after … then always" · repeat of —
+- L246 yes · environment → dotfiles · global · recommended yes
+  The `[the user's]` turn-down and builder.md's Report: a call on words a person reads comes with each answer drawn in each state the path map holds · signals af5d3f64 · caught by the global CLAUDE.md's Evidence, "An option put to me is shown working first" · repeat of L208
+- L247 no · none → dotfiles · global · recommended no
+  No new change for reviewer-gate's chained-cd misread: L243 (b) builds it, with this report's shapes as tests · signals 7fd354ad · caught by no rule · repeat of L243
+
+### 2026-12-04: fast path, process review of empire-cleaning#606
+
+The user's verdict, 2026-12-04: "Agreed on all appreciate the reasoning as well", on the curator's list (`~/.claude/process/curator/fast-2026-12-04g.md`): yes to 1 to 3 (signal 509f9a27), 1 with the edit that a resend passes only if it names its kind. L241 builds part of the form .dotfiles#83 holds for L227 and L228: sends past a plan review; #83 stays open for the rest.
+
+- L241 edit · environment → dotfiles · global · recommended yes
+  A PreToolUse hook on SendMessage (agent-gate) turns down a message to an agent past its plan review, quoting L211 and what resuming an idle agent costs (L227); the next send passes only if it opens with its kind (an answer the agent asked for, a ruling, or a small fix inside the running change), else it's a new want for a fresh builder · signals 61c9b7e4 · caught by main-session.md, "A new want while work runs" · repeat of L211, L228
+  The user: a resend goes through only when it names which of those it is.
+- L242 yes · environment → dotfiles · repo · recommended yes
+  `usage.mjs --record` and `--due` split a builder's items by the checkout each ran in, so each PR gets its own record, churn and due entry, shown on a0dbad62f7edaa25e (#606 near ~3% after review) · signals 4d6cb963 · caught by no rule (a measure that misreads) · repeat of —
+- L243 yes · environment → dotfiles · global · recommended yes
+  Gates that misread safe commands: agent-gate adds the critical plan pass's `design <hash>` through `updatedInput` (a probe showed it reaches the prompt, 2026-12-05); lib's `dirOf` follows each `cd` in turn and skips a closed subshell; `expanded()` reads `for v in <words>` and moves to readers.mjs, so review-gate reads `F=<path>; cat > $F` too; every held reviewer's file commands pass inside its own scratch folder · signals b4ca57c2 · caught by no rule (gates that misread) · repeat of L230, L231
+
+### 2026-12-04: fast path, process review of empire-cleaning#605
+
+The user's verdict, 2026-12-04: yes to 1 and 2, no to 3, as recommended, on the curator's list (`~/.claude/process/curator/fast-2026-12-04f.md`).
+
+- L238 yes · environment → empire-cleaning · repo · recommended yes
+  A test builds with the Sentry upload on against a closed port and checks `dist` holds no `.map` file, shown red once by breaking `filesToDeleteAfterUpload`; built as empire-cleaning#608 · signals 804e6ac6 · caught by no rule (the check lived only in #366's PR body) · repeat of —
+- L239 yes · environment → dotfiles · global · recommended yes
+  readers.mjs gains `npm view|info|show` and `pnpm why|list|ls|view|info|show` (pnpm 11.29's own help lists view and its aliases as built in, and pnpm.io/cli/view names them), and reviewer-gate's READS says "fetch included, for a registry or a web page" · signals 8ae6c30a · caught by no rule (a gate that misreads) · repeat of —
+- L240 no · environment → dotfiles · global · recommended no
+  A PR whose only churn is a quickly retried turn-down stops being due a review: not made, as this PR's biggest find came from its plan review, which the rule would have skipped · signals 9f6e7b7d · caught by no rule · repeat of —
+
+### 2026-12-04: fast path, process review of .dotfiles#85
+
+The user's verdict, 2026-12-04, relayed by the main session: yes to 1 with all of (a) to (d), "It sounds like call 1 does make it more simple, so go ahead", and no to 2, as recommended (`~/.claude/process/curator/fast-2026-12-04e.md`).
+
+- L236 yes · environment → dotfiles · global · recommended yes
+  Reviewers open each closing with one word from one list (lib's CLOSINGS, which the review and PR gates both read), reviewer-gate turns down a review whose closing doesn't as it's written, review-gate reads only that word (partsOf and the label reading go), and testing/SKILL.md:15 says a rare shape from a writer of ours is refused where it's written. Of 960 kept closings in 208 review files, 42 would have been refused (listed in the PR) · signals 385ae61e · caught by testing/SKILL.md:15, "Code that reads another program's text" · repeat of L212
+- L237 no · none → dotfiles · global · recommended no
+  No new change for #85's 9 compactions: the measure (L233) and the skills prune (L234) are agreed · signals bfb399c2 · caught by no rule · repeat of L233
+
+### 2026-12-04: fast path, what compactions cost (.dotfiles#75's lead)
+
+The user's verdict, 2026-12-04 (signal 1bf74ec1): yes to 1 ("you verifed against claude docs"), yes to 2 with an edit ("lets review and verify whether all the contents justify their existence and prune where necessary, then see how else we can simplify without losing value"), yes to 3 ("you checked the docs and its a reasonable thing to test and try"), on the curator's list (`~/.claude/process/curator/fast-2026-12-04c.md`).
+
+- L233 yes · environment → dotfiles · global · recommended yes
+  Measure what a compaction costs with Claude Code's OpenTelemetry logs, then settle the 185k setting: done (`~/.claude/process/audit/2026-12-04-compaction/report.md`: keep 185k; the call is ~41-48k weighted, and the restart, ~59k against a 34k start, is the lever). The variables were set in the shell, not settings.local.json; token-review.md:23's trial waits on the user · signals 1c69ebe9 · caught by no rule · repeat of —
+- L234 edit · environment → dotfiles · global · recommended yes
+  The change and ui skills keep their Rules and a short paragraph a step, each step's detail in its own file, and usage.mjs says what each compaction brought back: built as .dotfiles#86 · signals a9374831 · caught by no rule · repeat of —
+  The user: "lets review and verify whether all the contents justify their existence and prune where necessary, then see how else we can simplify without losing value"
+- L235 yes · environment → dotfiles · global · recommended yes
+  A trial of a PreCompact hook telling the summary to keep the lines mid-edit and never to re-Read a whole file, registered from a worktree for one builder with 3+ compactions; it joins settings.json only if rereads and Edit turn-downs fall. The trial is its own run, not in this batch: .dotfiles#87 · signals f4d1e704, dea324b4 · caught by no rule · repeat of —
+
 ### 2026-12-04: fast path, process reviews of .dotfiles#78, #80 and #82
 
 The user's verdict, 2026-12-04 (relayed by the main session): "Yes to 1-7", on the curator's list (`~/.claude/process/curator/fast-2026-12-04d.md`), from the process reviews of .dotfiles#78, #80 and #82. L227 and L228 are yes in what they teach, but not built in this batch: a probe showed a PreToolUse hook on SendMessage in the main session does fire, and its context reaches the main session only beside the result, after the resume has run, while a deny does stop the send. So "a line before the send goes" can't be a line: its form (a line after, or a first send turned down) is the user's, held in .dotfiles#83 and built in a later batch.
