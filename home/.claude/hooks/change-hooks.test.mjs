@@ -2340,7 +2340,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
   };
-  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do; the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
+  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds \(the `ui` skill's edges: one, several, capped, none; L246\); the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
 
   const marked = setUp();
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
