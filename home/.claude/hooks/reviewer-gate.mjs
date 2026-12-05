@@ -259,7 +259,7 @@ const under = (dir) => (path) => {
 
 // what a reader's turn-down says it may run
 const READS =
-  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission - <<'EOF'` (a heredoc, no script file), with output to /dev/null, or a file in your own scratch folder, at most";
+  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, npm's view, info and show, pnpm's why, list, ls, view, info and show, jq, `node --permission - <<'EOF'` (a heredoc, no script file; fetch included, for a registry or a web page), with output to /dev/null, or a file in your own scratch folder, at most";
 
 // the agent types held, each with the files it may write (owns), what its
 // turn-down says those are (writes), why a command of its is turned down

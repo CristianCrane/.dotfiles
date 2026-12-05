@@ -97,6 +97,17 @@ const gh = (words) => {
   return ["view", "list", "diff", "checks", "status"].includes(action) ? null : `\`gh ${group} ${action ?? ""}\` isn't a view or list`;
 };
 
+// npm and pnpm: their registry and dependency-tree reads, which run no
+// package's scripts (L239: reviewers turned down for `npm view x version`).
+// pnpm 11 runs view, info and show itself; why, list and ls read the tree
+const PACKAGE_READS = { npm: ["view", "info", "show"], pnpm: ["view", "info", "show", "why", "list", "ls"] };
+const packages = (name) => (words) => {
+  // its subcommand is its first word after its own options (--version alone has none)
+  const [action] = after(words, ["-C", "--dir", "--prefix", "--filter", "-F", "--workspace", "--registry"]);
+  if (action === undefined) return null;
+  return PACKAGE_READS[name].includes(action) ? null : `\`${name} ${action}\` isn't a registry or dependency read (${PACKAGE_READS[name].join(", ")})`;
+};
+
 // whether command `name` with `words` rewrites the files it names in
 // place: sed's (or gsed's) -i, alone, in a cluster or with a suffix, or
 // --in-place; perl's -i, alone or after switches that take no value
@@ -121,6 +132,8 @@ const READERS = {
   ),
   git,
   gh,
+  npm: packages("npm"),
+  pnpm: packages("pnpm"),
   // these change what later commands run, as a VAR= prefix does
   // zsh reads an option's name in any case, with any underscores
   set: (words) =>
