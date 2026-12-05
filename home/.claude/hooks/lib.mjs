@@ -292,24 +292,32 @@ export const prArgs = (command, hidden, step) => {
   return { end, args, elsewhere };
 };
 
-// the folder a command runs in at `at`: the last `cd` before it, if any, found in the
-// masked command with its substitutions blanked too (so a `cd` in a
-// heredoc, a quote or a substitution doesn't count) and read from the original
+// the folder a command runs in at `at`: each `cd` before it in turn, a
+// relative one from where the last left it (`cd repo && cd web`), found
+// in the masked command with its substitutions and each `( … )` closed
+// before `at` blanked too (so a `cd` in a heredoc, a quote, a
+// substitution or a finished subshell doesn't count; L243) and read from
+// the original. A `)` with no `(` open (a case pattern's) closes nothing
 export const dirOf = (command, hidden, at, cwd) => {
   const outside = hidden.slice(0, at).split("");
   for (const { start, end } of substitutions(command)) outside.fill(" ", start, end);
+  const open = [];
+  outside.forEach((char, index) => {
+    if (char === "(") open.push(index);
+    else if (char === ")" && open.length) outside.fill(" ", open.pop(), index + 1);
+  });
   const cds = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, "dg"))];
-  if (cds.length === 0) return cwd;
-  const [start, end] = cds.at(-1).indices[1];
-  const dir = unquote(command.slice(start, end)).replace(/^~(?=\/|$)/, homedir());
-  return resolve(cwd, dir);
+  return cds.reduce((dir, cd) => {
+    const [start, end] = cd.indices[1];
+    return resolve(dir, unquote(command.slice(start, end)).replace(/^~(?=\/|$)/, homedir()));
+  }, cwd);
 };
 
 // the edited file's own checkout (the nearest folder that exists: a new
 // file's own may not yet), so an edit in a worktree counts that worktree;
 // through a symlink (~/.claude's links into the dotfiles), the checkout
 // it really is in, so the link is gated like its target; for a shell
-// command, the folder its last `cd` leaves (an agent's shell starts in its
+// command, the folder its `cd`s leave (an agent's shell starts in its
 // parent's folder on every call, so it works in its own worktree by cd)
 export const cwdFor = (input) => {
   const command = input.tool_input?.command;

@@ -95,7 +95,7 @@ import {
   workOf,
   worktrees,
 } from "./lib.mjs";
-import { pathsOf } from "./readers.mjs";
+import { expansions, pathsOf } from "./readers.mjs";
 
 // the repo whose PRs only the user merges
 const DOTFILES = "CristianCrane/.dotfiles";
@@ -468,11 +468,18 @@ const notReady = (cwd, work, found, section, seen, transcript) => {
 // simple command before `before`, the gh command's start, or undefined:
 // the gate runs before the command, so that file isn't written yet
 // (.dotfiles#49's first ask, L231). Only one that truncates (`>`, `>|`):
-// `>>` adds to what the file holds, which the heredoc alone isn't (F15)
-const heredocInto = (command, cwd, file, before) =>
-  pathsOf(command, cwd)
-    .filter((one) => one.start < before && one.heredocs.length === 1)
-    .findLast((one) => one.redirects.some((redirect) => /^>\|?$/.test(redirect.op) && redirect.path === file))?.heredocs[0];
+// `>>` adds to what the file holds, which the heredoc alone isn't (F15).
+// Read past its variables (readers.mjs's expansions), so `F=<file>; cat >
+// $F <<'EOF'` counts (L243); `before` moves with the text before it, and
+// the body is the one as written, as the same simple command of each
+const heredocInto = (command, cwd, file, before) => {
+  const [text] = expansions(command);
+  const at = expansions(command.slice(0, before))[0].length;
+  const into = pathsOf(text, cwd).findLastIndex(
+    (one) => one.start < at && one.heredocs.length === 1 && one.redirects.some((redirect) => /^>\|?$/.test(redirect.op) && redirect.path === file),
+  );
+  return into < 0 ? undefined : pathsOf(command, cwd)[into]?.heredocs[0];
+};
 
 // gh pr create: the PR's branch (not a prototype, and the one checked
 // out), the review and the body's file; then, unless it opens as a draft,

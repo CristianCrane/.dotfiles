@@ -57,6 +57,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as lib from "./lib.mjs";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
+import { expansions } from "./readers.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
 import { cost } from "./usage.mjs";
@@ -766,6 +767,9 @@ const STATES = {
 };
 
 const THROUGH = null;
+// a case the gate lets through with its prompt changed (agent-gate's
+// updatedInput, L243): the prompt it puts in matches `prompt`
+const PUTS = (prompt) => ({ puts: prompt, source: `puts ${prompt.source}` });
 const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
 const NAMED = /^Run `gh pr ready <number>` from a checkout of the PR's repo, or `cd <the PR's own checkout> && gh pr ready`, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
@@ -988,14 +992,14 @@ const CASES = [
   ["passCriticalPlan", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass of the survey's Design, and a plan pass runs again only on a Design changed since/],
   ["criticalFirst", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`^A critical plan pass reads the survey's Design as it is now: name \`design ${DESIGN}\` in its prompt`)],
-  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, output .*\\n\\nThe survey's Design as it is now: design ${DESIGN}, for your header to record\\.$`))],
+  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalUnnamed", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", PUTS(new RegExp(`design ${DESIGN}, for your header to record`))],
   // whatever the files, a reviewer's prompt names its output
   ["passPlanRedone", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
@@ -1299,6 +1303,7 @@ const answer = (hookName, state, command) => {
   assert.equal(ran.status, 0, ran.stderr);
   if (!ran.stdout.trim()) return null;
   const decision = JSON.parse(ran.stdout).hookSpecificOutput;
+  if (decision.permissionDecision === "allow") return { prompt: decision.updatedInput.prompt, input: decision.updatedInput };
   assert.equal(decision.permissionDecision, "deny");
   return decision.permissionDecisionReason;
 };
@@ -1306,10 +1311,13 @@ const answer = (hookName, state, command) => {
 for (const [name, [hookName, build]] of Object.entries(STATES))
   describe(`${hookName}, ${name}`, () => {
     for (const [, command, expected] of CASES.filter(([state]) => state === name))
-      test(`${command}: ${expected ? `held, ${expected.source}` : "through"}`, () => {
+      test(`${command}: ${expected ? `${expected.puts ? "through" : "held"}, ${expected.source}` : "through"}`, () => {
         const reason = answer(hookName, build(), command);
         if (expected === THROUGH) assert.equal(reason, null);
-        else {
+        else if (expected.puts) {
+          assert.match(reason?.prompt ?? "", expected.puts);
+          assert.equal(reason.input.subagent_type, TOOL_INPUT[hookName](command).subagent_type, "the rest of its input kept");
+        } else {
           assert.notEqual(reason, null, "went through");
           assert.match(reason, expected);
         }
@@ -1423,6 +1431,28 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       assert.match(run({ file_path: join(own, "review.md"), content: `${header}\n` }), new RegExp(`^${own}/review\\.md opens with \`# [A-Za-z ]+:\`: it's your output, not a scratch file\\. The ${agent_type} writes it as `), `${agent_type}: ${header}`);
     assert.equal(run({ file_path: join(own, "review.txt"), content: "# Change review: x @ abc1234, round 1\n" }), "", "only a .md reads as output");
     assert.match(run({ file_path: join(root, "x.md"), content: "x" }), new RegExp(`, and scratch files in its own folder, ${own}\\. .* isn't one\\.`), agent_type);
+    // file commands on its own folder, read past a variable and a for
+    // loop's words (L243: 9 turn-downs a week of `S=<own>; mkdir -p $S`)
+    for (const command of [
+      `S=${own}; mkdir -p $S && cat > $S/x.txt <<'EOF'\na\nEOF`,
+      `mkdir -p ${own}/a && cp ${own}/x.txt ${own}/a/ && rm -rf ${own}/old`,
+      `for f in a b; do cat > ${own}/$f.txt <<'EOF'\nx\nEOF\ndone`,
+      // a relative path from where every cd leaves it (pathsOf's dirOf)
+      `cd ${root} && cd agents/${AGENT} && mkdir -p a && touch a/b`,
+      `cd ${own} && (cd ${home} && ls) && touch b`,
+    ])
+      assert.equal(run({ command }), "", `${agent_type}: ${command}`);
+    for (const [command, why] of [
+      [`cd ${own} && cd .. && touch b`, /names .*\/agents\/b, outside your own folder/],
+      [`cd ${own} && (cd ${home} && touch b)`, /outside your own folder/],
+      [`mkdir ${root}/x`, /names .*\/x, outside your own folder/],
+      [`rm ${home}/f`, /names .*\/f, outside your own folder/],
+      [`S=${root}; mkdir -p $S/x`, /outside your own folder/],
+      [`for f in ${own}/a ${home}/b; do rm $f; done`, /names .*\/b, outside your own folder/],
+      [`for f in $(ls); do rm ${own}/$f; done`, /can't read|isn't/],
+      [`cat > $X/y <<'EOF'\na\nEOF`, /writes|can't read/],
+    ])
+      assert.match(run({ command }), why, `${agent_type}: ${command}`);
   }
   const run = (command) => {
     const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", scratchpad_dir: root, tool_input: { command } });
@@ -1922,6 +1952,26 @@ test("review-gate: gh pr create reads a body its own command writes by heredoc",
   assert.match(reason(`cat > /tmp/other.md <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a heredoc into another file");
   assert.equal(reason(`cat >| ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --body-file ${file}`), null, "`>|` truncates as `>` does");
   assert.match(reason(`cat >> ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "`>>` appends to what the file holds, so the heredoc isn't the body (F15)");
+  // into a file named by a variable (L243)
+  assert.equal(reason(`F=${file}; cat > $F <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), null, "`F=<file>; cat > $F`");
+  assert.match(reason(`F=/tmp/other.md; cat > $F <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a variable naming another file");
+});
+
+// a variable's value and a for loop's words put in, as the shell runs
+// them (L243); a loop over words this can't read is left as written
+test("expansions: each text a command runs as", () => {
+  assert.deepEqual(expansions("S=/a/b; cat > $S/x"), ["S=/a/b; cat > /a/b/x"]);
+  assert.deepEqual(expansions('S="/a b"; ls "$S" ${S}/c'), ['S="/a b"; ls "/a b" /a b/c']);
+  assert.deepEqual(expansions("for f in a b; do rm $f; done"), ["for f in a b; do rm a; done", "for f in a b; do rm b; done"]);
+  assert.deepEqual(expansions("for f in $(ls); do rm $f; done"), ["for f in $(ls); do rm $f; done"]);
+  assert.deepEqual(expansions("rg x"), ["rg x"]);
+});
+
+test("retryKey: a shell call's retry is its command word, past every leading cd", () => {
+  const key = (command) => steps.retryKey({ name: "Bash", input: { command } });
+  assert.equal(key("cd /r && cd web && pnpm test"), "$ pnpm");
+  assert.equal(key("cd /r; pnpm test"), "$ pnpm");
+  assert.equal(key("pnpm test"), "$ pnpm");
 });
 
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
@@ -2327,9 +2377,9 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
   );
 });
 
-// a shell command's checkout is where its last cd leaves it, a cd in quoted
+// a shell command's checkout is where its cds leave it, a cd in quoted
 // text not counting; an edit's, its file's
-test("cwdFor: a command's last cd, an edit's file", () => {
+test("cwdFor: where a command's cds leave it, an edit's file", () => {
   const { repo } = scratchRepo();
   const outside = scratchDir();
   const bash = (command) => cwdFor({ tool_input: { command }, cwd: outside });
@@ -2341,6 +2391,13 @@ test("cwdFor: a command's last cd, an edit's file", () => {
   assert.equal(bash(`cd ${repo}; echo "$(cd /tmp)" && git status`), repo);
   assert.equal(bash(`cd ${repo}; diff <(cd /tmp && ls) b`), repo);
   assert.equal(bash(`cd '${repo}' && git status`), repo);
+  // every cd in turn, each from the one before; a closed subshell's left
+  // behind (L243: `cd <repo> && cd web` read as ./web from the session's)
+  mkdirSync(join(repo, "sub"), { recursive: true });
+  assert.equal(bash(`cd ${repo} && cd sub && ls`), join(repo, "sub"));
+  assert.equal(bash(`cd ${repo} && (cd /tmp && ls) && git status`), repo);
+  assert.equal(bash(`cd ${repo} && (cd sub && git status`), join(repo, "sub"), "a subshell still open");
+  assert.equal(bash(`cd ${repo}; cd ..; cd ${basename(repo)}/sub`), join(repo, "sub"));
   assert.equal(cwdFor({ tool_input: { file_path: join(repo, "b.txt") }, cwd: outside }), repo);
 });
 

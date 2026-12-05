@@ -11,7 +11,8 @@
 // plan review once (again only for a redone survey, whose Expected files
 // differ from the count it recorded), the change review's round 1, the UX
 // review's first pass, the critical review's plan pass (again for each
-// Design changed since: L210) and one diff pass.
+// Design changed since: L210; its prompt gets the Design's hash put in
+// when it lacks it, L243) and one diff pass.
 // After it, a reviewer's pass goes through only while its own review owes
 // a fix a recheck (a header's `<r> to recheck` above 0), or for the
 // critical-reviewer any review of the change, as a fix at stakes is its to
@@ -58,16 +59,19 @@ const pastCap = (type, prompt) => {
   const pass = passOf(out.path);
   // a critical plan pass reads the survey's Design as it is now, named in
   // its prompt for its header (L210), and runs again only on a Design
-  // changed since its last
+  // changed since its last. This gate names it: a prompt without it, or
+  // with another, gets the Design's hash put in (`{ prompt }`; L243, as
+  // turning it down cost a retry each time)
   const mode = String(prompt).match(/\bmode\W{0,3}(plan|diff)\b|\b(plan|diff)\W{0,3}mode\b/i);
   if (out.kind === "critical-review" && (mode?.[1] ?? mode?.[2])?.toLowerCase() !== "diff" && (!pass || pass.plan)) {
     const survey = out.path.replace("/critical-review-", "/survey-");
     const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : null;
-    if (design && !new RegExp(`\\bdesign ${design}\\b`).test(String(prompt)))
-      return `A critical plan pass reads the survey's Design as it is now: name \`design ${design}\` in its prompt, for its header to record, so a Design changed after it is read again (${step("Plan review")}).`;
     if (pass && (!design || pass.design === design))
       return `${out.path} holds the plan pass of ${design ? `this Design (design ${design})` : "the survey's Design"}, and a plan pass runs again only on a Design changed since; the critical review's next is its diff pass, which names \`mode: diff\` in its prompt.`;
-    return;
+    const text = String(prompt);
+    if (!design || new RegExp(`\\bdesign ${design}\\b`).test(text)) return;
+    const named = /\bdesign [0-9a-f]{7,40}\b/g;
+    return { prompt: named.test(text) ? text.replace(named, `design ${design}`) : `${text}\n\nThe survey's Design as it is now: design ${design}, for your header to record.` };
   }
   if (!pass) return;
   if (out.kind === "plan-review") {
@@ -99,12 +103,13 @@ const pastCap = (type, prompt) => {
 };
 
 hook((input) => {
-  const type = input.tool_input?.subagent_type;
-  if (REVIEW_KINDS[type]) {
-    const why = pastCap(type, input.tool_input?.prompt);
-    if (why) return deny(why);
-  }
-  if (input.tool_input?.isolation !== "worktree") return;
+  const { subagent_type: type, prompt, isolation } = input.tool_input ?? {};
+  const why = REVIEW_KINDS[type] ? pastCap(type, prompt) : undefined;
+  if (typeof why === "string") return deny(why);
+  if (isolation !== "worktree")
+    // the prompt with what this gate puts in, which the agent starts from
+    // (a probe of an Agent call's updatedInput, 2026-12-05)
+    return why ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...input.tool_input, prompt: why.prompt } } } : undefined;
   return deny(
     "An agent in a harness-isolated worktree can't write the `change` skill's files (the harness refuses the git dir, where they live), nor run PowerShell. Spawn it without `isolation`, and have its first step make its own worktree from the repo it works on: `git worktree add ../<repo>-<branch> -b <branch> origin/main`. Its shell starts in this session's folder on every call, so tell it to begin each command with `cd <its worktree> &&` and to name files there by absolute path.",
   );

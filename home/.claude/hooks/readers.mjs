@@ -336,6 +336,35 @@ export const notReading = (command, allows) => {
   return null;
 };
 
+// The texts a command runs as, with what this reads of its variables put
+// in: each literal `NAME=value`'s value for `$NAME` and `${NAME}` (a name
+// given two values is left as it is), then each `for NAME in <plain
+// words>; do` loop's words, one text per word (loops multiply, up to
+// FOR_TEXTS; a loop past that is left as it is). So `S=<folder>; cd
+// $S/wt` reads as the folder it names, and `for f in a b; do cat $S/$f`
+// as each file (L243). Any other expansion is left with its `$`, which
+// the callers read as a path they can't see
+const ASSIGNED = /(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\]+)(?=[\s;&|)]|$)/g;
+const FOR = /(?:^|[\s;&|(])for\s+([A-Za-z_]\w*)\s+in\s+([^\s;&|()<>$`'"\\]+(?:[ \t]+[^\s;&|()<>$`'"\\]+)*)[ \t]*(?:;|\n)\s*do\b/g;
+const FOR_TEXTS = 64;
+const reference = (name) => new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g");
+export const expansions = (command) => {
+  const values = new Map();
+  for (const [, name, raw] of command.matchAll(ASSIGNED)) {
+    const value = raw.replace(/^(['"])(.*)\1$/s, "$2");
+    values.set(name, values.has(name) && values.get(name) !== value ? null : value);
+  }
+  let text = command;
+  for (const [name, value] of values) if (value !== null) text = text.replace(reference(name), () => value);
+  let texts = [text];
+  for (const [, name, words] of text.matchAll(FOR)) {
+    const each = words.split(/[ \t]+/);
+    if (texts.length * each.length > FOR_TEXTS) break;
+    texts = texts.flatMap((one) => each.map((word) => one.replace(reference(name), () => word)));
+  }
+  return texts;
+};
+
 // commands that run the program in their words or the heredoc they read,
 // by kind (programWrites reads each kind its own way)
 const CODE = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php)$/;

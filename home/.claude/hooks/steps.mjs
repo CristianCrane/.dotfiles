@@ -441,7 +441,6 @@ export const TURNED_DOWN = [
   [/holds the plan pass of /, "a second plan pass of the critical review on the same Design"],
   [/The change has a path map, .*: name it in the design review's prompt/s, "a design review briefed without the path map"],
   [/A critical plan pass's header records the Design it read/, "a critical plan pass's header without its Design"],
-  [/A critical plan pass reads the survey's Design as it is now/,"a critical plan pass that didn't name the Design it reads"],
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
   [/says a person sees this change \(Seen by: /, "an edit before the design's UX review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
@@ -585,13 +584,14 @@ const answersOf = (subject) => [...new Set([...String(subject ?? "").matchAll(ne
 
 // what a turned-down call's retry looks like: the same gh pr step, a git
 // commit, the same command word; an edit of the same file; an agent of the same type
-const retryKey = (call) => {
+export const retryKey = (call) => {
   const input = call.input ?? {};
   if (call.name === "Bash") {
     const verb = call.pr?.find((one) => PR_STEPS.includes(one));
     if (verb) return `gh pr ${verb}`;
     if (call.commit) return "git commit";
-    return `$ ${String(input.command ?? "").replace(/^cd [^;&]+(;|&&)\s*/, "").trim().split(/\s+/)[0]}`;
+    // past every leading `cd` (`cd repo && cd web && pnpm …`: L243)
+    return `$ ${String(input.command ?? "").replace(/^(?:\s*cd [^;&]+(?:;|&&)\s*)+/, "").trim().split(/\s+/)[0]}`;
   }
   if (TOOLS.edits.includes(call.name)) return `edit ${input.file_path ?? input.notebook_path}`;
   if (call.name === "Agent") return `Agent ${input.subagent_type ?? "general-purpose"}`;
