@@ -2435,6 +2435,52 @@ test("survey-gate: a change a person sees waits for its design review", () => {
   assert.equal(lib.seenBy("Seen by:   Jen, on the Bill\n"), "Jen, on the Bill");
 });
 
+// L249: a shell command's writes wait as an edit's do (a builder's `cp`
+// and `sed -i` while its edits were held, 2026-12-04); a command that
+// only names a path, runs a test, or writes outside the checkout, in its
+// git dir or to an ignored file, goes through
+test("survey-gate: a shell command's writes wait as an edit's", () => {
+  const { repo } = scratchRepo();
+  writeFileSync(join(repo, ".gitignore"), "*.log\n");
+  const scratch = scratchDir();
+  const run = (command, cwd = repo) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const held = (file, how) => new RegExp(`^Before this command, which writes ${file} \\(${how}\\), there is no survey for feature: `);
+  assert.match(run(`cp ${join(scratch, "x")} c.txt`), held("c\\.txt", "`cp`"));
+  assert.match(run("sed -i s/b/c/ b.txt"), held("b\\.txt", "`sed`"));
+  assert.match(run("echo x > b.txt"), held("b\\.txt", "`> b\\.txt`"));
+  assert.match(run(`cd ${scratch} && echo x >> ${join(repo, "b.txt")}`), held("b\\.txt", "`>> .*`"));
+  assert.match(run("node - <<'EOF'\nrequire('fs').writeFileSync('b.txt', 'x');\nEOF"), held("b\\.txt", "`node`'s program"));
+  assert.match(run(`S=${repo}; touch $S/src.ts`), held("src\\.ts", "`touch`"));
+  assert.match(run("rm b.txt"), held("b\\.txt", "`rm`"));
+  for (const command of [
+    "pnpm test",
+    "node --test 'home/.claude/hooks/*.test.mjs'",
+    "node build.mjs b.txt",
+    "git add b.txt",
+    "git commit -qm x",
+    "cat b.txt > /dev/null",
+    `echo x > ${join(scratch, "y")}`,
+    `mkdir -p ${join(scratch, "a")}`,
+    "echo x > out.log",
+    `echo x > ${join(repo, ".git/claude/note.md")}`,
+    "sed -i s/b/c/ missing.txt",
+    "rm -rf node_modules",
+    "sed -n 1,5p b.txt",
+    // a module's name isn't a file, nor is a path in a variable this can't read
+    "node - b.txt <<'EOF'\nconst fs=require('fs');const p=process.argv[2];fs.writeFileSync(p,'x');\nEOF",
+    `A=$S/x; echo x > $A/b.txt`,
+  ])
+    assert.equal(run(command), null, command);
+  // once the survey and its plan review are in, the same write goes through
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  assert.equal(run("sed -i s/b/c/ b.txt"), null);
+});
+
 // L210: at stakes, edits wait for the critical plan pass of the survey's
 // Design as it is now; a diff pass ends the wait, the build being past
 test("survey-gate: at stakes, edits wait for the critical plan pass of the Design as it is now", () => {

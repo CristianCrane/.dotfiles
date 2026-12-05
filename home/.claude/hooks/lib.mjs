@@ -365,7 +365,7 @@ export const workOf = (cwd, input) => {
 
 // whether git ignores `path` in `cwd`'s checkout (a path outside it, or
 // any other error, counts as not ignored)
-const ignored = (cwd, path) => {
+export const ignored = (cwd, path) => {
   try {
     git(cwd, "check-ignore", "--quiet", "--", path);
     return true;

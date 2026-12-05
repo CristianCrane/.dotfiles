@@ -1,6 +1,9 @@
 // After each edit, points out once per commit what the survey gate would
 // have turned down (lib's beforeEdit, whose comment names each wait), for
-// a change a Bash edit slipped past it. A nudge, never a block. A
+// a change a Bash edit slipped past it: survey-gate holds each write
+// readers' editsBy reads (L249), so this is for what it can't (a path in a
+// variable it can't resolve, one a program builds, a build step's
+// output). A nudge, never a block. A
 // detached HEAD or a prototype branch (lib's prototypeBranch) is never
 // counted.
 //

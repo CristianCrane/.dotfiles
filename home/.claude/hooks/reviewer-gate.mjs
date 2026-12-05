@@ -55,7 +55,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
-import { expansions, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
+import { expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
 // live; git runs from the folder's parent, the git dir itself, so the
@@ -131,9 +131,6 @@ const closings = (path, input) => {
   const cut = (line) => (line.length > 160 ? `${line.slice(0, 157)}…` : line);
   return `${path}'s Previous findings: ${unlisted.map((line) => `\`${cut(line)}\``).join("; ")} ${unlisted.length === 1 ? "opens" : "open"} its closing with no listed word. Each closing, after its line's last → (outside code), opens with one of ${CLOSINGS}, and that word covers the whole finding: one with parts takes the word of a part that still holds it (\`open\`, \`reopened\`, \`held\`), and the parts follow in plain words (change-reviewer.md, Output). The gates read only that word.`;
 };
-
-// commands that act only on the paths in their words, wherever they run
-const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
 
 // `git worktree add`'s flags that keep a detached copy
 const ADD_FLAGS = new Set(["--detach", "-d", "-f", "--force", "-q", "--quiet", "--no-checkout", "--checkout"]);

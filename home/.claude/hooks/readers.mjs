@@ -8,8 +8,9 @@
 // reads the paths each simple command names (the doc gate's, and the steps
 // audit's Markdown); `programWrites`, what an interpreter's program writes
 // (the doc gate's).
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { BOUNDARY, dirOf, has, HEREDOC, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
 
 // the words after a wrapper's own options, where `valued` options take the
@@ -458,12 +459,13 @@ const WRITE_MODE = /^(?:[rbtU]*[wax+][rwaxbtU+]*|\s*(?:\+?>>?|\+<)\s*(.*))$/s;
 
 const codeWrites = (name, program) => {
   const literals = (text) => [...text.matchAll(LITERAL)].map((found) => found[2]);
-  // an argument's literals, or a variable's: those it's assigned
+  // an argument's literals, or a variable's: those it's assigned, but for
+  // a module's (`const fs = require("fs")` names no file)
   const named = (arg) => {
     const own = literals(arg);
     if (own.length || !/^[$@]?[\w.]+$/.test(arg.trim())) return own.length > 1 ? [...own, own.join("/")] : own;
     const variable = arg.trim().replace(/[$.]/g, "\\$&");
-    return [...program.matchAll(new RegExp(String.raw`(?<![\w$.])${variable}\s*=(?!=)([^;\n]*)`, "g"))].flatMap((found) => literals(found[1]));
+    return [...program.matchAll(new RegExp(String.raw`(?<![\w$.])${variable}\s*=(?!=)([^;\n]*)`, "g"))].flatMap((found) => (/^\s*(?:await\s+)?(?:require|import)\s*\(/.test(found[1]) ? [] : literals(found[1])));
   };
   const writes = [];
   const runs = [];
@@ -584,6 +586,34 @@ export function* writtenBy(command, cwd, via = []) {
   }
 }
 
+// commands that act only on the paths in their words, wherever they run
+export const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
+// of these, the ones that make the path they write, which may not exist yet
+const MAKES = /^(?:mkdir|cp|mv|touch|ln|tee|truncate|install|rsync|scp)$/;
+
+// The paths a shell command surely writes, each as writtenBy gives it, in
+// every text it runs as (expansions: `S=<dir>; cp a $S/b`), for
+// survey-gate's hold (L249): a redirect's, a program's, `sed -i`'s and
+// `perl -i`'s files (inPlace), and a file command's (FILE_COMMANDS, its
+// last word alone for LAST_WRITES), never a flag, and for one that makes
+// nothing (`rm`, `chmod`, `sed -i`) only a path that's there. A word
+// another command only names (`git add a.js`, `node build.mjs`, `pnpm
+// test`) isn't one: what that command does with it isn't read here, and
+// stays change-check's nudge
+export function* editsBy(command, cwd) {
+  for (const text of expansions(command))
+    for (const one of writtenBy(text, cwd)) {
+      if (one.kind !== "words") {
+        yield one;
+        continue;
+      }
+      const file = FILE_COMMANDS.has(one.name) || LAST_WRITES.test(one.name);
+      if (!file && !inPlace(one.name, one.words)) continue;
+      if (/^-/.test(basename(one.path))) continue;
+      if (MAKES.test(one.name) || existsSync(one.path)) yield one;
+    }
+}
+
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
 // lib's dirOf: the last `cd` before it), every word but its name as a
@@ -611,7 +641,7 @@ export const pathsOf = (command, cwd) => {
         words,
         dir,
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
-        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
+        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
         program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };
