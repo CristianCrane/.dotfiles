@@ -1324,6 +1324,47 @@ for (const [name, [hookName, build]] of Object.entries(STATES))
       });
   });
 
+// L241: a message to a builder past its plan review is turned down once,
+// quoting L211 and L227; the next passes only when it opens with its
+// kind, and each message gets its own turn-down. A builder that hasn't
+// had its plan review, or a reviewer (it reads a survey, never writes
+// one), is sent to as before
+test("agent-gate: a message to a builder past its plan review names its kind", () => {
+  const { repo } = scratchRepo();
+  const survey = write(repo, "survey", "Change: x\n");
+  const session = join(scratchDir(), "s.jsonl");
+  const agent = (id, type, calls) => {
+    const transcript = join(session.replace(/\.jsonl$/, ""), "subagents", `agent-${id}.jsonl`);
+    mkdirSync(dirname(transcript), { recursive: true });
+    writeFileSync(transcript.replace(/\.jsonl$/, ".meta.json"), JSON.stringify({ agentType: type }));
+    const rows = calls.map(([name, file_path]) => ({ type: "assistant", message: { model: "m", usage: { input_tokens: 10, cache_read_input_tokens: 120_000 }, content: [{ type: "tool_use", name, input: { file_path } }] } }));
+    writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n"));
+  };
+  const send = (to, message) => {
+    const out = runHook("agent-gate", { tool_name: "SendMessage", transcript_path: session, tool_input: { to, message } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  agent("a0b1c2d3e4f5a", "builder", [["Write", survey]]);
+  agent("a0b2c2d3e4f5a", "general-purpose", [["Read", survey], ["Edit", survey]]);
+  agent("a0c1c2d3e4f5a", "change-reviewer", [["Read", survey]]);
+  assert.equal(send("a0b1c2d3e4f5a", "Also add a page"), null, "no plan review yet");
+  write(repo, "plan-review", "# Plan review: feature @ abc1234, plan, 0 to recheck\n");
+  const TOLD = /^a0b1c2d3e4f5a is a builder past its plan review \(.*plan-review-feature\.md\)\. "A new want while work runs gets its own change: .*\(L211; .*\)\. Resuming it rereads its whole transcript, ~120k tokens a turn \(L227\)\. If it's an answer .* `Answer:`, `Ruling:` or `Fix:`; anything else goes to a fresh builder\.$/;
+  assert.match(send("a0b1c2d3e4f5a", "Answer: yes"), TOLD, "each message is turned down once, a kind or not");
+  assert.match(send("a0b1c2d3e4f5a", "Also add a page"), /This message names no kind\./);
+  assert.equal(send("a0b1c2d3e4f5a", "Ruling: keep it"), null);
+  assert.match(send("a0b1c2d3e4f5a", "Fix: the typo"), TOLD, "a pass clears the marker");
+  assert.equal(send("a0b1c2d3e4f5a", "  Fix: the typo"), null);
+  assert.match(send("a0b2c2d3e4f5a", "Also add a page") ?? "", /^a0b2c2d3e4f5a is a builder past its plan review/, "it wrote the survey itself");
+  assert.equal(send("a0c1c2d3e4f5a", "Also add a page"), null, "a reviewer");
+  assert.equal(send("a0ffc2d3e4f5a", "x"), null, "no transcript");
+  assert.equal(send("main", "x"), null, "a name, not an agent's id");
+  // settings.json sends it SendMessage as well as Agent
+  const settings = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8"));
+  const group = settings.hooks.PreToolUse.find((one) => one.hooks.some((hook) => /\/agent-gate\.mjs\b/.test(hook.command ?? "")));
+  for (const tool of ["Agent", "SendMessage"]) assert.match(tool, new RegExp(`^(?:${group.matcher})$`), tool);
+});
+
 test("every state with a through case holds one too, and every case's state exists", () => {
   for (const [state] of CASES) assert.ok(STATES[state], state);
   for (const name of Object.keys(STATES)) {

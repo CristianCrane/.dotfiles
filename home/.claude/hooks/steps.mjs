@@ -444,6 +444,7 @@ export const TURNED_DOWN = [
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
   [/says a person sees this change \(Seen by: /, "an edit before the design's UX review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
+  [/is a builder past its plan review/, "a message to a builder past its plan review, its kind unnamed"],
   [/is owed a recheck/, "a recheck no fix was owed"],
   [/outside this agent's own scratch folder/, "a write outside its scratch folder"],
   [/`pgrep -f`\/`pkill -f` match/, "a `pgrep -f` or `pkill -f`"],

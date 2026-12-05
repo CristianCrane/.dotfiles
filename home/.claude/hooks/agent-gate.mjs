@@ -30,8 +30,9 @@
 // The counts are the review files' own headers (lib's passOf), beside the
 // output path the prompt names, as an Agent call's cwd is the spawning
 // session's folder, not the change's checkout.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
 import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, processBatch, REVIEW_KINDS, reviewFiles, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
@@ -102,7 +103,67 @@ const pastCap = (type, prompt) => {
     return `${out.path} already reads HEAD (${pass.sha}, or only comment lines since), and ${RULE}: commit the fixes first. A case against a finding with no fix to read goes to the user, whose ruling closes it (\`ruled by the user:\`).`;
 };
 
+// A message to a builder past its plan review is turned down once, quoting
+// L211 and L227, and the next goes through only when it opens with its
+// kind: an answer the builder asked for, a ruling, or a small fix inside
+// the running change (L241, as the user ruled 2026-12-04: "a resend goes
+// through only when it names which of those it is"). Anything else is a
+// new want, a fresh builder's (35 of 85 sends to builders past their plan
+// review in the week to 2026-12-04; .dotfiles#83 holds the rest of L227
+// and L228). A builder is one whose type is `builder`, or one that wrote a
+// survey itself (a reviewer only reads one); the marker that it was told
+// sits beside its survey (`sendheld-<id>`), so each message gets one
+// turn-down
+const KINDS = /^\s*(?:Answer|Ruling|Fix):/;
+const SURVEY = /\/claude\/survey-[\w.-]+\.md$/;
+const builderSurvey = (transcript) => {
+  const meta = transcript.replace(/\.jsonl$/, ".meta.json");
+  const type = existsSync(meta) ? JSON.parse(readFileSync(meta, "utf8")).agentType : undefined;
+  let written;
+  let named;
+  let context = 0;
+  for (const line of readFileSync(transcript, "utf8").split("\n")) {
+    if (!line.includes('"assistant"')) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (counted(row)) context = contextOf(tokensOf(row.message.usage));
+    for (const part of Array.isArray(row.message?.content) ? row.message.content : []) {
+      const path = part.type === "tool_use" && (part.input?.file_path ?? part.input?.notebook_path);
+      if (!path || !SURVEY.test(path)) continue;
+      named = path;
+      if (part.name === "Write" || part.name === "Edit") written = path;
+    }
+  }
+  const survey = written ?? (type === "builder" ? named : undefined);
+  return survey && { survey, context };
+};
+const sendHeld = (input) => {
+  const { to, message } = input.tool_input ?? {};
+  if (!/^a[0-9a-f]{6,}$/.test(String(to)) || !input.transcript_path) return;
+  const transcript = agentTranscript(input.transcript_path, to);
+  if (!existsSync(transcript)) return;
+  const found = builderSurvey(transcript);
+  const review = found && found.survey.replace("/survey-", "/plan-review-");
+  if (!review || !existsSync(review)) return;
+  const marker = join(dirname(found.survey), `sendheld-${to}`);
+  const told = existsSync(marker);
+  if (told && KINDS.test(String(message))) {
+    rmSync(marker, { force: true });
+    return;
+  }
+  writeFileSync(marker, `${new Date().toISOString()}\n`);
+  const resume = found.context ? ` Resuming it rereads its whole transcript, ~${Math.round(found.context / 1000)}k tokens a turn (L227).` : "";
+  return deny(
+    `${to} is a builder past its plan review (${review}). "A new want while work runs gets its own change: settle its shape with me first …, then brief it apart from the running builder" (L211; .dotfiles#74: an add put on a running builder in its PR was built twice, ~1.9M of 7.5M).${resume} ${told ? "This message names no kind. " : ""}If it's an answer the builder asked for, a ruling, or a small fix inside what its change already changes, send it again opening with \`Answer:\`, \`Ruling:\` or \`Fix:\`; anything else goes to a fresh builder.`,
+  );
+};
+
 hook((input) => {
+  if (input.tool_name === "SendMessage") return sendHeld(input);
   const { subagent_type: type, prompt, isolation } = input.tool_input ?? {};
   const why = REVIEW_KINDS[type] ? pastCap(type, prompt) : undefined;
   if (typeof why === "string") return deny(why);
