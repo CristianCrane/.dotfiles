@@ -206,19 +206,16 @@ const pastCopy = (args) => {
 // must then be `mine`
 const runsOutside = (command, input, mine, other) => {
   for (const text of expansions(command)) {
-    const { subs, backtick } = walk(text);
-    if (backtick) return "a backtick this can't read";
+    const { subs } = walk(text);
     const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
     const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
     for (const one of pathsOf(text, input.cwd)) {
+      if (one.unread) return one.unread;
       const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
       if (outside) return `\`${outside.raw}\` writes outside your own folder`;
       const why = notReader(one.words);
       if (!why) continue;
       const [name, ...args] = one.words.slice(one.words.findIndex((word) => !/^\w+=/.test(word)));
-      // xargs hands it paths from its input, which this can't read (round 1 F12)
-      if (one.wrappers.includes("xargs")) return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
-      if (FILE_COMMANDS.has(name) && !args.some((word) => !/^-/.test(word))) return `\`${name}\` names no path this can read`;
       let dir = one.dir;
       if (!FILE_COMMANDS.has(name)) {
         const ran = other?.(name, args, one.dir, unread);

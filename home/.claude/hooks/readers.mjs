@@ -614,19 +614,35 @@ export function* editsBy(command, cwd) {
     }
 }
 
+// why the paths one simple command writes can't be read from its words,
+// or null: a backtick left in the command (walk's), a command that doesn't
+// only read run by `xargs` (whose paths come from its input), and a file
+// command (FILE_COMMANDS) that names no path, or names one in a variable
+// or a substitution (`$`, or the walk's mask, `unseen`)
+const unreadOf = (words, wrappers, backtick, unseen) => {
+  if (backtick) return "a backtick this can't read";
+  if (!notReader(words)) return null;
+  const [name, ...args] = words.slice(words.findIndex((word) => !/^\w+=/.test(word)));
+  if (wrappers.includes("xargs")) return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
+  if (!FILE_COMMANDS.has(name)) return null;
+  if (!args.some((word) => !/^-/.test(word))) return `\`${name}\` names no path this can read`;
+  const word = args.find((word) => !/^-[^=]*$/.test(word) && (word.includes("$") || Boolean(unseen && word.includes(unseen))));
+  return word === undefined ? null : `\`${word}\` names a path this can't read`;
+};
+
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
 // lib's dirOf: where the `cd`s before it lead, each from the one before),
-// the words a wrapper (`xargs`, `timeout` …) put before it (`wrappers`),
 // every word but its name as a path from there (`paths`, each { path,
-// glob }), and the redirects
-// (each with its `path`) and heredoc bodies within it, and for an
-// interpreter (`program`) each path-like token of its program. Every word
-// counts, as which are paths is the caller's to say (a doc, a Markdown
-// file). What it can't read: a path in a variable or built by an
-// expansion, and one an interpreter's program builds.
+// glob }), the redirects (each with its `path`) and heredoc bodies within
+// it, for an interpreter (`program`) each path-like token of its program,
+// and `unread`: why the paths it writes can't be read from its words, or
+// null (unreadOf). Every word counts, as which are paths is the caller's
+// to say (a doc, a Markdown file). What it can't read: a path in a
+// variable or built by an expansion, and one an interpreter's program
+// builds.
 export const pathsOf = (command, cwd) => {
-  const { text, subs, redirects, heredocs, commands } = walk(command);
+  const { text, subs, backtick, redirects, heredocs, commands } = walk(command);
   const hidden = masked(text);
   const within = ({ start, end }) => (one) => one.at >= start && one.at < end;
   // a word holding the shortest substitution's mask was built by one
@@ -641,8 +657,8 @@ export const pathsOf = (command, cwd) => {
       return {
         ...one,
         words,
-        wrappers: one.words.slice(0, one.words.length - words.length),
         dir,
+        unread: unreadOf(words, one.words.slice(0, one.words.length - words.length), backtick, unseen),
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
         redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
