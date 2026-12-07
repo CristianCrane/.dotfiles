@@ -1739,6 +1739,8 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     // (round 1 F9: red on the old gate)
     [`git -C ${own}/wt stash pop`, /`git stash` changes what every worktree of the repo shares/],
     [`cd ${own}/wt && git push origin HEAD:refs/heads/main`, /`git push` changes what every worktree of the repo shares/],
+    // git named by a path is git (critical review, recheck 5's polish)
+    [`cd ${own}/wt && /nix/var/nix/profiles/system/sw/bin/git push origin HEAD:refs/heads/main`, /`git push` changes what every worktree of the repo shares/],
     [`git -C ${own}/wt branch -D feature`, /`git branch` changes what every worktree/],
     [`cd ${own}/wt && git -c x.y=z checkout -B main`, /`git checkout -B` can put your copy on a branch/],
     // a branch checked out or rebased in the copy, so a commit moves it
@@ -7270,6 +7272,57 @@ test("survey-gate: an assignment before a wrapper, and the program rsync or scp 
       ["repo", `scp -o ProxyCommand="rm -f b.txt" x h:out`],
       // rsync's -T writes its temp files in the folder it names
       ["scratch", `rsync -a -T ${repo}/t x/ h:out/`],
+    ];
+  });
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// critical review C52 (recheck 5): a NAME=value before a file command
+// (PATH, LD_PRELOAD) picks the program it runs, but runsOutside reads it
+// as one more path word, so a value in the agent's own folder lets it run
+// in a checkout someone else is testing in; the branch's base turned the
+// env forms down ("`env` isn't a reading command")
+test("reviewer-gate: a NAME=value before a file command on its own folder is turned down (#89)", () => {
+  const home = scratchDir();
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  for (const agent_type of ["curator", "critical-reviewer"]) {
+    const run = (command) => {
+      const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type, scratchpad_dir: root, tool_input: { command } }, { env: { ...process.env, HOME: home } });
+      return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+    };
+    const ran = [];
+    for (const command of [`env PATH=${own}/bin rm -f ${own}/x`, `timeout 5 env PATH=${own}/bin mkdir -p ${own}/x`, `PATH=${own}/bin rm -f ${own}/x`, `LD_PRELOAD=${own}/x.so touch ${own}/x`])
+      if (run(command) === "") ran.push(command);
+    assert.deepEqual(ran, [], `${agent_type}: run in another's checkout`);
+    assert.equal(run(`mkdir -p ${own}/x`), "", `${agent_type}: the control`);
+  }
+});
+
+// critical review C53 (recheck 5): C50's fix names a write's command by
+// any path's last part, and writtenIn asks notReader of those words, so a
+// program named like a reader by its own path, or run with env's PATH,
+// is read as that reader and writes nothing; 45712d6 held the first
+// three, and the branch's base all four
+test("doc-gate: a program named like a reader by its path, or under env's PATH, still waits for the curator (#89)", () => {
+  const docs = docsRepo();
+  const through = [];
+  for (const command of ["./bin/cat docs/ux.md", "node_modules/.bin/sed -n p docs/ux.md", "nice ./bin/cat docs/ux.md", "env PATH=./bin cat docs/ux.md"]) {
+    const ran = runHook("doc-gate", { tool_name: "Bash", tool_input: { command }, cwd: docs, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    if (!ran.stdout.trim()) through.push(command);
+  }
+  assert.deepEqual(through, [], "went through as a reader");
+});
+
+// critical review, recheck 5's polish: rsync takes its remote shell from
+// RSYNC_RSH as from -e (rsync(1), -e), bare or exported
+test("survey-gate: rsync's RSYNC_RSH program waits before the survey (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => {
+    mkdirSync(join(scratch, "x"));
+    return [
+      ["scratch", `RSYNC_RSH="sh -c 'rm -f ${repo}/b.txt; exit 1' x" rsync -a x/ h:out/`],
+      ["scratch", `export RSYNC_RSH="sh -c 'rm -f ${repo}/b.txt; exit 1' x"; rsync -a x/ h:out/`],
     ];
   });
   assert.deepEqual(through, [], "went through before the survey");

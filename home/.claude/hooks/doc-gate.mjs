@@ -104,8 +104,8 @@ const lsFiles = (top, rel) => {
 // how a written path is written, for the turn-down
 const HOW = {
   redirect: (one) => `\`${one.raw}\` writes it`,
-  words: (one) => `\`${one.name || one.words[0]}\` doesn't only read`,
-  program: (one) => `\`${one.name}\`'s program writes it`,
+  words: (one) => `\`${one.shown || one.words[0]}\` doesn't only read`,
+  program: (one) => `\`${one.shown}\`'s program writes it`,
 };
 
 // the doc a shell command writes, as { top, rel, how, program }; else

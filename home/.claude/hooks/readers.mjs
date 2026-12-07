@@ -720,7 +720,9 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     const at = one.words.findIndex((word) => !/^\w+=/.test(word));
     const name = one.words[at] ?? "";
     const lost = cantRead(one.dir, unseen);
-    const of = { name, words: one.words, via };
+    // `shown`: the command as typed, for a message (critical review C53)
+    const typed = unwrapped(one.typed, [], true);
+    const of = { name, shown: typed[typed.findIndex((word) => !/^\w+=/.test(word))] ?? name, words: one.words, via };
     // `dirs`: where its words point, then each other folder the command
     // names, which it may only read (`named`; critical review C33)
     const unread = (reason, words = one.words) => {
@@ -743,13 +745,18 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     // (C18); a command named by a variable or substitution always (C27), as
     // is one runsUnread names (F9)
     if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread.nameless || runsUnread(one.words))) yield unread(one.unread);
-    // the program rsync's -e or scp's -S runs, read as a command of its own
-    const shell = remoteShell(name, one.words.slice(at + 1));
-    if (shell) yield* writtenBy(unseen ? shell.replaceAll(unseen, "$_") : shell, one.dir, [...via, name], home, starts, homeSet);
+    // the program rsync's -e or scp's -S runs, read as a command of its own,
+    // and so is each RSYNC_RSH the command sets, before rsync or earlier
+    // (critical review, recheck 5's polish)
+    const rsh = name === "rsync" ? new Set(walk(command).commands.flatMap(({ words }) => words.filter((word) => /^RSYNC_RSH=/.test(word)).map((word) => word.slice(10)))) : [];
+    for (const shell of [remoteShell(name, one.words.slice(at + 1)), ...rsh])
+      if (shell) yield* writtenBy(unseen ? shell.replaceAll(unseen, "$_") : shell, one.dir, [...via, name], home, starts, homeSet);
     // a wrapper this can't read through writes none of its own words: what
     // its command writes is that unread write, so `env -C docs rg x` isn't
-    // told docs/ is a doc it writes (ux review pass 8, a state it asked to see drawn)
-    if (!notReader(one.words) || runsUnread(one.words)) continue;
+    // told docs/ is a doc it writes (ux review pass 8, a state it asked to see drawn).
+    // Whether it only reads is judged as typed, strictly, as anything that
+    // lets a command through is (C53: `./bin/cat docs/ux.md`)
+    if (!notReader(one.typed) || runsUnread(one.words)) continue;
     const named = LAST_WRITES.test(name) ? targets(name, one.words.slice(at + 1)).flatMap((word) => pathIn(word, one.dir, unseen) ?? []) : one.paths;
     for (const path of named) if (read(path.path)) yield { ...path, kind: "words", ...of };
     const program = programWrites(one.words, one.heredocs);

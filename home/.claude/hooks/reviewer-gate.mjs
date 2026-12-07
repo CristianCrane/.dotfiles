@@ -219,7 +219,11 @@ const runsOutside = (command, input, mine, other) => {
       // the command as notReader names it, so a program named by a path of
       // its own isn't the file command its last part names (C50)
       const ran = unwrapped(one.typed, [], true);
-      const [name, ...args] = ran.slice(ran.findIndex((word) => !/^\w+=/.test(word)));
+      const at = ran.findIndex((word) => !/^\w+=/.test(word));
+      const [name, ...args] = ran.slice(at);
+      // a NAME=value before a file command may change which program runs
+      // (PATH, LD_PRELOAD), wherever its value points (critical review C52)
+      if (at > 0 && FILE_COMMANDS.has(name)) return why;
       let dir = one.dir;
       if (!FILE_COMMANDS.has(name)) {
         const ran = other?.(name, args, one.dir, unread);
@@ -242,11 +246,14 @@ const runsOutside = (command, input, mine, other) => {
 // the critical-reviewer's commands in its own copy (critical-reviewer.md,
 // Your own copy): git that makes or drops the copy passes; anything else
 // runs there, and git there changes only the copy (pastCopy)
+// git named by any path is held as git is; only git by its own name passes
+// (critical review, recheck 5's polish: `/nix/var/nix/profiles/system/sw/bin/git push`)
 const inCopy = (own) => (name, args, dir, unread) => {
   if (name === "git" && copyOfOwn(args, dir, own, unread)) return { pass: true };
-  const at = name === "git" ? gitIn(args, dir) : { dir, args };
+  const git = /(?:^|\/)git$/.test(name);
+  const at = git ? gitIn(args, dir) : { dir, args };
   if (unread(at.dir) || !inside(at.dir, own)) return { why: `\`${name}\` runs in ${at.dir}, outside your own copy` };
-  return { why: name === "git" ? pastCopy(at.args) : null, dir: at.dir };
+  return { why: git ? pastCopy(at.args) : null, dir: at.dir };
 };
 
 // why a critical-reviewer's command runs outside its own copy, or null
