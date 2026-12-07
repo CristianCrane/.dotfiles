@@ -31,7 +31,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
-import { checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, REVIEW_KINDS, reviewFiles, RULING_FORM, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, readDesign, REVIEW_KINDS, reviewFiles, RULING_FORM, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -70,7 +70,7 @@ const pastCap = (type, prompt) => {
   if (out.kind === "critical-review" && (mode?.[1] ?? mode?.[2])?.toLowerCase() !== "diff" && (!pass || pass.plan)) {
     const survey = out.path.replace("/critical-review-", "/survey-");
     const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : null;
-    if (pass && (!design || pass.design === design))
+    if (pass && (!design || readDesign(pass, design)))
       return `${out.path} holds the plan pass of ${design ? `this Design (design ${design})` : "the survey's Design"}, and a plan pass runs again only on a Design changed since; the critical review's next is its diff pass, which names \`mode: diff\` in its prompt.`;
     const text = String(prompt);
     if (!design || new RegExp(`\\bdesign ${design}\\b`).test(text)) return;

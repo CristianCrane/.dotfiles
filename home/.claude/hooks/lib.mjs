@@ -506,9 +506,10 @@ export const reviewFiles = (text) =>
 // pass it is (plan, round 1, recheck <n>, pass <n>), its `<r> to recheck`
 // (the fixes it still owes a look: the `change` skill's Review), for a
 // plan review the survey's Expected files it read, and for a critical
-// plan pass the survey's Design it read (`design <hash>`: designOf). The
-// one reader of the
-// headers: review(), review-gate and agent-gate take them from it. Null
+// plan pass the survey's Design it read (`design <hash>`: designOf, the
+// hash at 7 characters or longer, as with a commit's: readDesign). The one
+// reader of the headers: review(), review-gate and agent-gate take them
+// from it. Null
 // when there's no file
 export const passOf = (path) => {
   if (!existsSync(path)) return null;
@@ -518,13 +519,13 @@ export const passOf = (path) => {
     head,
     sha: head.match(/ @ ([0-9a-f]{7,40}),/)?.[1] ?? null,
     // a recheck of a changed Design records it too (critical-reviewer.md)
-    plan: /,\s*plan\b|\bdesign [0-9a-f]{7}\b/.test(head),
+    plan: /,\s*plan\b|\bdesign [0-9a-f]{7,40}\b/.test(head),
     round: number(/\bround (\d+)\b/),
     recheck: number(/\brecheck (\d+)\b/),
     pass: number(/\bpass (\d+)\b/),
     toRecheck: number(/\b(\d+) to recheck\b/),
     files: number(/\b(\d+) expected files?\b/),
-    design: head.match(/\bdesign ([0-9a-f]{7})\b/)?.[1] ?? null,
+    design: head.match(/\bdesign ([0-9a-f]{7,40})\b/)?.[1] ?? null,
   };
 };
 
@@ -887,6 +888,9 @@ export const designOf = (survey) => {
   const block = survey.match(/^Design:[^\n]*(?:\n(?:[ \t][^\n]*|))*/m)?.[0] ?? "";
   return createHash("sha1").update(flat(block)).digest("hex").slice(0, 7);
 };
+// whether a plan pass read this Design (designOf), its hash written at any
+// length from 7 (critical review, polish)
+export const readDesign = (pass, design) => pass?.design?.startsWith(design) ?? false;
 export const designOwed = (cwd, key) => {
   const surveyPath = stateFile(cwd, "survey", key);
   if (!existsSync(surveyPath) || !atStakes(cwd, { key })) return null;
@@ -894,7 +898,7 @@ export const designOwed = (cwd, key) => {
   const path = stateFile(cwd, "critical-review", key);
   const pass = passOf(path);
   if (!pass) return { path, design, why: "it has no plan pass yet" };
-  if (!pass.plan || !pass.design || pass.design === design) return null;
+  if (!pass.plan || !pass.design || readDesign(pass, design)) return null;
   return { path, design, why: `its plan pass read design ${pass.design}, and the survey's Design has changed since` };
 };
 const designMissing = (cwd, work) => {
