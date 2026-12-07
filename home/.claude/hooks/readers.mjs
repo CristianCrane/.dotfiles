@@ -11,7 +11,7 @@
 import { existsSync, globSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { BOUNDARY, dirOf, has, HEREDOC, lostIn, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
+import { BOUNDARY, cantRead, dirOf, has, HEREDOC, lostIn, masked, nearest, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
 
 // the words after a wrapper's own options, where `valued` options take the
 // next word (unless their value is attached)
@@ -267,7 +267,9 @@ export const notReader = (words) => {
 // The parts of a shell command, as the shell would run them:
 // - substitutions: each command substitution's own command (`inner`;
 //   `arithmetic` for $(( )), whose substitutions are its commands), at
-//   `start`; each then stands in the text as a word of underscores
+//   `start`; each then stands in the text as a word of underscores, and
+//   `unseen` is the shortest such word, so a word holding it was built by
+//   one (lib's cantRead)
 // - backtick: a backtick left after them, which this can't read
 // - redirects: each with its operator (`op`), its target unquoted (none
 //   for a fd's `>&2`), and where it starts (`at`)
@@ -327,7 +329,9 @@ export const walk = (command) => {
     });
     start = end + 1;
   }
-  return { text, subs, backtick: hidden.includes("`"), redirects, heredocs, commands };
+  // a word holding the shortest substitution's mask was built by one
+  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+  return { text, subs, unseen, backtick: hidden.includes("`"), redirects, heredocs, commands };
 };
 
 // the command one simple command runs, past a loop's or branch's keywords,
@@ -359,8 +363,7 @@ export const notReading = (command, allows) => {
     if (why) return why;
   }
   if (parts.backtick) return "a backtick this can't read";
-  const unseen = parts.subs.length ? "_".repeat(Math.min(...parts.subs.map(({ start, end }) => end - start))) : null;
-  const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, unseen));
+  const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, parts.unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
     const why = notReader(words);
@@ -427,7 +430,7 @@ export const pathIn = (word, dir, unseen) => {
     .replace(/^(?:\w+|--?[\w-]+)=/, "")
     .replace(/^.*:(?!\/\/)/, "")
     .replace(/^~(?=\/|$)/, homedir());
-  if (!value || value.includes("$") || value.includes("{}") || (unseen && value.includes(unseen))) return null;
+  if (!value || cantRead(value, unseen, { braces: true })) return null;
   return { path: resolve(dir, value), glob: /[*?[]/.test(value) };
 };
 
@@ -641,12 +644,11 @@ export function* writtenBy(command, cwd, via = [], home = cwd, starts = null, ho
 // command it runs adds its own text's, as where each unread write in it
 // points too (C20, C24, C25, C30)
 function* writtenIn(command, cwd, via, home, starts, homeSet) {
-  const { subs } = walk(command);
-  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+  const { unseen } = walk(command);
   for (const one of pathsOf(command, cwd)) {
     const at = one.words.findIndex((word) => !/^\w+=/.test(word));
     const name = one.words[at] ?? "";
-    const lost = one.dir.includes("$") || Boolean(unseen && one.dir.includes(unseen));
+    const lost = cantRead(one.dir, unseen);
     const of = { name, words: one.words, via };
     // `dirs`: where its words point, then each other folder the command
     // names, which it may only read (`named`; critical review C33)
@@ -687,10 +689,6 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
   }
 }
 
-// whether a word holds a variable or a substitution (`$`, or the walk's
-// mask, `unseen`)
-const hiddenIn = (word, unseen) => word.includes("$") || Boolean(unseen && word.includes(unseen));
-
 // every folder a word of the command names, in its substitutions and a
 // `for` list too: a literal path's (the folder it's in, or is), and a
 // word's literal folder before its `$`, mask or `{}` (pointsAt). An
@@ -698,19 +696,17 @@ const hiddenIn = (word, unseen) => word.includes("$") || Boolean(unseen && word.
 // "$(dirname <repo>/b.txt)" && rm -f b.txt`, `rg -l b <repo> | xargs
 // sed -i …`), so where it lands can't hide behind where the agent started
 const namedIn = (command, cwd) => {
-  const { subs } = walk(command);
-  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+  const { unseen } = walk(command);
   const dirs = new Set();
   for (const one of pathsOf(command, cwd)) {
-    const lost = hiddenIn(one.dir, unseen);
+    const lost = cantRead(one.dir, unseen);
     // a folder joined to its flag (`env -C"<dir>/$x"`, `sudo --chdir=<dir>`;
     // C34) too
     const typed = one.typed.map((word) => (typeof word === "string" ? word.replace(/^(?:-[A-Za-z]+|--[\w-]+=)(?=["']?[/~])/, "") : word));
     for (const dir of pointsAt(typed, lost ? null : one.dir, unseen)) dirs.add(dir);
     for (const { path } of one.paths) {
-      if (hiddenIn(path, unseen)) continue;
-      let at = path;
-      while (!existsSync(at)) at = dirname(at);
+      if (cantRead(path, unseen)) continue;
+      const at = nearest(path);
       dirs.add(statSync(at).isDirectory() ? at : dirname(at));
     }
   }
@@ -802,7 +798,7 @@ const pointsAt = (words, dir, unseen) => {
   }
   const dirs = [];
   for (const head of heads) {
-    if (/[$]/.test(head) || (unseen && head.includes(unseen))) continue;
+    if (cantRead(head, unseen)) continue;
     const at = head.startsWith("~") ? homedir() + head.slice(1) : head.startsWith("/") ? head : dir && resolve(dir, head);
     if (at && !dirs.includes(at)) dirs.push(at);
   }
@@ -899,7 +895,7 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   const at = words.findIndex((word) => !/^\w+=/.test(word));
   if (at < 0) return null;
   const [name, ...args] = words.slice(at);
-  const hidden = (word) => word.includes("$") || word.includes("{}") || Boolean(unseen && word.includes(unseen));
+  const hidden = (word) => cantRead(word, unseen, { braces: true });
   if (hidden(name)) return NAMELESS;
   if (runsUnread(words)) return `\`${name}\` runs its command in a way this doesn't read`;
   // a shell xargs runs is read by its text, which reads `{}` as unread;
@@ -970,11 +966,9 @@ const targets = (name, args) => {
 // variable or built by an expansion, and one an interpreter's program
 // builds.
 export const pathsOf = (command, cwd) => {
-  const { text, subs, backtick, redirects, heredocs, commands } = walk(command);
+  const { text, subs, unseen, backtick, redirects, heredocs, commands } = walk(command);
   const hidden = masked(text);
   const within = ({ start, end }) => (one) => one.at >= start && one.at < end;
-  // a word holding the shortest substitution's mask was built by one
-  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
   return [
     ...subs.flatMap(({ inner, start }) => pathsOf(inner, dirOf(text, hidden, start, cwd, unseen))),
     ...commands.flatMap((one) => {
@@ -990,7 +984,7 @@ export const pathsOf = (command, cwd) => {
         dir,
         unread: unreadOf(words, one.words.slice(0, one.words.length - words.length), dir, backtick, unseen),
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
-        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") && !(unseen && redirect.target.includes(unseen)) ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
+        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !cantRead(redirect.target, unseen) ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
         program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };
@@ -1005,7 +999,7 @@ export const pathsOf = (command, cwd) => {
         read,
         ...ranBy(words[name], words.slice(name + 1)).map(({ words: ran, elsewhere }) => {
           const at = elsewhere ? lostIn(dir, `$(${words[name]} -execdir)`) : dir;
-          const unread = backtick ? "a backtick this can't read" : ran[0].includes("{}") || hiddenIn(ran[0], unseen) ? NAMELESS : null;
+          const unread = backtick ? "a backtick this can't read" : cantRead(ran[0], unseen, { braces: true }) ? NAMELESS : null;
           return { ...read, words: ran, dir: at, unread, paths: ran.slice(1).flatMap((word) => pathIn(word, at, unseen) ?? []), redirects: [], heredocs: [], program: [] };
         }),
       ];

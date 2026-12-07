@@ -21,7 +21,7 @@
 // word another command only names, stay change-check's nudge.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
-import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, reviewFiles, step, topOf, workOf } from "./lib.mjs";
+import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, nearest, reviewFiles, step, topOf, workOf } from "./lib.mjs";
 import { docAt, mapAt, MAP, noteIn } from "./docs.mjs";
 import { editsBy, FROM_SCRATCH, namePaths } from "./readers.mjs";
 
@@ -41,8 +41,7 @@ const after = (path, { content, old_string, new_string, replace_all, edits }) =>
 // to parse it shouldnt be let through", the user, 2026-12-07). Outside a
 // checkout it goes through; any error once in one holds it
 const unreadHeld = (one, input) => {
-  let at = one.dir;
-  while (!existsSync(at)) at = dirname(at);
+  const at = nearest(one.dir);
   let top;
   try {
     top = topOf(at);
@@ -93,8 +92,7 @@ const shellHeld = (command, input) => {
     }
     if (seen.has(one.path)) continue;
     seen.add(one.path);
-    let at = one.path;
-    while (!existsSync(at)) at = dirname(at);
+    const at = nearest(one.path);
     const dir = statSync(at).isDirectory() ? at : dirname(at);
     let work, top;
     try {

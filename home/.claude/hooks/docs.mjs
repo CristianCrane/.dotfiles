@@ -21,7 +21,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 // lib imports this module too; neither uses the other while it loads
-import { git, stateFile, step, topOf, workOf } from "./lib.mjs";
+import { git, nearest, stateFile, step, topOf, workOf } from "./lib.mjs";
 
 export const MAP = "docs/map.md";
 
@@ -80,8 +80,7 @@ export const topAt = (dir) => {
 // the doc a path is, as { top, rel, entry }, or null: a file the docs map
 // of its own checkout lists (a new file under a glob too)
 export const docAt = (path) => {
-  let dir = path;
-  while (!existsSync(dir)) dir = dirname(dir);
+  let dir = nearest(path);
   if (dir === path && !statSync(dir).isDirectory()) dir = dirname(dir);
   const real = realpathSync(dir);
   const top = topAt(real);

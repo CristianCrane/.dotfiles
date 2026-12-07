@@ -54,7 +54,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
+import { cantRead, CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
 import { expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
@@ -87,7 +87,7 @@ const criticalOwns = (path) => besideSurvey(path, /^critical-review-(.+)\.(?:md|
 // (pathsOf's `path`), as a `cd` can move it
 const ownTarget = (redirect, unseen, mine) => {
   const { target } = redirect;
-  if (!target || target.includes("$") || (unseen && target.includes(unseen))) return false;
+  if (!target || cantRead(target, unseen)) return false;
   const path = redirect.path ?? (/^(?:\/|~(?:\/|$))/.test(target) ? resolve(target.replace(/^~(?=\/|$)/, homedir())) : null);
   return Boolean(path && mine(path));
 };
@@ -206,9 +206,8 @@ const pastCopy = (args) => {
 // must then be `mine`
 const runsOutside = (command, input, mine, other) => {
   for (const text of expansions(command)) {
-    const { subs } = walk(text);
-    const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
-    const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
+    const { unseen } = walk(text);
+    const unread = (word) => cantRead(word, unseen);
     for (const one of pathsOf(text, input.cwd)) {
       if (one.unread) return one.unread;
       const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));

@@ -292,6 +292,17 @@ export const prArgs = (command, hidden, step) => {
   return { end, args, elsewhere };
 };
 
+// whether a word holds a variable or a substitution: a `$`, or the walk's
+// mask (`unseen`, readers' walk), and with `braces` the `{}` find or
+// xargs fills in
+export const cantRead = (word, unseen, { braces = false } = {}) => word.includes("$") || (braces && word.includes("{}")) || Boolean(unseen && word.includes(unseen));
+
+// the nearest path at or above `path` that exists
+export const nearest = (path) => {
+  while (!existsSync(path)) path = dirname(path);
+  return path;
+};
+
 // the folder a command runs in at `at`: each `cd` before it in turn, a
 // relative one from where the last left it (`cd repo && cd web`), found
 // in the masked command with its substitutions and each `( … )` closed
@@ -305,7 +316,7 @@ export const prArgs = (command, hidden, step) => {
 // review C19): only a `cd` to a full path finds a folder again
 export const lostIn = (dir, to) => `${dir}/${to.replaceAll("/", "\\")}`;
 export const dirOf = (command, hidden, at, cwd, unseen) => {
-  const lost = (path) => path.includes("$") || Boolean(unseen && path.includes(unseen));
+  const lost = (path) => cantRead(path, unseen);
   const outside = hidden.slice(0, at).split("");
   for (const { start, end } of substitutions(command)) outside.fill(" ", start, end);
   const open = [];
@@ -344,8 +355,7 @@ export const cwdFor = (input) => {
   if (command) return dirOf(command, masked(command), command.length, input.cwd);
   const path = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
   if (!path) return input.cwd;
-  let at = path;
-  while (!existsSync(at)) at = dirname(at);
+  const at = nearest(path);
   const real = realpathSync(at);
   return at === path ? dirname(real) : real;
 };

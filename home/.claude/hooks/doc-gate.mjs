@@ -44,9 +44,9 @@
 // 103 ms turning down a `sed -i` of a doc. So ~25 to 45 ms a call more than
 // any hook's start.
 import { statSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, noteIn, topAt } from "./docs.mjs";
-import { cwdFor, deny, git, hook } from "./lib.mjs";
+import { cwdFor, deny, git, hook, nearest } from "./lib.mjs";
 import { FROM_SCRATCH, namePaths, writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
@@ -83,8 +83,8 @@ const isDir = (path) => {
 
 // the nearest folder that exists
 const statDir = (path) => {
-  while (!isDir(path)) path = resolve(path, "..");
-  return path;
+  const at = nearest(path);
+  return isDir(at) ? at : dirname(at);
 };
 
 // whether a folder holds a tracked file that's no doc
