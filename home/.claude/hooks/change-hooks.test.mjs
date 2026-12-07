@@ -2466,11 +2466,11 @@ test("survey-gate: a shell command's writes wait as an edit's", () => {
   assert.match(run("node - <<'EOF'\nrequire('fs').writeFileSync('b.txt', 'x');\nEOF"), held("b\\.txt", "`node`'s program"));
   assert.match(run(`S=${repo}; touch $S/src.ts`), held("src\\.ts", "`touch`"));
   assert.match(run("rm b.txt"), held("b\\.txt", "`rm`"));
-  // the checkout's own folder has no path inside it to name
-  assert.match(run(`rm -rf ${repo}`), held("the checkout itself", "`rm`"));
-  // which is most often a worktree being removed: git's way isn't held
-  // (ux review U15)
-  assert.ok(run(`rm -rf ${repo}`, scratch).endsWith(` If it's a worktree you're done with, \`git worktree remove ${repo}\` isn't held.`));
+  // the checkout's own folder has no path inside it to name, and is most
+  // often a worktree being removed, so git's way, which isn't held, comes
+  // first (ux review U15, U21)
+  for (const at of [undefined, scratch])
+    assert.ok(run(`rm -rf ${repo}`, at).startsWith(`This command is turned down: it writes the checkout itself (\`rm\`). If it's a worktree you're done with, \`git worktree remove ${repo}\` isn't held. Otherwise there is no survey for feature: `));
   assert.equal(run(`git worktree remove --force ${repo}`, scratch), null);
   assert.ok(!run("rm b.txt").includes("git worktree remove"));
   for (const command of [

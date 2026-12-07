@@ -115,9 +115,10 @@ const shellHeld = (command, input) => {
     // survey's done, so the note is what this says (ux review U14)
     if (docAt(one.path)) return deny(`This command is turned down: it ${what}, a doc, which in this repo only the doc-curator agent writes (${MAP}). Leave a note instead, ${noteIn(top, input)}.`);
     // the checkout itself is most often a worktree being removed, which git
-    // does without a survey (ux review U15)
-    const done = one.path === top ? ` If it's a worktree you're done with, \`git worktree remove ${top}\` isn't held.` : "";
-    return deny(`Before this command, which ${what}, ${missing}. A shell write waits as an edit does; it goes through once that's written, and a command that writes nothing in the checkout (a test run, \`git add\`, your scratch folder) isn't held.${done}`);
+    // does without a survey, so that way through comes first (ux review U15,
+    // U21)
+    if (one.path === top) return deny(`This command is turned down: it ${what}. If it's a worktree you're done with, \`git worktree remove ${top}\` isn't held. Otherwise ${missing}; a shell write waits as an edit does.`);
+    return deny(`Before this command, which ${what}, ${missing}. A shell write waits as an edit does; it goes through once that's written, and a command that writes nothing in the checkout (a test run, \`git add\`, your scratch folder) isn't held.`);
   }
 };
 
