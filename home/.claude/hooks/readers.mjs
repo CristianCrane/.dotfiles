@@ -791,7 +791,9 @@ const unwrappedBy = (name, args) =>
 export const rerun = ({ way }) => way === "unwrapped" || way === "moved";
 const CD_FULL = "go to the folder with `cd` and a path written out in full";
 export const namePaths = ({ way, wrapper, moves, rooted }) =>
-  way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside the new root, where this can read it`
+  // without nix-shell its packages are gone, and nix shell's -c is read
+  way === "unwrapped" && wrapper === "nix-shell" ? "run it as `nix shell nixpkgs#<package> -c <command>`, where this can read it"
+  : way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside the new root, where this can read it`
   : way === "unwrapped" ? `${moves ? `${CD_FULL}, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
   : way === "moved" ? `${CD_FULL}, where this can follow it`
   : way === "lost" ? "name each path it writes from / (a full path), or go to the folder by a path written out in full"

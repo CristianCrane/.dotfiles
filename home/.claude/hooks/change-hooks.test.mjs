@@ -7054,6 +7054,8 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
     // and one in another root, which no `cd` stands in for
     ["chroot /mnt rm -f b.txt", repo, "this doesn't read the command `chroot` runs", "run that command without `chroot`, each path it writes named in full as it sits outside the new root, where this can read it"],
     ["unshare -R /mnt rm -f b.txt", repo, "this doesn't read the command `unshare` runs", "run that command without `unshare`, each path it writes named in full as it sits outside the new root, where this can read it"],
+    // nix-shell's packages stay with nix shell's -c, which this reads
+    ["nix-shell -p sd --run 'rm -f b.txt'", repo, "this doesn't read the command `nix-shell` runs", "run it as `nix shell nixpkgs#<package> -c <command>`, where this can read it"],
   ]) {
     const said = hold(command, cwd);
     assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
