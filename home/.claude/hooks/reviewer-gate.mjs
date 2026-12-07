@@ -211,7 +211,7 @@ const runsOutside = (command, input, mine, other) => {
     const { unseen } = walk(text);
     const unread = (word) => cantRead(word, unseen);
     for (const one of pathsOf(text, input.cwd)) {
-      if (one.unread) return one.unread;
+      if (one.unread) return one.unread.why;
       const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
       if (outside) return `\`${outside.raw}\` writes outside your own folder`;
       const why = notReader(one.words);

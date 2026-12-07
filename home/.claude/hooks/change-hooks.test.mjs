@@ -6940,6 +6940,12 @@ test("survey-gate: a command run by sudo, flock, stdbuf, ionice or env's own opt
     ["scratch", `env -C"${repo}/$x" rm -f b.txt`],
     ["scratch", `pushd ${repo} && rm -f b.txt`],
     ["scratch", `pushd ${repo}; pushd /tmp && popd && rm -f b.txt`],
+    // a wrapper's wrapper, and a lock on a folder the checkout holds
+    // (critical review, polish)
+    ["scratch", `env env -C ${repo} rm -f b.txt`],
+    ["scratch", `time -p env -C ${repo} rm -f b.txt`],
+    ["repo", "timeout 5 flock /tmp/l flock x.lock true"],
+    ["scratch", `cd ${repo} && flock sub true`],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
 });
@@ -6957,12 +6963,15 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
   };
   for (const [command, cwd, why, way] of [
     ["flock . rg a", repo, "this doesn't read the command `flock` runs", "run that command without `flock`, where this can read it"],
-    ["git ls-files | xargs sudo rm -f", repo, "this doesn't read the command `sudo` runs", "run that command without `sudo`, where this can read it"],
     [`pushd ${scratch} && rm -f b.txt`, repo, "`rm` runs after a `pushd` or `popd`, which this doesn't follow", "go to the folder with `cd` and a path written out in full, where this can follow it"],
+    // a wrapper that moves first is a `cd`, then the command (U19)
+    [`env -C ${repo} rm -f b.txt`, repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
+    // xargs' input comes first, as no way of running it reads that (U20)
+    ["git ls-files | xargs sudo rm -f", repo, "`xargs sudo` gets its paths from its input, which this can't read", "run it from your scratch folder if it writes only there"],
   ]) {
     const said = hold(command, cwd);
     assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
   }
   const named = hold(`sudo -D ${repo} rm -f b.txt`, scratch);
-  assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, run that command without \`sudo\`, where this can read it. If it does, `), named);
+  assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, go to the folder with \`cd\` and a path written out in full, then run that command without \`sudo\`, where this can read it. If it does, `), named);
 });
