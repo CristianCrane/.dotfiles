@@ -1211,6 +1211,10 @@ const CASES = [
   // way, not to name a path it names already, and not the scratch folder
   // (ux review U16, U18)
   ["docs", "sudo rm -f b.txt", /this doesn't read the command `sudo` runs\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so run that command without `sudo`, where this can read it\. A doc among/],
+  // the folder a wrapper runs in is no doc it writes, even when it only
+  // reads there: the hold is the wrapper's (ux review pass 8, a state it asked to see drawn)
+  ["docs", "env -C docs rg rule", docUnread("this doesn't read the command `env` runs")],
+  ["docs", "sudo -D docs rm -f ux.md", docUnread("this doesn't read the command `sudo` runs")],
   ["docs", "pushd /tmp && rm -f b.txt", /`rm` runs after a `pushd`, which this doesn't follow\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so go to the folder with `cd` and a path written out in full, where this can follow it\. A doc among/],
   ["docs", 'rm -f "$x"', /A doc among them takes a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says \(the fact in one sentence, its evidence, its kind and its doc\); the doc-curator writes it before the PR leaves draft\.$/],
   // a variable it can read (expansions), into a folder with no map; a
@@ -7040,15 +7044,15 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
     ["flock . rg a", repo, "this doesn't read the command `flock` runs", "run that command without `flock`, where this can read it"],
     [`pushd ${scratch} && rm -f b.txt`, repo, "`rm` runs after a `pushd`, which this doesn't follow", "go to the folder with `cd` and a path written out in full, where this can follow it"],
     // a wrapper that moves first is a `cd`, then the command (U19)
-    [`env -C ${repo} rm -f b.txt`, repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
+    [`env -C ${repo} rm -f b.txt`, repo, "this doesn't read the command `env` runs", "`cd` to the folder `env` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `env`, where this can read it"],
     // xargs' input comes first, as no way of running it reads that (U20)
     ["git ls-files | xargs sudo rm -f", repo, "`xargs sudo` gets its paths from its input, which this can't read", "run it from your scratch folder if it writes only there"],
     // one that may move unless each option is one known to stay put, a
     // cluster too (change review F15)
-    ["env -iC/tmp rm -f b.txt", repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
-    ["sudo -nD/tmp rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "go to the folder with `cd` and a path written out in full, then run that command without `sudo`, where this can read it"],
-    ["nsenter -w/tmp rm -f b.txt", repo, "this doesn't read the command `nsenter` runs", "go to the folder with `cd` and a path written out in full, then run that command without `nsenter`, where this can read it"],
-    ["runuser -l x -c 'rm -f b.txt'", repo, "this doesn't read the command `runuser` runs", "go to the folder with `cd` and a path written out in full, then run that command without `runuser`, where this can read it"],
+    ["env -iC/tmp rm -f b.txt", repo, "this doesn't read the command `env` runs", "`cd` to the folder `env` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `env`, where this can read it"],
+    ["sudo -nD/tmp rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "`cd` to the folder `sudo` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `sudo`, where this can read it"],
+    ["nsenter -w/tmp rm -f b.txt", repo, "this doesn't read the command `nsenter` runs", "`cd` to the folder `nsenter` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `nsenter`, where this can read it"],
+    ["runuser -l x -c 'rm -f b.txt'", repo, "this doesn't read the command `runuser` runs", "`cd` to the folder `runuser` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `runuser`, where this can read it"],
     ["sudo -u root rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "run that command without `sudo`, where this can read it"],
     ["env -i rm -f b.txt", repo, "this doesn't read the command `env` runs", "run that command without `env`, where this can read it"],
     // and one in another root, which no `cd` stands in for
@@ -7061,7 +7065,7 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
     assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
   }
   const named = hold(`sudo -D ${repo} rm -f b.txt`, scratch);
-  assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, go to the folder with \`cd\` and a path written out in full, then run that command without \`sudo\`, where this can read it. If it does, `), named);
+  assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, \`cd\` to the folder \`sudo\` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without \`sudo\`, where this can read it. If it does, `), named);
 });
 
 // critical review C45 (recheck 2): the nameless reason quotes the command's

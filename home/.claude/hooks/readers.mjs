@@ -694,7 +694,10 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     // (C18); a command named by a variable or substitution always (C27), as
     // is one runsUnread names (F9)
     if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread.nameless || runsUnread(one.words))) yield unread(one.unread);
-    if (!notReader(one.words)) continue;
+    // a wrapper this can't read through writes none of its own words: what
+    // its command writes is that unread write, so `env -C docs rg x` isn't
+    // told docs/ is a doc it writes (ux review pass 8, a state it asked to see drawn)
+    if (!notReader(one.words) || runsUnread(one.words)) continue;
     const named = LAST_WRITES.test(name) ? targets(name, one.words.slice(at + 1)).flatMap((word) => pathIn(word, one.dir, unseen) ?? []) : one.paths;
     for (const path of named) if (read(path.path)) yield { ...path, kind: "words", ...of };
     const program = programWrites(one.words, one.heredocs);
@@ -794,7 +797,9 @@ export const namePaths = ({ way, wrapper, moves, rooted }) =>
   // without nix-shell its packages are gone, and nix shell's -c is read
   way === "unwrapped" && wrapper === "nix-shell" ? "run it as `nix shell nixpkgs#<package> -c <command>`, where this can read it"
   : way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside the new root, where this can read it`
-  : way === "unwrapped" ? `${moves ? `${CD_FULL}, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
+  // the folder it moves to may be in no word (a login's home), so it's named
+  // by how the wrapper picks it (ux review U22)
+  : way === "unwrapped" ? `${moves ? `\`cd\` to the folder \`${wrapper}\` would run it in (the one its options name, or a login's home folder) by a path written out in full, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
   : way === "moved" ? `${CD_FULL}, where this can follow it`
   : way === "lost" ? "name each path it writes from / (a full path), or go to the folder by a path written out in full"
   : NAME_PATHS;
