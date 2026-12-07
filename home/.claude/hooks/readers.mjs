@@ -661,7 +661,7 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     // read (critical review C6, C12): it resolves under the folder as
     // written, with its `$`; an absolute one is read where it lands
     const read = (path) => !lost || !(path === one.dir || path.startsWith(`${one.dir}/`));
-    const lostCd = runsLost;
+    const lostCd = (name) => runsLost(name, one.dir);
     for (const redirect of one.redirects) {
       if (!writes(redirect)) continue;
       if (!redirect.path) yield unread(`\`${redirect.shown}\` writes a path this can't read`, [redirect.target]);
@@ -717,10 +717,25 @@ const namedIn = (command, cwd) => {
 // gate that holds one (survey-gate, doc-gate)
 const NAME_PATHS = "name each path it writes in the command itself, where this can read it";
 // a command run in a folder this can't follow (after a `cd` to one in a
-// variable or a substitution, `cd -`, `pushd` or `popd`): its paths are
-// named, but not where they lead (ux review U10)
-const runsLost = (name) => `\`${name}\` runs in a folder this can't read`;
-export const namePaths = ({ why }) => (why.endsWith("runs in a folder this can't read") ? "name each path it writes from / (a full path), or go to the folder by a path written out in full" : NAME_PATHS);
+// variable or a substitution, or `cd -`): its paths are named, but not
+// where they lead (ux review U10); after `pushd` or `popd`, which this
+// doesn't follow at all, the folder may be written out in full, so the
+// way is a `cd` (U18)
+const LOST = "runs in a folder this can't read";
+const MOVED = "which this doesn't follow";
+const runsLost = (name, dir) => (/\$\((?:pushd|popd)\)/.test(dir) ? `\`${name}\` runs after a \`pushd\` or \`popd\`, ${MOVED}` : `\`${name}\` ${LOST}`);
+// a command run by a wrapper runsUnread names: the same command alone is
+// one this reads (U16, U17)
+const UNWRAPPED = "this doesn't read the command ";
+// a write held for how it's run, not for what it names: run that way
+// again, this reads it, so that is its way through, and the scratch
+// folder isn't (U16 to U18)
+export const rerun = ({ why }) => why.startsWith(UNWRAPPED) || why.endsWith(MOVED);
+export const namePaths = ({ why }) =>
+  why.startsWith(UNWRAPPED) ? `run that command without ${why.slice(UNWRAPPED.length, -" runs".length)}, where this can read it`
+  : why.endsWith(MOVED) ? "go to the folder with `cd` and a path written out in full, where this can follow it"
+  : why.endsWith(LOST) ? "name each path it writes from / (a full path), or go to the folder by a path written out in full"
+  : NAME_PATHS;
 export const FROM_SCRATCH = "run it from your scratch folder if it writes only there";
 
 // commands that act only on the paths in their words, wherever they run
@@ -897,14 +912,14 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   const [name, ...args] = words.slice(at);
   const hidden = (word) => cantRead(word, unseen, { braces: true });
   if (hidden(name)) return NAMELESS;
-  if (runsUnread(words)) return `\`${name}\` runs its command in a way this doesn't read`;
+  if (runsUnread(words)) return `${UNWRAPPED}\`${name}\` runs`;
   // a shell xargs runs is read by its text, which reads `{}` as unread;
   // another token (`-I %`) isn't one this knows (C18)
   const token = wrappers.flatMap((word, at) => (wrappers[at - 1] === "-I" ? [word] : /^-I./.test(word) ? [word.slice(2)] : /^--replace=/.test(word) ? [word.slice(10)] : []));
   if (wrappers.includes("xargs") && !(SHELLS.test(name) && token.every((one) => one === "{}")))
     return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
   if (!writesFiles(words)) return null;
-  const lostCd = runsLost(name);
+  const lostCd = runsLost(name, dir);
   if (name === "find" || name === "fd") return hidden(dir) ? lostCd : `\`${name}\` acts on the files it finds, which this can't read`;
   const file = FILE_COMMANDS.has(name) || LAST_WRITES.test(name);
   const named = file ? targets(name, args) : editedFiles(name, args);

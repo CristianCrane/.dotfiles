@@ -1203,6 +1203,11 @@ const CASES = [
   // after a cd it can't follow, a path named from there still can't be
   // read, so the way through names it from / (ux review U10)
   ["docs", 'cd "$wt" && sed -i s/a/b/ README.md', /so name each path it writes from \/ \(a full path\), or go to the folder by a path written out in full, or run it from your scratch folder if it writes only there\. A doc among/],
+  // a write held for how it's run: its way through is to run it another
+  // way, not to name a path it names already, and not the scratch folder
+  // (ux review U16, U18)
+  ["docs", "sudo rm -f b.txt", /this doesn't read the command `sudo` runs\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so run that command without `sudo`, where this can read it\. A doc among/],
+  ["docs", "pushd /tmp && rm -f b.txt", /`rm` runs after a `pushd` or `popd`, which this doesn't follow\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so go to the folder with `cd` and a path written out in full, where this can follow it\. A doc among/],
   ["docs", 'rm -f "$x"', /A doc among them takes a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says \(the fact in one sentence, its evidence, its kind and its doc\); the doc-curator writes it before the PR leaves draft\.$/],
   // a variable it can read (expansions), into a folder with no map; a
   // command that only names its input's paths (plan review F1, F6)
@@ -6933,4 +6938,27 @@ test("survey-gate: a command run by sudo, flock, stdbuf, ionice or env's own opt
     ["scratch", `pushd ${repo}; pushd /tmp && popd && rm -f b.txt`],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
+});
+
+// ux review U16 to U18: a write held for how it's run says the way that
+// lets this read it (the wrapper dropped, a `cd` for a `pushd`), in place
+// of naming paths the command names already or the scratch folder
+test("survey-gate: a write held for its wrapper or a pushd says to run it without one (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const hold = (command, cwd) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  for (const [command, cwd, why, way] of [
+    ["flock . rg a", repo, "this doesn't read the command `flock` runs", "run that command without `flock`, where this can read it"],
+    ["git ls-files | xargs sudo rm -f", repo, "this doesn't read the command `sudo` runs", "run that command without `sudo`, where this can read it"],
+    [`pushd ${scratch} && rm -f b.txt`, repo, "`rm` runs after a `pushd` or `popd`, which this doesn't follow", "go to the folder with `cd` and a path written out in full, where this can follow it"],
+  ]) {
+    const said = hold(command, cwd);
+    assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
+  }
+  const named = hold(`sudo -D ${repo} rm -f b.txt`, scratch);
+  assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, run that command without \`sudo\`, where this can read it. If it does, `), named);
 });

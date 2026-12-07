@@ -23,7 +23,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, nearest, reviewFiles, step, topOf, workOf } from "./lib.mjs";
 import { docAt, mapAt, MAP, noteIn } from "./docs.mjs";
-import { editsBy, FROM_SCRATCH, namePaths } from "./readers.mjs";
+import { editsBy, FROM_SCRATCH, namePaths, rerun } from "./readers.mjs";
 
 // the file's text once this edit is made: Write's content, or Edit's and
 // MultiEdit's replacements applied to the file as it is
@@ -50,9 +50,11 @@ const unreadHeld = (one, input) => {
   }
   const where = `It may write files in ${top}, and this can't tell which: ${one.why}`;
   // run from elsewhere already, or pointed into this checkout by a path of
-  // its own, it isn't helped by running from scratch (ux review U13)
+  // its own, it isn't helped by running from scratch (ux review U13); one
+  // held for how it's run is let through by running it another way (U16
+  // to U18)
   const into = (dir) => dir === top || dir.startsWith(`${top}/`);
-  const scratch = one.pointed || one.own.some(into) ? "" : FROM_SCRATCH;
+  const scratch = rerun(one) ? namePaths(one) : one.pointed || one.own.some(into) ? "" : FROM_SCRATCH;
   // in a checkout with a docs map, doc-gate turns the command down even once
   // the survey's done, so the way through there is to name its paths
   const mapped = mapAt(top);
@@ -70,10 +72,10 @@ const unreadHeld = (one, input) => {
     // why this one is held, then the way through
     if (branchFirst) return deny(`This command is turned down: ${missing}. ${where}${scratch && `; ${scratch}`}.`);
     if (dictated) return deny(`Before this command, ${missing}.`);
-    if (mapped) return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and in this repo, where only the doc-curator writes docs (${MAP}), that's not enough: ${namePaths(one)}${scratch && `, or ${scratch}`}.`);
+    if (mapped) return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and in this repo, where only the doc-curator writes docs (${MAP}), that's not enough: ${namePaths(one)}${scratch && !rerun(one) ? `, or ${scratch}` : ""}.`);
     return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and goes through once that's done${scratch && `; or ${scratch}`}.`);
   } catch (error) {
-    return deny(`This command is turned down: checking the checkout it runs in failed (${error.message.split("\n")[0]}). ${where}: ${namePaths(one)}, or ${FROM_SCRATCH}.`);
+    return deny(`This command is turned down: checking the checkout it runs in failed (${error.message.split("\n")[0]}). ${where}: ${namePaths(one)}${rerun(one) ? "" : `, or ${FROM_SCRATCH}`}.`);
   }
 };
 

@@ -47,7 +47,7 @@ import { statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, noteIn, topAt } from "./docs.mjs";
 import { cwdFor, deny, git, hook, nearest } from "./lib.mjs";
-import { FROM_SCRATCH, namePaths, writtenBy } from "./readers.mjs";
+import { FROM_SCRATCH, namePaths, rerun, writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
 
@@ -147,7 +147,7 @@ const turnDown = (rel, how, top, input, program) =>
 // doc, so it waits for the paths to be named (#89)
 const unreadDown = (top, unread, input) =>
   deny(
-    `This command is turned down: it may write files in ${top}, and this can't tell which: ${unread.why}. In this repo only the doc-curator agent writes docs (${MAP}), so ${namePaths(unread)}${unread.pointed ? "" : `, or ${FROM_SCRATCH}`}. A doc among them takes a note instead, ${noteIn(top, input)}.`,
+    `This command is turned down: it may write files in ${top}, and this can't tell which: ${unread.why}. In this repo only the doc-curator agent writes docs (${MAP}), so ${namePaths(unread)}${unread.pointed || rerun(unread) ? "" : `, or ${FROM_SCRATCH}`}. A doc among them takes a note instead, ${noteIn(top, input)}.`,
   );
 
 hook((input) => {
