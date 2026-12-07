@@ -142,14 +142,16 @@ const gitIn = (args, dir) => {
 };
 
 // whether git's words make or drop a detached worktree in `own`:
-// `worktree add --detach <own>/… [commit]`, `worktree remove [--force] <own>/…`
-const copyOfOwn = (words, dir, own) => {
+// `worktree add --detach <own>/… [commit]`, `worktree remove [--force] <own>/…`;
+// a path this can't read (`unread`: a `$`, or a substitution's mask) isn't
+// known to be in `own` (change review F12)
+const copyOfOwn = (words, dir, own, unread) => {
   const { dir: at, args } = gitIn(words, dir);
   const [worktree, verb, ...rest] = args;
   if (worktree !== "worktree") return false;
   const flags = rest.filter((word) => word.startsWith("-"));
   const [path, ...more] = rest.filter((word) => !word.startsWith("-"));
-  if (!path || path.includes("$") || !inside(resolve(at, path.replace(/^~(?=\/|$)/, homedir())), own)) return false;
+  if (!path || unread(path) || !inside(resolve(at, path.replace(/^~(?=\/|$)/, homedir())), own)) return false;
   if (verb === "add") return more.length <= 1 && (flags.includes("--detach") || flags.includes("-d")) && flags.every((flag) => ADD_FLAGS.has(flag));
   if (verb === "remove") return more.length === 0 && flags.every((flag) => flag === "--force" || flag === "-f");
   return false;
@@ -238,7 +240,7 @@ const runsOutside = (command, input, mine, other) => {
 // Your own copy): git that makes or drops the copy passes; anything else
 // runs there, and git there changes only the copy (pastCopy)
 const inCopy = (own) => (name, args, dir, unread) => {
-  if (name === "git" && copyOfOwn(args, dir, own)) return { pass: true };
+  if (name === "git" && copyOfOwn(args, dir, own, unread)) return { pass: true };
   const at = name === "git" ? gitIn(args, dir) : { dir, args };
   if (unread(at.dir) || !inside(at.dir, own)) return { why: `\`${name}\` runs in ${at.dir}, outside your own copy` };
   return { why: name === "git" ? pastCopy(at.args) : null, dir: at.dir };

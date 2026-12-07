@@ -1718,6 +1718,10 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     [`cd $X/wt && pnpm test`, /outside your own copy|can't read/],
     [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
     [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo
+    // a worktree named by a substitution, which this can't read, isn't one
+    // it knows is in the copy (change review F12: from the copy, the author's
+    // checkout was removed)
+    [`cd ${own}/wt && git worktree remove --force $(echo ${repo})`, /`git worktree` changes what every worktree of the repo shares/],
     [`git -C ${repo} worktree add --detach ${repo}/../wt HEAD`, /outside your own copy/],
     // in its copy, git that changes what the author's worktrees share too
     // (round 1 F9: red on the old gate)
