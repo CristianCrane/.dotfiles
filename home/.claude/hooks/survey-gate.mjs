@@ -106,7 +106,7 @@ const shellHeld = (command, input) => {
     const { missing, branchFirst, dictated } = beforeEdit(dir, work, input, { path: one.path });
     if (!missing) continue;
     const how = one.kind === "redirect" ? `\`${one.raw}\`` : one.kind === "program" ? `\`${one.name}\`'s program` : `\`${one.name}\``;
-    const what = `writes ${relative(top, one.path)} (${how})`;
+    const what = `writes ${relative(top, one.path) || "the checkout itself"} (${how})`;
     if (branchFirst) return deny(`This command is turned down: it ${what}, and ${missing}.`);
     if (dictated) return deny(`Before this command, which ${what}, ${missing}.`);
     // a doc, in a checkout with a docs map, takes a note even once the

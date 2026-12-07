@@ -100,7 +100,7 @@ The user's verdict, 2026-12-04: "Agreed on all appreciate the reasoning as well"
 The user's verdict, 2026-12-04: yes to 1 and 2, no to 3, as recommended, on the curator's list (`~/.claude/process/curator/fast-2026-12-04f.md`).
 
 - L238 yes · environment → empire-cleaning · repo · recommended yes
-  A test builds with the Sentry upload on against a closed port and checks `dist` holds no `.map` file, shown red once by breaking `filesToDeleteAfterUpload`; built as empire-cleaning#608 · signals 804e6ac6 · caught by no rule (the check lived only in #366's PR body) · repeat of —
+  A test builds with the Sentry upload on against a local stand-in for Sentry that answers 400 and checks `dist` holds no `.map` file, shown red once by breaking `filesToDeleteAfterUpload`; built as empire-cleaning#608 · signals 804e6ac6 · caught by no rule (the check lived only in #366's PR body) · repeat of —
 - L239 yes · environment → dotfiles · global · recommended yes
   readers.mjs gains `npm view|info|show` and `pnpm why|list|ls|view|info|show` (pnpm 11.29's own help lists view and its aliases as built in, and pnpm.io/cli/view names them), and reviewer-gate's READS says "fetch included, for a registry or a web page" · signals 8ae6c30a · caught by no rule (a gate that misreads) · repeat of —
 - L240 no · environment → dotfiles · global · recommended no

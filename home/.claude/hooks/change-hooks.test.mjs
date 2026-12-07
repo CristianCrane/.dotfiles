@@ -2448,6 +2448,8 @@ test("survey-gate: a shell command's writes wait as an edit's", () => {
   assert.match(run("node - <<'EOF'\nrequire('fs').writeFileSync('b.txt', 'x');\nEOF"), held("b\\.txt", "`node`'s program"));
   assert.match(run(`S=${repo}; touch $S/src.ts`), held("src\\.ts", "`touch`"));
   assert.match(run("rm b.txt"), held("b\\.txt", "`rm`"));
+  // the checkout's own folder has no path inside it to name
+  assert.match(run(`rm -rf ${repo}`), held("the checkout itself", "`rm`"));
   for (const command of [
     "pnpm test",
     "node --test 'home/.claude/hooks/*.test.mjs'",
