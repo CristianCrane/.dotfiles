@@ -28,6 +28,33 @@ Kept from step 3 on: per kind of call and reach, the matching verdicts in a row,
 
 ## Entries
 
+### 2026-12-07: fast path, process review of .dotfiles#88
+
+The user's verdict, 2026-12-07, in the main session, on the curator's list (`~/.claude/process/curator/fast-path-2026-12-07-dotfiles-88.md`): no to 1, yes to 2 and 3, no to 4, as the removal under L254 takes its route out. Built on the dotfiles branch process-batch-2026-12-07-landing.
+
+- L255 no · environment → dotfiles · global · recommended yes
+  Measure what fills a compaction's restart and probe an agent without the MCP servers it never uses (widening .dotfiles#87) · signals 016e7e4d · caught by no rule · repeat of L234
+  "from now on, we treat compaction as an error mode: the task was too large/complex, the workflow was inefficient, we needed to delegate more/break up the task more"
+- L256 yes · environment → dotfiles · global · recommended yes
+  The hooks' shell reader says when it can't tell what a command writes (an xargs, a variable, a loop, find's -delete or -exec, a lost `cd`), and every gate decides in code on that one result, survey-gate holding it as a write it can't vouch for (closes .dotfiles#89) · signals 8f491b13 · caught by no rule · repeat of —
+  "if its too convoluted to parse it shouldnt be let through (this should be obvious and not need my call)"
+- L257 yes · environment → dotfiles · global · recommended yes
+  The hook tests' check that every gate state has a held case runs when the file loads, so a filtered run can't skip it · signals 816e4d44, fbdb7aaf · caught by no rule · repeat of —
+  "if we are not running them whats the point of writing them?"
+- L258 no · environment → dotfiles · global · recommended yes
+  A batch's commit check reads only the subject and runs after each commit (.dotfiles#90, closed as not planned) · signals 7e968462 · caught by no rule · repeat of —
+  The batch route it fixed goes under L254.
+
+### 2026-12-07: fast path, process review of empire-cleaning#608
+
+The user's verdict, 2026-12-07, in the main session, on the curator's list (`~/.claude/process/curator/fast-path-2026-12-07-empire-cleaning-608.md`): yes to 1; 2 edited into dropping the batch self-merge and the log number per commit (D48).
+
+- L253 yes · environment → empire-cleaning · repo · recommended yes
+  Vitest's `silent: "passed-only"` in every vitest config, so CI's log is as quiet as the agents' own runs and still prints a failing test's output; built as empire-cleaning#620 · signals 5773406a · caught by no rule · repeat of —
+- L254 edit · remove → dotfiles · global · recommended yes
+  Process PRs wait for the user's merge like any other: the agent's merge of a process batch and the rule that each commit names its log entry go, from review-gate, agent-gate and the policy (D48, amending D27); an entry may still say `built as <repo>#<n>` · signals 7eb2a2bf · caught by no rule (a rule that cost more than it caught) · repeat of —
+  "these are really not problems we should be solving, were really getting lost in the weeds here and losing the bigger picture: improving our process. the fact this even exists is strange to me and seems like it detracts from the process improvement flow than helps it."
+
 ### 2026-12-05: fast path, process review of .dotfiles#86 and captures
 
 The user's verdict, 2026-12-05, in the main session: "Yes to 1-4 but I don't understand what 5 is trying to say", and once 5 was explained, "you already decided this", on the curator's list (`~/.claude/process/curator/fast-2026-12-05a.md`): yes to 1 to 4, no to 5 (signal 4dab7bb7). Built in .dotfiles' batch process-batch-2026-12-05-gates.
