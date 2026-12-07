@@ -787,21 +787,22 @@ const runsLost = (name, dir) =>
 // (change review F15). Told apart by the wrapper's name, and whether it has
 // an option of its own, not by reading its options, as these wrappers are
 // rare (F9; change review F19): any option may move it, but for one that
-// never moves
-const NEVER_MOVES = new Set(["flock", "stdbuf", "ionice", "nix-shell"]);
+// never moves; pkexec moves with none, to its user's home (polkit's
+// pkexec(1), `--keep-cwd`; change review F15, recheck 5)
+const NEVER_MOVES = new Set(["flock", "stdbuf", "ionice", "nix-shell", "nix"]);
 const ROOTS = new Set(["chroot", "unshare", "nsenter"]);
 const unwrappedBy = (name, args) =>
-  because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, rooted: ROOTS.has(name), moves: !NEVER_MOVES.has(name) && (args[0]?.startsWith("-") ?? false) });
+  because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, rooted: ROOTS.has(name), moves: name === "pkexec" || (!NEVER_MOVES.has(name) && (args[0]?.startsWith("-") ?? false)) });
 // a write held for how it's run, not for what it names: run that way
 // again, this reads it, so that is its way through, and the scratch
 // folder isn't (U16 to U18)
 export const rerun = ({ way }) => way === "unwrapped" || way === "moved";
 const CD_FULL = "go to the folder with `cd` and a path written out in full";
 export const namePaths = ({ way, wrapper, moves, rooted }) =>
-  // without nix-shell its packages are gone, and nix shell's -c is read, in
-  // the form that runs on this machine (the global CLAUDE.md; critical
-  // review C47)
-  way === "unwrapped" && wrapper === "nix-shell" ? "run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it"
+  // without nix-shell or `nix run` its packages are gone, and nix shell's -c
+  // is read, in the form that runs on this machine (the global CLAUDE.md;
+  // critical review C47; change review F20)
+  way === "unwrapped" && (wrapper === "nix-shell" || wrapper === "nix") ? "run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it"
   : way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside any new root it makes, where this can read it`
   // the folder it moves to may be in no word (a login's home), so it's named
   // by how the wrapper picks it (ux review U22)

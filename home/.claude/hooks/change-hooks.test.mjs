@@ -7189,8 +7189,8 @@ test("survey-gate: a wrapper under find or fd, nix run and rsync's --log-file wa
   const through = throughBeforeSurvey((repo, scratch) => {
     mkdirSync(join(scratch, "x"));
     return [
-      ["repo", "find . -name x -exec sudo rm -f b.txt \;"],
-      ["repo", "find . -name x -exec nohup rm -f b.txt \;"],
+      ["repo", "find . -name x -exec sudo rm -f b.txt \\;"],
+      ["repo", "find . -name x -exec nohup rm -f b.txt \\;"],
       ["repo", "fd x -x /usr/bin/sed -i s/b/c/ b.txt"],
       ["repo", "nix run nixpkgs#gnused -- -i s/b/c/ b.txt"],
       ["scratch", `rsync -a --log-file=${repo}/log.txt x/ out/`],
@@ -7211,4 +7211,8 @@ test("survey-gate: a wrapper's way through follows its name, not its options (#8
   assert.ok(said("unshare -U cp -R a b.txt").includes(root), "any unshare");
   assert.ok(said("sudo -iu x rm -f b.txt").includes("`cd` to the folder `sudo` would run it in"), "an option of its own");
   assert.ok(said("sudo rm -f b.txt").endsWith("or run that command without `sudo`, where this can read it."), "none");
+  // change review F15 (recheck 5): pkexec goes to its user's home with no
+  // option; F20: without `nix run` its package is gone
+  assert.ok(said("pkexec rm -f b.txt").includes("`cd` to the folder `pkexec` would run it in"), "pkexec");
+  assert.ok(said("nix run nixpkgs#gnused -- -i s/b/c/ b.txt").endsWith("or run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it."), "nix run");
 });
