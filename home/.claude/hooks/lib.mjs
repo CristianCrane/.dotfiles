@@ -1137,10 +1137,13 @@ export const review = (cwd, work, input = {}) => {
 };
 
 // a review's findings by their letter (F, U, C, P), each id once: a line
-// that starts with it (or `- ` and it) is that finding's
-export const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)\\b`, "gm"))].map((id) => id[1]))];
+// that starts with it (or `- ` and it) is that finding's, but for one
+// that opens with its possessive, a note on it (`- F20's reach: … → …`,
+// whose → --closings read as the finding's closing, 2026-12-07)
+const OWN = "\\b(?!['’])";
+export const idsOf = (text, letter) => [...new Set([...text.matchAll(new RegExp(`^(?:- )?(${letter}\\d+)${OWN}`, "gm"))].map((id) => id[1]))];
 // the lines of a review's `text` that are finding `id`'s, and its first
-export const findingLines = (text, id) => lines(text).filter((line) => new RegExp(`^(?:- )?${id}\\b`).test(line));
+export const findingLines = (text, id) => lines(text).filter((line) => new RegExp(`^(?:- )?${id}${OWN}`).test(line));
 export const findingLine = (text, id) => findingLines(text, id)[0] ?? "";
 // a finding's `line` split at its tags, the ones that open it after its
 // id (`[recheck]`, `[polish]`, `[the user's]`), from the words after

@@ -2122,6 +2122,9 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   // plain text (recheck 3 F21)
   assert.match(tags(`- F7 [recheck] f → open: (b) still, though (a) is fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
   assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
+  // a note that opens with the finding's possessive isn't its line, so its
+  // → isn't the review's word on it (the landing PR's review, F20's reach)
+  assert.equal(tags(`- F7 [recheck] f → fixed in ${h}\n- F7's reach: rg x → one call\n`), `- Review: F7 f → fixed in ${h}`);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");
