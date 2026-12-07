@@ -193,9 +193,11 @@ export const REDIRECT = String.raw`(?:\d*|&)(?:>\||>>?|<>|<<<|<<-?|<)(?:&[\d-](?
 // a shell word: unquoted runs and quoted strings, with nothing between
 export const WORD = /(?:[^\s'"]+|'[^']*'|"(?:\\.|[^"\\])*")+/g;
 
-// a word's text, its quotes taken off
+// a word's text, its quotes taken off, and a backslash outside them, which
+// quotes only the letter after it (bash runs `\rm` and `r\m` as rm, `\cd`
+// as cd; critical review, recheck 3's polish)
 export const unquote = (word) =>
-  word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double.replace(/\\(.)/g, "$1"));
+  word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g, (_, single, double, escaped) => single ?? double?.replace(/\\(.)/g, "$1") ?? escaped);
 
 // a command's words that aren't flags (nor flag values, which this can't
 // tell apart)
@@ -327,8 +329,10 @@ export const dirOf = (command, hidden, at, cwd, unseen) => {
   // cd's flags (-L, -P, -e, -@, --) come before the folder, after a
   // loop's or a branch's keyword (`do cd "$d"`) or `builtin`; `cd` alone
   // goes home, and `cd -` goes back to one this can't read (C26), as do
-  // pushd and popd, which no agent's command uses (change review F9)
-  const moves = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:(?:do|then|else|elif|if|while|until|!|\{|builtin|command)\s+)*(cd|pushd|popd)\b([^;&|)\n]*)`, "dg"))];
+  // pushd and popd, which no agent's command uses (change review F9); a
+  // backslash before the name runs the same `cd` (critical review, recheck
+  // 3's polish)
+  const moves = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:(?:do|then|else|elif|if|while|until|!|\{|builtin|command)\s+)*\\?(cd|pushd|popd)\b([^;&|)\n]*)`, "dg"))];
   return moves.reduce((dir, move) => {
     if (move[1] !== "cd") return lost(dir) ? dir : lostIn(dir, `$(${move[1]})`);
     const [start, end] = move.indices[2];

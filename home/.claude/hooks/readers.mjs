@@ -216,12 +216,14 @@ const WRAPPERS = {
   exec: (words) => after(words, ["-a"]),
   // `nix shell <pkgs> -c <command>` (and `nix develop`) runs the words after
   // its -c, as this machine tries a package (the global CLAUDE.md); any other
-  // nix command is read as nix itself. nix-shell's --run and --command take
-  // a shell's text, which this doesn't read (critical review, recheck 2's
-  // polish)
+  // nix command is read as nix itself, but `nix run`, which runs a program
+  // its package names, which this can't (critical review, recheck 3's
+  // polish). nix-shell's --run and --command take a shell's text, which
+  // this doesn't read (recheck 2's polish)
   nix: (words) => {
     const at = words.findIndex((word) => word === "-c" || word === "--command");
-    return at >= 0 && words.slice(0, at).some((word) => word === "shell" || word === "develop") && words.slice(at + 1);
+    if (at >= 0 && words.slice(0, at).some((word) => word === "shell" || word === "develop")) return words.slice(at + 1);
+    return words.includes("run") ? null : false;
   },
   "nix-shell": (words) => (has(words, "--run", "--command") ? null : false),
 };
@@ -351,21 +353,25 @@ export const walk = (command) => {
 // the command one simple command runs, past a loop's or branch's keywords,
 // IFS= and the wrappers that run the command in their words (`command`,
 // `time`, `nice`, `timeout`, `xargs`)
-// a command's name as the shell finds it: a backslash only quotes the
-// letter after it (bash runs `\rm` and `r\m` as rm), and a full path names
-// the same command as its last part (`/bin/rm`, `/usr/bin/sed`; critical
-// review, recheck 2's polish). Not a name with a `$` or the walk's mask,
-// which nameless says it can't read
-const commandName = (word) => (/\$|_{3,}/.test(word) ? word : word.replace(/\\(.)/g, "$1").replace(/^\/(?:[^/]+\/)*/, ""));
-export const unwrapped = (words) => {
+// (`chain` collects each wrapper's name, for notReader)
+// a command's name as the shell finds it: a full path in a folder of the
+// system's own programs names the same command as its last part (`/bin/rm`,
+// `/usr/bin/sed`, `~/.nix-profile/bin/rm`; critical review, recheck 2's and
+// 3's polish), and any other path is read as typed, so a program of the
+// checkout's or one an agent wrote, named by its path, isn't the reader its
+// last part names (critical review C48, change review F17). walk's unquote
+// takes off a backslash
+const SYSTEM_BIN = /^(?:\/(?:usr\/(?:local\/)?)?s?bin|\/run\/(?:current-system\/sw|wrappers)\/bin|~\/\.nix-profile\/bin|\/etc\/profiles\/per-user\/[^/]+\/bin|\/nix\/store\/[^/]+\/bin)\/(?=[^/]+$)/;
+export const unwrapped = (words, chain = []) => {
   while (KEYWORD.test(words[0])) words = words.slice(1);
   // IFS= only says how `read` splits
   while (/^IFS=/.test(words[0]) && words.length > 1) words = words.slice(1);
   const at = words.findIndex((word) => !/^\w+=/.test(word));
-  if (at >= 0) words = words.with(at, commandName(words[at]));
+  if (at >= 0) words = words.with(at, words[at].replace(SYSTEM_BIN, ""));
   const [name, ...args] = words;
   const inner = WRAPPERS[name] && args.length ? WRAPPERS[name](args) : null;
-  return inner ? unwrapped(inner) : words;
+  if (inner) chain.push(name);
+  return inner ? unwrapped(inner, chain) : words;
 };
 
 // whether a redirect writes its target: out to a file, not to /dev/null,
@@ -388,10 +394,22 @@ export const notReading = (command, allows) => {
   const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, parts.unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
-    const why = notReader(words);
+    const why = builds(words) ?? notReader(words);
     if (why) return why;
   }
   return null;
+};
+
+// why a simple command, as typed, isn't a reader for the wrapper it's run
+// by, or null: nix fetches or builds a package before it runs anything,
+// and nix-shell alone builds the folder's shell.nix, so neither is a
+// reader whatever it runs, while a write's reading (writtenBy) still reads
+// through nix shell's -c (change review F17)
+export const builds = (words) => {
+  const chain = [];
+  const ran = unwrapped(words, chain);
+  const name = [...chain, ran[ran.findIndex((word) => !/^\w+=/.test(word))]].find((one) => one === "nix" || one === "nix-shell");
+  return name ? `\`${name}\` fetches or builds what it runs` : null;
 };
 
 // The texts a command runs as, with what this reads of its variables put
@@ -764,39 +782,27 @@ const runsLost = (name, dir) =>
 // a command run by a wrapper runsUnread names: the same command alone is
 // one this reads (U16, U17). One that may run it in another folder (`env
 // -C`, `sudo -D`, `su -`, `nsenter -w`) is run as a `cd` there, then the
-// command (U19), and one that runs it in another root (`chroot`, `unshare
-// -R`, `nsenter -r`), which no `cd` stands in for, by its paths in full
-// (change review F15). Each may, unless it's one that never moves, or
-// every option before its command is one STAYS names, read word by word
-// (a cluster, `-iC/tmp`, is none of them)
+// command (U19), and one that may run it in another root (`chroot`,
+// `unshare`, `nsenter`), which no `cd` stands in for, by its paths in full
+// (change review F15). Told apart by the wrapper's name, and whether it has
+// an option of its own, not by reading its options, as these wrappers are
+// rare (F9; change review F19): any option may move it, but for one that
+// never moves
 const NEVER_MOVES = new Set(["flock", "stdbuf", "ionice", "nix-shell"]);
-const STAYS = {
-  env: { flags: ["-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "-"], valued: ["-u", "--unset"] },
-  sudo: { flags: ["-n", "--non-interactive", "-E", "--preserve-env", "-H", "--set-home", "-k", "-S", "--stdin", "-b", "--background"], valued: ["-u", "--user", "-g", "--group", "-p", "--prompt"] },
-  doas: { flags: ["-n"], valued: ["-u"] },
-};
-const ROOTS = { chroot: /^/, unshare: /^(?:-R|--root)/, nsenter: /^(?:-r|--root)/ };
-const staysPut = (name, args) => {
-  if (NEVER_MOVES.has(name)) return true;
-  const stays = STAYS[name];
-  if (!stays) return false;
-  for (let at = 0; at < args.length; at++) {
-    if (stays.valued.includes(args[at])) at++;
-    else if (!stays.flags.includes(args[at]) && !(name === "env" && /^\w+=/.test(args[at]))) return !args[at].startsWith("-");
-  }
-  return true;
-};
+const ROOTS = new Set(["chroot", "unshare", "nsenter"]);
 const unwrappedBy = (name, args) =>
-  because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, rooted: args.some((word) => ROOTS[name]?.test(word) ?? false), moves: !staysPut(name, args) });
+  because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, rooted: ROOTS.has(name), moves: !NEVER_MOVES.has(name) && (args[0]?.startsWith("-") ?? false) });
 // a write held for how it's run, not for what it names: run that way
 // again, this reads it, so that is its way through, and the scratch
 // folder isn't (U16 to U18)
 export const rerun = ({ way }) => way === "unwrapped" || way === "moved";
 const CD_FULL = "go to the folder with `cd` and a path written out in full";
 export const namePaths = ({ way, wrapper, moves, rooted }) =>
-  // without nix-shell its packages are gone, and nix shell's -c is read
-  way === "unwrapped" && wrapper === "nix-shell" ? "run it as `nix shell nixpkgs#<package> -c <command>`, where this can read it"
-  : way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside the new root, where this can read it`
+  // without nix-shell its packages are gone, and nix shell's -c is read, in
+  // the form that runs on this machine (the global CLAUDE.md; critical
+  // review C47)
+  way === "unwrapped" && wrapper === "nix-shell" ? "run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it"
+  : way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside any new root it makes, where this can read it`
   // the folder it moves to may be in no word (a login's home), so it's named
   // by how the wrapper picks it (ux review U22)
   : way === "unwrapped" ? `${moves ? `\`cd\` to the folder \`${wrapper}\` would run it in (the one its options name, or a login's home folder) by a path written out in full, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
@@ -838,7 +844,8 @@ export function* editsBy(command, cwd) {
 // each command find's -exec, -execdir, -ok or -okdir runs, or fd's -x or
 // -X (its words up to `;`, `\;` or `+`), as { words, elsewhere }: whether
 // it runs in each found file's folder (-execdir, -okdir), not find's
-// (critical review C20). Every one, not the first alone (C22)
+// (critical review C20). Every one, not the first alone (C22), its words
+// as typed (`typed`) and unwrapped, as any command's are (change review F18)
 const ranBy = (name, args) => {
   const flags = name === "find" ? ["-exec", "-execdir", "-ok", "-okdir"] : name === "fd" ? ["-x", "--exec", "-X", "--exec-batch"] : [];
   const ran = [];
@@ -846,7 +853,8 @@ const ranBy = (name, args) => {
     if (!flags.includes(args[at])) continue;
     const rest = args.slice(at + 1);
     const end = rest.findIndex((word) => /^\\?[;+]$/.test(word));
-    ran.push({ words: end < 0 ? rest : rest.slice(0, end), elsewhere: /dir$/.test(args[at]) });
+    const typed = end < 0 ? rest : rest.slice(0, end);
+    if (typed.length) ran.push({ words: unwrapped(typed), typed, elsewhere: /dir$/.test(args[at]) });
     at += end < 0 ? rest.length : end + 1;
   }
   return ran.filter(({ words }) => words.length);
@@ -973,7 +981,8 @@ const editedFiles = (name, args) => {
 // said by the part that hides it (ux review U12): the variable as typed,
 // never the walk's mask for a substitution beside it (critical review C45)
 const nameless = (name) => {
-  const variable = name.match(/\$\{?\w+\}?/)?.[0];
+  // `$@` and `$*` are variables too (critical review C49)
+  const variable = name.match(/\$\{?(?:\w+|[@*])\}?/)?.[0];
   return because(`the command's name ${variable ? `is in a variable (\`${variable}\`)` : name.includes("{}") ? "is the file `find` hands it (`{}`)" : "is built by a command substitution"}, which this can't read`, { nameless: true });
 };
 const BACKTICK = "a backtick this can't read";
@@ -1015,9 +1024,12 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
 // their last word, but every word with --remove-source-files, which
 // deletes the sources; install writes every word, as -d makes each one.
 // Their other options, flag values among them, are read as words: they
-// aren't a shape agents' commands use (change review F9)
+// aren't a shape agents' commands use (change review F9). An rsync or scp
+// option that takes a value may name a file it writes (`--log-file=`,
+// `--backup-dir`), so with one, every word is read, a `--name=` word as its
+// value (critical review, recheck 3's polish)
 const targets = (name, args) => {
-  const words = args.filter((word) => !/^-[^=]*$/.test(word));
+  const words = args.filter((word) => !/^-[^=]*$/.test(word)).map((word) => word.replace(/^--[\w-]+=/, ""));
   // they take options after their operands too (`rsync -a x/ <dir>/
   // --exclude=.git`, `-e ssh`, `cp -b x <dir>/c --suffix .bak`), so with
   // one there every word is read (critical review C43, and recheck 2's
@@ -1025,7 +1037,7 @@ const targets = (name, args) => {
   if (!/^(?:cp|ln|rsync|scp)$/.test(name)) return words;
   const first = args.findIndex((word) => !word.startsWith("-"));
   if (first >= 0 && args.slice(first + 1).some((word) => word.startsWith("-") && word !== "--")) return words;
-  if (/^(?:rsync|scp)$/.test(name)) return args.some((word) => word.startsWith("--remove-source")) ? words : words.slice(-1);
+  if (/^(?:rsync|scp)$/.test(name)) return args.some((word) => /^--(?:remove-source|[\w-]+=)|^--(?:log-file|backup-dir|temp-dir|partial-dir|write-batch|only-write-batch)$/.test(word)) ? words : words.slice(-1);
   const operands = [];
   let target;
   for (let at = 0; at < args.length; at++) {
@@ -1088,14 +1100,16 @@ export const pathsOf = (command, cwd) => {
       // literal path it writes, and a shell's text, with the `{}` it's
       // handed unread (critical review C17, C18, C20); one named by `{}`
       // runs a program this can't name (C27). What it does to what it's
-      // handed is find's own `unread` (writesFiles)
+      // handed is find's own `unread` (writesFiles); why else its own
+      // writes can't be read (a wrapper's, `-exec sudo rm`) is unreadOf's,
+      // as for any command (change review F18)
       if (!["find", "fd"].includes(words[name])) return [read];
       return [
         read,
-        ...ranBy(words[name], words.slice(name + 1)).map(({ words: ran, elsewhere }) => {
+        ...ranBy(words[name], words.slice(name + 1)).map(({ words: ran, typed, elsewhere }) => {
           const at = elsewhere ? lostIn(dir, `$(${words[name]} -execdir)`) : dir;
-          const unread = backtick ? because(BACKTICK) : cantRead(ran[0], unseen, { braces: true }) ? nameless(ran[0]) : null;
-          return { ...read, words: ran, dir: at, unread, paths: ran.slice(1).flatMap((word) => pathIn(word, at, unseen) ?? []), redirects: [], heredocs: [], program: [] };
+          const unread = backtick ? because(BACKTICK) : cantRead(ran[0], unseen, { braces: true }) ? nameless(ran[0]) : unreadOf(ran, typed.slice(0, typed.length - ran.length), at, false, unseen);
+          return { ...read, typed, words: ran, dir: at, unread, paths: ran.slice(1).flatMap((word) => pathIn(word, at, unseen) ?? []), redirects: [], heredocs: [], program: [] };
         }),
       ];
     }),

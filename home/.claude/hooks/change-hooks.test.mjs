@@ -7051,15 +7051,15 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
     // cluster too (change review F15)
     ["env -iC/tmp rm -f b.txt", repo, "this doesn't read the command `env` runs", "`cd` to the folder `env` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `env`, where this can read it"],
     ["sudo -nD/tmp rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "`cd` to the folder `sudo` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `sudo`, where this can read it"],
-    ["nsenter -w/tmp rm -f b.txt", repo, "this doesn't read the command `nsenter` runs", "`cd` to the folder `nsenter` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `nsenter`, where this can read it"],
+    ["nsenter -w/tmp rm -f b.txt", repo, "this doesn't read the command `nsenter` runs", "run that command without `nsenter`, each path it writes named in full as it sits outside any new root it makes, where this can read it"],
     ["runuser -l x -c 'rm -f b.txt'", repo, "this doesn't read the command `runuser` runs", "`cd` to the folder `runuser` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `runuser`, where this can read it"],
-    ["sudo -u root rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "run that command without `sudo`, where this can read it"],
-    ["env -i rm -f b.txt", repo, "this doesn't read the command `env` runs", "run that command without `env`, where this can read it"],
+    ["sudo -u root rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "`cd` to the folder `sudo` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `sudo`, where this can read it"],
+    ["env -i rm -f b.txt", repo, "this doesn't read the command `env` runs", "`cd` to the folder `env` would run it in (the one its options name, or a login's home folder) by a path written out in full, then run that command without `env`, where this can read it"],
     // and one in another root, which no `cd` stands in for
-    ["chroot /mnt rm -f b.txt", repo, "this doesn't read the command `chroot` runs", "run that command without `chroot`, each path it writes named in full as it sits outside the new root, where this can read it"],
-    ["unshare -R /mnt rm -f b.txt", repo, "this doesn't read the command `unshare` runs", "run that command without `unshare`, each path it writes named in full as it sits outside the new root, where this can read it"],
+    ["chroot /mnt rm -f b.txt", repo, "this doesn't read the command `chroot` runs", "run that command without `chroot`, each path it writes named in full as it sits outside any new root it makes, where this can read it"],
+    ["unshare -R /mnt rm -f b.txt", repo, "this doesn't read the command `unshare` runs", "run that command without `unshare`, each path it writes named in full as it sits outside any new root it makes, where this can read it"],
     // nix-shell's packages stay with nix shell's -c, which this reads
-    ["nix-shell -p sd --run 'rm -f b.txt'", repo, "this doesn't read the command `nix-shell` runs", "run it as `nix shell nixpkgs#<package> -c <command>`, where this can read it"],
+    ["nix-shell -p sd --run 'rm -f b.txt'", repo, "this doesn't read the command `nix-shell` runs", "run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it"],
   ]) {
     const said = hold(command, cwd);
     assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
@@ -7114,4 +7114,101 @@ test("survey-gate: a file command named by its path or with a backslash waits be
     ["repo", "nix-shell -p sd --run 'rm -f b.txt'"],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
+});
+// critical review C48 (recheck 3): a full path names the same command only
+// when it's that command's own file; a program of the checkout's, or one an
+// agent wrote, named by its path, isn't a reader for its last part's name
+test("reviewer-gate: a program named by a path ending in a reader's name isn't that reader (#89)", () => {
+  const home = scratchDir();
+  const run = (tool_input) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "curator", tool_input }, { env: { ...process.env, HOME: home } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const ran = [];
+  for (const command of [`${home}/bin/git log`, `${home}/bin/cat x`, `/tmp/x/rg y`, `${home}/scripts/ls`])
+    if (run({ command }) === "") ran.push(command);
+  assert.deepEqual(ran, [], "run as a reader");
+});
+
+// critical review C47 (recheck 3): nix-command and flakes are off on this
+// machine (`nix config show experimental-features` errors), so the way
+// through has to name them, as the global CLAUDE.md does
+test("survey-gate: nix-shell's way through is a nix shell that runs on this machine (#89)", () => {
+  const { repo } = scratchRepo();
+  const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command: "nix-shell -p sd --run 'rm -f b.txt'" }, cwd: repo, session_id: "s" });
+  const why = JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.ok(why.includes("`nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`"), why);
+});
+
+// critical review C49 (recheck 3): `$@`, `$*` are variables too
+test("survey-gate: a command named by \"$@\" is said to be in a variable (#89)", () => {
+  const { repo } = scratchRepo();
+  for (const command of ['"$@" -i b.txt', "$* -i b.txt"]) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    const why = JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason;
+    assert.match(why, /the command's name is in a variable/, `${command}: ${why}`);
+  }
+});
+
+// critical review, recheck 3, [polish]: the name as the shell finds it,
+// where find, fd and cd read a name too
+test("survey-gate: a backslashed or full-path name under find, fd or cd is read as the command (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["repo", "find . -name b.txt -exec \\rm {} \\;"],
+    ["repo", "find . -name b.txt -exec /bin/rm -f {} +"],
+    ["repo", "find . -name b.txt -exec /usr/bin/sed -i s/b/c/ {} \\;"],
+    ["repo", "fd b.txt -x /bin/rm"],
+    ["scratch", `\\cd ${repo} && rm -f b.txt`],
+    ["repo", "~/.nix-profile/bin/rm -f b.txt"],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// change review F17 (recheck 4): nix fetches or builds before it runs
+// anything, so no command it runs is a reader for a held agent, while the
+// write side still reads through nix shell's -c
+test("reviewer-gate: nix and nix-shell aren't readers, whatever they run (#89)", () => {
+  const home = scratchDir();
+  const run = (command) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "curator", tool_input: { command } }, { env: { ...process.env, HOME: home } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const ran = [];
+  for (const command of ["nix-shell", "nix shell nixpkgs#hello -c cat a", "nix develop -c cat a", "nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#hello -c rg a"])
+    if (run(command) === "") ran.push(command);
+  assert.deepEqual(ran, [], "run as a reader");
+  // a reader is still one (the control)
+  assert.equal(run("rg a"), "");
+});
+
+// change review F18 (recheck 4): what find and fd run is read as any
+// command is, its wrapper and its name as the shell finds it too; and
+// critical review, recheck 3's polish: `nix run`, and rsync's options that
+// name a file
+test("survey-gate: a wrapper under find or fd, nix run and rsync's --log-file wait before the survey (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => {
+    mkdirSync(join(scratch, "x"));
+    return [
+      ["repo", "find . -name x -exec sudo rm -f b.txt \;"],
+      ["repo", "find . -name x -exec nohup rm -f b.txt \;"],
+      ["repo", "fd x -x /usr/bin/sed -i s/b/c/ b.txt"],
+      ["repo", "nix run nixpkgs#gnused -- -i s/b/c/ b.txt"],
+      ["scratch", `rsync -a --log-file=${repo}/log.txt x/ out/`],
+      ["scratch", `rsync -a --backup-dir ${repo}/bk x/ out/`],
+    ];
+  });
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// change review F19 (recheck 4): chroot, unshare and nsenter may make a new
+// root whatever their options say, and a wrapper with an option of its own
+// may move, so neither is read from its options
+test("survey-gate: a wrapper's way through follows its name, not its options (#89)", () => {
+  const { repo } = scratchRepo();
+  const said = (command) => JSON.parse(runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" }).stdout).hookSpecificOutput.permissionDecisionReason;
+  const root = "each path it writes named in full as it sits outside any new root it makes";
+  assert.ok(said("unshare -mR/mnt rm -f b.txt").includes(root), "a cluster's root");
+  assert.ok(said("unshare -U cp -R a b.txt").includes(root), "any unshare");
+  assert.ok(said("sudo -iu x rm -f b.txt").includes("`cd` to the folder `sudo` would run it in"), "an option of its own");
+  assert.ok(said("sudo rm -f b.txt").endsWith("or run that command without `sudo`, where this can read it."), "none");
 });
