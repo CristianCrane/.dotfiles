@@ -6796,16 +6796,6 @@ test("survey-gate: HOME's variable is read as ~ is (#89)", () => {
   assert.deepEqual(through, [], "went through before the survey");
 });
 
-// C32: pushd -n moves nothing (it only adds to the stack), and env -C
-// still moves the command its -S string runs
-test("survey-gate: pushd -n stays put, and env -C moves what -S runs (#89)", () => {
-  const through = throughBeforeSurvey((repo, scratch) => [
-    ["repo", `pushd -n ${scratch} && rm -f b.txt`],
-    ["scratch", `env -C ${repo} -S 'rm -f b.txt'`],
-  ]);
-  assert.deepEqual(through, [], "went through before the survey");
-});
-
 // C33: a write held only because the command names a checkout (namedIn)
 // says to name its path, not only to write a survey or branch first
 test("survey-gate: a write held where the command only names a checkout says to name its path (#89)", () => {
@@ -6832,19 +6822,6 @@ test("survey-gate: a write held where the command only names a checkout says to 
 
 // #89, critical review C34, C35 (recheck 2 on the prototype, 74b71e7)
 
-// C34: env -C is read only when every word before env is a wrapper or a
-// flag, so a wrapper's valued option (`timeout -s KILL`, `xargs -a
-// <file>`) drops the move; and env -C's own folder isn't a word namedIn
-// reads, so a lost one points nowhere
-test("survey-gate: env -C moves its command after any wrapper, and a lost -C points where it names (#89)", () => {
-  const through = throughBeforeSurvey((repo) => [
-    ["scratch", `timeout -s KILL 5 env -C ${repo} rm -f b.txt`],
-    ["scratch", `xargs -a /dev/null env -C ${repo} rm -f b.txt`],
-    ["scratch", `env -C "${repo}/$x" rm -f b.txt`],
-  ]);
-  assert.deepEqual(through, [], "went through before the survey");
-});
-
 // C35: HOME read as `~` only when the command gives it no literal value;
 // one it sets at run time is the folder the command chose
 test("survey-gate: HOME the command sets at run time is a folder this can't read (#89)", () => {
@@ -6857,23 +6834,6 @@ test("survey-gate: HOME the command sets at run time is a folder this can't read
 
 // #89, critical review C34, C37 and a polish note (recheck 3 on the
 // prototype, d635a54)
-
-// C34, still open: chdirOf reads only the first env unwrapped reads past,
-// so env wrapping env (`env env`, `env -i env`, `env FOO=1 env`) and
-// `time -p` drop the -C; and a lost folder joined to its flag
-// (`-C"<dir>/$x"`, `--chdir="<dir>/$x"`) points nowhere. Each deletes
-// <repo>/b.txt in bash
-test("survey-gate: env -C moves its command after env itself and time -p, and a lost joined -C points where it names (#89)", () => {
-  const through = throughBeforeSurvey((repo) => [
-    ["scratch", `env env -C ${repo} rm -f b.txt`],
-    ["scratch", `env -i env -C ${repo} rm -f b.txt`],
-    ["scratch", `env FOO=1 env -C ${repo} rm -f b.txt`],
-    ["scratch", `time -p env -C ${repo} rm -f b.txt`],
-    ["scratch", `env -C"${repo}/$x" rm -f b.txt`],
-    ["scratch", `env --chdir="${repo}/$x" rm -f b.txt`],
-  ]);
-  assert.deepEqual(through, [], "went through before the survey");
-});
 
 // polish: `~` and a bare `cd` are the HOME the command sets, as `$HOME`
 // is since C35's fix. Each deletes <repo>/b.txt in bash
@@ -6920,14 +6880,12 @@ test("survey-gate: ~ and a bare cd in a shell's text under a HOME the command se
 });
 
 // polish: wrappers the reader doesn't know run the command in their
-// words, as nice and timeout do; and env's -i joined to its -C. Each
-// deletes <repo>/b.txt in bash, and goes through on main too
-test("survey-gate: a write under nohup, stdbuf, setsid or env -iC is read (#89)", () => {
-  const through = throughBeforeSurvey((repo) => [
+// words, as nice and timeout do. Each deletes <repo>/b.txt in bash, and
+// goes through on main too
+test("survey-gate: a write under nohup or setsid is read (#89)", () => {
+  const through = throughBeforeSurvey(() => [
     ["repo", "nohup rm -f b.txt"],
-    ["repo", "stdbuf -o0 rm -f b.txt"],
     ["repo", "setsid -w rm -f b.txt"],
-    ["scratch", `env -iC ${repo} rm -f b.txt`],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
 });
@@ -6948,58 +6906,31 @@ test("reviewer-gate: flock's lock word is a path it writes (#89)", () => {
   }
 });
 
-// and in a checkout before its survey (through on main too)
-test("survey-gate: flock's lock word is a path it writes (#89)", () => {
-  const through = throughBeforeSurvey(() => [["repo", "flock x.lock true"]]);
-  assert.deepEqual(through, [], "went through before the survey");
-});
-
-// #89, critical review C40 and a polish note (recheck 6 on the
-// prototype, b030937)
-
-// C40: flock opens a folder read-only and makes nothing there, so a lock
-// word that's a folder is no write (held on b030937 as one, naming no
-// file: "which writes  (`flock .`)")
-test("survey-gate: flock on a folder writes nothing (#89)", () => {
-  const through = throughBeforeSurvey((repo) => [
-    ["repo", "flock . true"],
-    ["scratch", `flock ${repo} true`],
-  ]);
-  assert.equal(through.length, 2, "held before the survey");
-});
-
-// polish: each flock down the wrappers makes its lock, not only the first
-test("survey-gate: a flock under another flock makes its lock too (#89)", () => {
-  const through = throughBeforeSurvey(() => [
+// #89, change review F9 and critical review C41 (diff pass on 6cacb1f):
+// sudo, flock, stdbuf and ionice, a wrapper with options this doesn't
+// read (`env -i`), and a move it can't follow (pushd, popd, `cd -`) are
+// writes this can't read, not shapes to parse: each was found none or once
+// in 103,627 agents' commands, and each parse of their options let a
+// write through (C41: `sudo --user root`, `-nu root`, `-nD <dir>`). Each
+// is held before the survey where it runs, and from a scratch folder
+// where its words point. Each deletes or makes a file in <repo> in bash
+test("survey-gate: a command run by sudo, flock, stdbuf, ionice or env's own options, or after a move this can't follow, waits before the survey (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => [
+    ["repo", "flock x.lock true"],
     ["repo", "flock /tmp/l flock x.lock true"],
-    ["repo", "timeout 5 flock /tmp/l flock x.lock true"],
-  ]);
-  assert.deepEqual(through, [], "went through before the survey");
-});
-
-// #89, recheck 7 on the prototype (9db9b85): a lock that's a folder is
-// skipped, so the folder is looked up where flock runs, not where the
-// agent stands: a `sub` folder beside the agent doesn't hide the file flock
-// makes in the checkout (green on 9db9b85; pins the `dir` locked() is given)
-test("survey-gate: flock's folder is looked up where flock runs (#89)", () => {
-  const through = throughBeforeSurvey((repo, scratch) => {
-    mkdirSync(join(scratch, "sub"));
-    return [
-      ["scratch", `env -C ${repo} flock sub true`],
-      ["scratch", `cd ${repo} && flock sub true`],
-      ["scratch", `timeout 5 env -C ${repo} flock sub true`],
-      ["scratch", `pushd ${repo} && flock sub true`],
-    ];
-  });
-  assert.deepEqual(through, [], "went through before the survey");
-});
-
-// the review's polish (recheck 7): sudo's -D/--chdir moves its command as
-// env's -C does
-test("survey-gate: sudo -D moves its command (#89)", () => {
-  const through = throughBeforeSurvey((repo) => [
-    ["scratch", `sudo -D ${repo} rm -f b.txt`],
+    ["repo", "stdbuf -o0 rm -f b.txt"],
+    ["repo", "ionice -c3 rm -f b.txt"],
+    ["repo", "sudo --user root rm -f b.txt"],
+    ["repo", "sudo -nu root rm -f b.txt"],
+    ["repo", "env -i rm -f b.txt"],
+    ["repo", `pushd -n ${scratch} && rm -f b.txt`],
+    ["scratch", `sudo -nD ${repo} rm -f b.txt`],
     ["scratch", `sudo --chdir=${repo} rm -f b.txt`],
+    ["scratch", `env -C ${repo} rm -f b.txt`],
+    ["scratch", `timeout -s KILL 5 env -C ${repo} rm -f b.txt`],
+    ["scratch", `env -C"${repo}/$x" rm -f b.txt`],
+    ["scratch", `pushd ${repo} && rm -f b.txt`],
+    ["scratch", `pushd ${repo}; pushd /tmp && popd && rm -f b.txt`],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
 });

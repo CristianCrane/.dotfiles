@@ -203,32 +203,27 @@ const NODE_OWN = { "--permission": false, "--allow-fs-read": true, "-e": true, "
 const WRAPPERS = {
   command: (words) => (/^-[vV]$/.test(words[0]) ? [] : words),
   time: (words) => after(words, ["-f", "--format", "-o", "--output"]),
-  // and those that run it detached, buffered, at a priority, under a lock
-  // or as another user (the review's polish: `nohup rm -f b.txt`)
+  // and those that run it detached (the review's polish: `nohup rm -f b.txt`)
   nohup: (words) => words,
   setsid: (words) => after(words, []),
-  stdbuf: (words) => after(words, ["-i", "-o", "-e"]),
-  ionice: (words) => after(words, ["-c", "-n", "-p", "-P", "-u"]),
-  sudo: (words) => after(words, ["-u", "-g", "-U", "-C", "-D", "--chdir", "-h", "-p", "-r", "-t", "-T"]),
-  // its first word is the lock; -c runs a shell's text
-  flock: (words) => {
-    const [, ...rest] = after(words, ["-w", "--timeout", "-E", "--conflict-exit-code"]);
-    return /^(?:-c|--command)$/.test(rest[0] ?? "") ? ["sh", "-c", rest[1] ?? ""] : rest;
-  },
   nice: (words) => after(words, ["-n"]),
   timeout: (words) => after(words, ["-s", "-k", "--signal", "--kill-after"]).slice(1),
   xargs: (words) => after(words, ["-I", "-i", "-n", "-P", "-L", "-l", "-s", "-d", "-E", "-e", "-a"]),
-  // its -S string is split into a command, read here as a shell's
-  // program; its -C folder is pathsOf's (critical review C26)
-  env: (words) => {
-    const split = words.findIndex((word) => /^(?:-S|--split-string)$/.test(word) || /^-S.|^--split-string=/.test(word));
-    if (split >= 0) return ["sh", "-c", /^-S./.test(words[split]) ? words[split].slice(2) : words[split].includes("=") ? words[split].slice(words[split].indexOf("=") + 1) : (words[split + 1] ?? "")];
-    // its NAME=value words come before its command
-    let at = 0;
-    while (at < words.length && words[at].startsWith("-")) at += /^(?:-[iv0]*[uC]|--unset|--chdir)$/.test(words[at]) ? 2 : 1;
-    const rest = words.slice(at);
-    return rest.slice(Math.max(0, rest.findIndex((word) => !/^\w+=/.test(word))));
-  },
+  // its NAME=value words come before its command; with a flag of its own
+  // it runs its command in a way this doesn't read (runsUnread)
+  env: (words) => (words[0].startsWith("-") ? null : words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))))),
+};
+
+// commands that run the command in their words in a way this doesn't read
+// (as another user, in another folder, under a lock it makes, from a
+// string it splits): none, or once each, in 103,627 agents' commands to
+// 2026-12-07 (change review F9), so each is a write this can't read,
+// wherever it runs, and not a shape to parse; and so is a wrapper above
+// whose options this doesn't read (`env -i`)
+const RUNS_UNREAD = new Set(["sudo", "flock", "stdbuf", "ionice"]);
+const runsUnread = (words) => {
+  const [name, ...args] = words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))));
+  return args.length > 0 && (RUNS_UNREAD.has(name) || (WRAPPERS[name] !== undefined && WRAPPERS[name](args) === null));
 };
 
 // shell words that start or end a loop or branch around the commands
@@ -263,7 +258,7 @@ export const notReader = (words) => {
   if (/^\w+=/.test(words[0]))
     return words.every((word) => /^\w+=/.test(word)) ? null : `\`${words[0]}\` before a command changes what it runs`;
   const [name, ...args] = words;
-  if (WRAPPERS[name]) return null; // a wrapper alone runs nothing
+  if (WRAPPERS[name] && !args.length) return null; // a wrapper alone runs nothing
   const check = READERS[name];
   if (!check) return `\`${name}\` isn't a reading command`;
   return check(args) || null;
@@ -343,31 +338,8 @@ export const unwrapped = (words) => {
   // IFS= only says how `read` splits
   while (/^IFS=/.test(words[0]) && words.length > 1) words = words.slice(1);
   const [name, ...args] = words;
-  return WRAPPERS[name] && args.length ? unwrapped(WRAPPERS[name](args)) : words;
-};
-
-// the file flock opens, down the wrappers, made when it's missing: a
-// write, read as a redirect's `>>` is, so a held agent's own folder takes
-// it and a checkout's holds it (critical review C39: `flock
-// <checkout>/.git/index.lock cat a.txt` leaves a lock that stops git).
-// Each flock's, a flock under another too; never a file descriptor
-// (`flock 9`) or a folder that's there, which it opens and makes nothing
-// in (C40: `flock . true`), resolved from `dir` when it's known
-const locked = (words, dir = null) => {
-  const locks = [];
-  for (;;) {
-    while (KEYWORD.test(words[0]) || (/^IFS=/.test(words[0]) && words.length > 1)) words = words.slice(1);
-    const [name, ...args] = words;
-    if (!WRAPPERS[name] || !args.length) return locks;
-    if (name === "flock") {
-      const [lock] = after(args, ["-w", "--timeout", "-E", "--conflict-exit-code"]);
-      const target = lock && unquote(lock);
-      const at = target && !target.includes("$") && (target.startsWith("/") ? target : dir && resolve(dir, target.replace(/^~(?=\/|$)/, homedir())));
-      const folder = at && existsSync(at) && statSync(at).isDirectory();
-      if (target && !/^\d+$/.test(target) && !folder) locks.push({ op: ">>", target, raw: `flock ${lock}`, shown: `flock ${lock}` });
-    }
-    words = WRAPPERS[name](args);
-  }
+  const inner = WRAPPERS[name] && args.length ? WRAPPERS[name](args) : null;
+  return inner ? unwrapped(inner) : words;
 };
 
 // whether a redirect writes its target: out to a file, not to /dev/null,
@@ -391,9 +363,6 @@ export const notReading = (command, allows) => {
   const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
-    // flock's lock, which it makes (critical review C39)
-    const lock = locked(words).find((one) => !allows?.(one, unseen));
-    if (lock) return `\`${lock.raw}\` writes a file`;
     const why = notReader(words);
     if (why) return why;
   }
@@ -634,8 +603,9 @@ const receiverOf = (text, at) => {
   return text.slice(start, end);
 };
 
-// commands whose last word is the one they write (`cp a b`, `ln -s a b`),
-// so a path among the others is only read
+// commands that write only some of their words (`cp a b`, `ln -s a b`
+// write the last), so a path among the others is only read: targets says
+// which
 const LAST_WRITES = /^(?:cp|install|ln|rsync|scp)$/;
 
 // The paths a shell command may write, in the order it names them, each
@@ -697,8 +667,9 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
       else yield { path: redirect.path, glob: false, kind: "redirect", raw: redirect.raw, ...of };
     }
     // a shell is unread only when xargs hands it a token this can't read
-    // (C18); a command named by a variable or substitution always (C27)
-    if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread === NAMELESS)) yield unread(one.unread);
+    // (C18); a command named by a variable or substitution always (C27), as
+    // is one runsUnread names (F9)
+    if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread === NAMELESS || runsUnread(one.words))) yield unread(one.unread);
     if (!notReader(one.words)) continue;
     const named = LAST_WRITES.test(name) ? targets(name, one.words.slice(at + 1)).flatMap((word) => pathIn(word, one.dir, unseen) ?? []) : one.paths;
     for (const path of named) if (read(path.path)) yield { ...path, kind: "words", ...of };
@@ -732,8 +703,9 @@ const namedIn = (command, cwd) => {
   const dirs = new Set();
   for (const one of pathsOf(command, cwd)) {
     const lost = hiddenIn(one.dir, unseen);
-    // a folder joined to its flag (`env -C"<dir>/$x"`, `--chdir=`; C34) too
-    const typed = one.typed.map((word) => (typeof word === "string" ? word.replace(/^(?:-[iv0]*C|--chdir=)(?=.)/, "") : word));
+    // a folder joined to its flag (`env -C"<dir>/$x"`, `sudo --chdir=<dir>`;
+    // C34) too
+    const typed = one.typed.map((word) => (typeof word === "string" ? word.replace(/^(?:-[A-Za-z]+|--[\w-]+=)(?=["']?[/~])/, "") : word));
     for (const dir of pointsAt(typed, lost ? null : one.dir, unseen)) dirs.add(dir);
     for (const { path } of one.paths) {
       if (hiddenIn(path, unseen)) continue;
@@ -748,9 +720,9 @@ const namedIn = (command, cwd) => {
 // the two ways through for a write this can't read, said alike by each
 // gate that holds one (survey-gate, doc-gate)
 const NAME_PATHS = "name each path it writes in the command itself, where this can read it";
-// a command run in a folder this can't follow (a `cd`, `pushd`, `popd` or
-// `env -C` to one in a variable or a substitution): its paths are named,
-// but not where they lead (ux review U10)
+// a command run in a folder this can't follow (after a `cd` to one in a
+// variable or a substitution, `cd -`, `pushd` or `popd`): its paths are
+// named, but not where they lead (ux review U10)
 const runsLost = (name) => `\`${name}\` runs in a folder this can't read`;
 export const namePaths = ({ why }) => (why.endsWith("runs in a folder this can't read") ? "name each path it writes from / (a full path), or go to the folder by a path written out in full" : NAME_PATHS);
 export const FROM_SCRATCH = "run it from your scratch folder if it writes only there";
@@ -929,6 +901,7 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   const [name, ...args] = words.slice(at);
   const hidden = (word) => word.includes("$") || word.includes("{}") || Boolean(unseen && word.includes(unseen));
   if (hidden(name)) return NAMELESS;
+  if (runsUnread(words)) return `\`${name}\` runs its command in a way this doesn't read`;
   // a shell xargs runs is read by its text, which reads `{}` as unread;
   // another token (`-I %`) isn't one this knows (C18)
   const token = wrappers.flatMap((word, at) => (wrappers[at - 1] === "-I" ? [word] : /^-I./.test(word) ? [word.slice(2)] : /^--replace=/.test(word) ? [word.slice(10)] : []));
@@ -949,22 +922,21 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   return `\`${name}\` names a path a command substitution builds, which this can't read`;
 };
 
-// the short flags of a copy (LAST_WRITES) that take a value, attached or
-// the next word
-const VALUED = { cp: "St", install: "gmoSt", ln: "St", rsync: "eBfT", scp: "cFiJlmoPS" };
-
 // the words a file command writes (FILE_COMMANDS, LAST_WRITES): each
-// non-flag word, but a copy's (LAST_WRITES) only its target, as its
-// sources are only read (critical review C16): the value of `-t` (alone,
-// at a short cluster's end, or attached: `-rt <dir>`, `-t<dir>`) or of
-// `--target-directory`, or else its last operand; and every operand of
-// `install -d`, which makes each, and of `rsync --remove-source-files`,
-// which deletes its sources (C21)
+// non-flag word, but cp's and ln's only their target, as their sources are
+// only read (critical review C16): the value of `-t` (alone, at a short
+// cluster's end, or attached: `-rt <dir>`, `-t<dir>`) or of
+// `--target-directory`, or else the last operand. rsync and scp write
+// their last word, but every word with --remove-source-files, which
+// deletes the sources; install writes every word, as -d makes each one.
+// Their other options, flag values among them, are read as words: they
+// aren't a shape agents' commands use (change review F9)
 const targets = (name, args) => {
-  if (!LAST_WRITES.test(name)) return args.filter((word) => !/^-[^=]*$/.test(word));
+  const words = args.filter((word) => !/^-[^=]*$/.test(word));
+  if (/^(?:rsync|scp)$/.test(name) && !args.some((word) => word.startsWith("--remove-source"))) return words.slice(-1);
+  if (!/^(?:cp|ln)$/.test(name)) return words;
   const operands = [];
   let target;
-  let every = name === "rsync" && args.includes("--remove-source-files");
   for (let at = 0; at < args.length; at++) {
     const word = args[at];
     if (word === "--") {
@@ -973,63 +945,17 @@ const targets = (name, args) => {
     }
     if (word === "--target-directory") target = args[++at] ?? "";
     else if (word.startsWith("--target-directory=")) target = word.slice(19);
-    else if (word === "--directory" && name === "install") every = true;
+    // -S (a backup's suffix) and -t take a value, attached or the next word
     else if (/^-[^-]/.test(word))
       for (let i = 1; i < word.length; i++) {
-        if (name === "install" && word[i] === "d") every = true;
-        if (!VALUED[name].includes(word[i])) continue;
+        if (!"St".includes(word[i])) continue;
         const value = i < word.length - 1 ? word.slice(i + 1) : (args[++at] ?? "");
-        if (word[i] === "t" && /^(?:cp|install|ln)$/.test(name)) target = value;
+        if (word[i] === "t") target = value;
         break;
       }
     else if (!word.startsWith("--")) operands.push(word);
   }
-  const given = target === undefined ? [] : [target].filter(Boolean);
-  if (every) return [...given, ...operands];
-  return target === undefined ? operands.slice(-1) : given;
-};
-
-// the folder a command runs in after its wrappers' words (`env -C <dir>`,
-// `-C<dir>`, `--chdir[=]<dir>`, after flags that take no value): from
-// `dir`, or one this can't read (lib's lostIn) when it's in a variable or
-// a substitution (critical review C26)
-const chdirOf = (words, dir, unseen) => {
-  // each env's own words, from `env` to its command, down the wrappers as
-  // unwrapped reads them (`timeout -s KILL 5 env …`, `env FOO=1 env -C …`,
-  // `time -p env …`; critical review C34)
-  const own = [];
-  for (;;) {
-    while (KEYWORD.test(words[0]) || (/^IFS=/.test(words[0]) && words.length > 1)) words = words.slice(1);
-    const [name, ...args] = words;
-    if (!WRAPPERS[name] || !args.length) break;
-    if (name !== "env") {
-      // sudo's -D/--chdir moves its command as env's -C does (the review's polish)
-      if (name === "sudo")
-        for (let at = 0; at < args.length && args[at].startsWith("-"); at++) {
-          if (/^(?:-D|--chdir)$/.test(args[at])) own.push("--chdir", args[++at] ?? "");
-          else if (/^-D.|^--chdir=/.test(args[at])) own.push(`--chdir=${args[at].replace(/^-D|^--chdir=/, "")}`);
-        }
-      words = WRAPPERS[name](args);
-      continue;
-    }
-    let at = 0;
-    for (; at < args.length; at++) {
-      const word = args[at];
-      if (/^(?:-u|--unset)$/.test(word)) at++;
-      else if (/^(?:-[iv0]*C|--chdir)$/.test(word)) own.push(word, args[++at] ?? "");
-      else if (/^(?:-S|--split-string)/.test(word) || !/^-|^\w+=/.test(word)) break;
-      else own.push(word);
-    }
-    if (/^(?:-S|--split-string)/.test(args[at] ?? "")) break;
-    words = args.slice(at);
-  }
-  return own.reduce((at, word, i) => {
-    const flag = /^(?:-[iv0]*C|--chdir)$/.test(word) ? own[i + 1] : /^-[iv0]*C./.test(word) ? word.slice(word.indexOf("C") + 1) : word.startsWith("--chdir=") ? word.slice(8) : undefined;
-    if (flag === undefined) return at;
-    const to = unquote(flag).replace(/^~(?=\/|$)/, homedir());
-    if (hiddenIn(at, unseen)) return to.startsWith("/") && !hiddenIn(to, unseen) ? resolve(to) : at;
-    return hiddenIn(to, unseen) ? lostIn(at, to) : resolve(at, to);
-  }, dir);
+  return target === undefined ? operands.slice(-1) : [target].filter(Boolean);
 };
 
 // The paths each simple command names, a substitution's commands first:
@@ -1053,7 +979,7 @@ export const pathsOf = (command, cwd) => {
     ...subs.flatMap(({ inner, start }) => pathsOf(inner, dirOf(text, hidden, start, cwd, unseen))),
     ...commands.flatMap((one) => {
       const words = unwrapped(one.words);
-      const dir = chdirOf(one.words, dirOf(text, hidden, one.start, cwd, unseen), unseen);
+      const dir = dirOf(text, hidden, one.start, cwd, unseen);
       const name = words.findIndex((word) => !/^\w+=/.test(word));
       const bodies = heredocs.filter(within(one)).map(({ body }) => body);
       const read = {
@@ -1064,7 +990,7 @@ export const pathsOf = (command, cwd) => {
         dir,
         unread: unreadOf(words, one.words.slice(0, one.words.length - words.length), dir, backtick, unseen),
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
-        redirects: [...redirects.filter(within(one)), ...locked(one.words, dir)].map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") && !(unseen && redirect.target.includes(unseen)) ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
+        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") && !(unseen && redirect.target.includes(unseen)) ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
         program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };

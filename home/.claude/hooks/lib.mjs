@@ -313,21 +313,20 @@ export const dirOf = (command, hidden, at, cwd, unseen) => {
     if (char === "(") open.push(index);
     else if (char === ")" && open.length) outside.fill(" ", open.pop(), index + 1);
   });
-  // cd's and pushd's flags (-L, -P, -e, -@, --; pushd's -n) come before
-  // the folder, after a loop's or a branch's keyword (`do cd "$d"`) or
-  // `builtin`; `cd` alone goes home, and `cd -`, `popd` and a pushd
-  // with no folder or a +N/-N go back to one this can't read (C26)
+  // cd's flags (-L, -P, -e, -@, --) come before the folder, after a
+  // loop's or a branch's keyword (`do cd "$d"`) or `builtin`; `cd` alone
+  // goes home, and `cd -` goes back to one this can't read (C26), as do
+  // pushd and popd, which no agent's command uses (change review F9)
   const moves = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:(?:do|then|else|elif|if|while|until|!|\{|builtin|command)\s+)*(cd|pushd|popd)\b([^;&|)\n]*)`, "dg"))];
   return moves.reduce((dir, move) => {
+    if (move[1] !== "cd") return lost(dir) ? dir : lostIn(dir, `$(${move[1]})`);
     const [start, end] = move.indices[2];
     const words = [...command.slice(start, end).matchAll(WORD)].map(([word]) => unquote(word));
     let at = 0;
-    while (/^-[LPe@n]+$/.test(words[at] ?? "")) at++;
+    while (/^-[LPe@]+$/.test(words[at] ?? "")) at++;
     if (words[at] === "--") at++;
-    // `pushd -n` only changes the stack (critical review C32)
-    if (move[1] === "pushd" && words.slice(0, at).some((word) => word.includes("n"))) return dir;
-    if (move[1] === "cd" && words[at] === undefined) return homedir();
-    if (move[1] === "popd" || words[at] === undefined || /^[-+]\d*$/.test(words[at])) return lost(dir) ? dir : lostIn(dir, `$(${move[1]} ${words[at] ?? ""})`);
+    if (words[at] === undefined) return homedir();
+    if (/^[-+]\d*$/.test(words[at])) return lost(dir) ? dir : lostIn(dir, `$(cd ${words[at]})`);
     const to = words[at].replace(/^~(?=\/|$)/, homedir());
     if (to.startsWith("/") && !lost(to)) return resolve(to);
     return lost(dir) ? dir : lost(to) ? lostIn(dir, to) : resolve(dir, to);
