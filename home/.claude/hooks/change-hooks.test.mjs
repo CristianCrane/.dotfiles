@@ -1410,6 +1410,16 @@ const CASES = [
   ["sharedName", "<repo>/b.txt", /\(`c\.ts` could be 2 files, such as `src\/a\/c\.ts`: give the one you mean\)/],
 ];
 
+// every state with a through case holds one too, and every case's state
+// exists: checked as the file loads, not in a test(), so a run filtered by
+// --test-name-pattern can't skip it
+for (const [state] of CASES) assert.ok(STATES[state], `a case names no state: ${state}`);
+for (const name of Object.keys(STATES)) {
+  const expected = CASES.filter(([state]) => state === name).map(([, , gist]) => gist);
+  assert.ok(expected.length, `${name} has no case`);
+  if (expected.includes(THROUGH)) assert.ok(expected.some(Boolean), `${name} holds nothing`);
+}
+
 // each gate's tool call, from a row's command
 const TOOL_INPUT = {
   "review-gate": (command) => ({ command }),
@@ -1501,15 +1511,6 @@ test("agent-gate: a message to a builder past its plan review names its kind", (
   const settings = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8"));
   const group = settings.hooks.PreToolUse.find((one) => one.hooks.some((hook) => /\/agent-gate\.mjs\b/.test(hook.command ?? "")));
   for (const tool of ["Agent", "SendMessage"]) assert.match(tool, new RegExp(`^(?:${group.matcher})$`), tool);
-});
-
-test("every state with a through case holds one too, and every case's state exists", () => {
-  for (const [state] of CASES) assert.ok(STATES[state], state);
-  for (const name of Object.keys(STATES)) {
-    const expected = CASES.filter(([state]) => state === name).map(([, , gist]) => gist);
-    assert.ok(expected.length, `${name} has no case`);
-    if (expected.includes(THROUGH)) assert.ok(expected.some(Boolean), `${name} holds nothing`);
-  }
 });
 
 // scratch-gate at a subagent's start: it makes the agent's folder and
