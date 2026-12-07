@@ -14,8 +14,9 @@
 // a reader on readers.mjs's READERS (built from past reviewers' Bash calls), with
 // output to /dev/null, stdout, stderr, another fd, or a file in its own
 // scratch folder (lib's ownScratch, which SubagentStart tells every agent
-// to use: L230, ~20 turn-downs a week of a redirect there) at most. What this
-// can't read (a VAR= prefix, a command it doesn't know) is turned down, as
+// to use: L230, ~20 turn-downs a week of a redirect there) at most; a
+// file command (rm, mkdir, cp …) whose paths are all in that folder runs
+// too (L243). What this can't read (a VAR= prefix, a command it doesn't know) is turned down, as
 // is any error reading the call: lib's hook() would let it through. Its
 // Write (or Edit) goes only to a plan-review or review file beside a
 // survey in a git dir, or to its own folder, unless what it writes there
@@ -27,7 +28,7 @@
 // author's checkout instead (signals 87992f97, a8b1a199; L190). So in the
 // author's checkout it runs only what the change-reviewer may; anything
 // else runs in its own scratch folder (lib's ownScratch), where its copy
-// is: the folder a command runs in (its last `cd`, or git's `-C`) and
+// is: the folder a command runs in (where its `cd`s lead, or git's `-C`) and
 // every path its words name are there, or it's a file command (rm, mkdir,
 // cp …) whose paths all are; git there runs only what changes that copy
 // alone (COPY_ONLY) on a HEAD kept detached (a checkout or switch with
@@ -35,8 +36,9 @@
 // branches, stash and config are the author's too, and a commit on a
 // branch moves it. `git worktree add --detach` and `git worktree
 // remove` of a path there run from anywhere, as they make and drop the
-// copy. A literal `S=<folder>` is read into `$S`; any other expansion in
-// such a command is turned down. It writes its review, its patch, and
+// copy. A literal `S=<folder>` is read into `$S`, and a for loop's plain
+// words into its name, one pass each (readers.mjs's expansions); any
+// other expansion in such a command is turned down. It writes its review, its patch, and
 // anything in its folder.
 //
 // It holds a reviewer's own calls and their plain workarounds; it is no
@@ -45,16 +47,15 @@
 // `${X::=}`) and gawk's abbreviated long options aren't read (round 3's
 // F15 lists each). Closing the first would turn down `git diff $mb`. In
 // the critical-reviewer's copy, what a program writes itself (`node -e`,
-// a test), an exported GIT_DIR, or a `cd` in a subshell isn't read
-// either. And since a held reviewer writes in its own folder (L230), a
+// a test) or an exported GIT_DIR isn't read either. And since a held reviewer writes in its own folder (L230), a
 // reader can run what it wrote there: a git config in a repo there
 // (`diff.external`, `core.pager`) runs under `git -C <own>/r diff`
 // (round 1 F13, by git-config(1), not run).
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { deny, designOf, hook, inGitDir, inside, ownScratch } from "./lib.mjs";
-import { notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
+import { CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
+import { expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
 // live; git runs from the folder's parent, the git dir itself, so the
@@ -120,8 +121,16 @@ const criticalHeader = (path, input) => {
   return `A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line (\`# Critical review: <branch> @ <short sha>, plan, design ${design}, <n> to recheck\`), as critical-reviewer.md's Output says. The edit gate and the next plan pass read it.`;
 };
 
-// commands that act only on the paths in their words, wherever they run
-const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
+// why a review's Previous findings can't go as written: a closing that
+// opens with no word of lib's CLOSINGS, as the gates read only that word
+// (L236; .dotfiles#85's reader of free closings cost four rechecks, ~1.7M
+// of 8.0M). Its text as the Write or Edit leaves it
+const closings = (path, input) => {
+  const unlisted = unlistedClosings(written(resolve(path), input));
+  if (!unlisted.length) return;
+  const cut = (line) => (line.length > 160 ? `${line.slice(0, 157)}…` : line);
+  return `${path}'s Previous findings: ${unlisted.map((line) => `\`${cut(line)}\``).join("; ")} ${unlisted.length === 1 ? "opens" : "open"} its closing with no listed word. Each closing, after its line's last → (outside code), opens with one of ${CLOSINGS}, and that word covers the whole finding: one with parts takes the word of a part that still holds it (\`open\`, \`reopened\`, \`held\`), and the parts follow in plain words (change-reviewer.md, Output). The gates read only that word.`;
+};
 
 // `git worktree add`'s flags that keep a detached copy
 const ADD_FLAGS = new Set(["--detach", "-d", "-f", "--force", "-q", "--quiet", "--no-checkout", "--checkout"]);
@@ -185,19 +194,58 @@ const pastCopy = (args) => {
   return null;
 };
 
-// the command with each literal `NAME=value`'s value put in for `$NAME`
-// and `${NAME}`, so `S=<folder>; cd $S/wt` reads as the folder it names;
-// a name given two values is left as it is, and turned down as unread
-const expanded = (command) => {
-  const values = new Map();
-  for (const [, name, raw] of command.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\]+)(?=[\s;&|)]|$)/g)) {
-    const value = raw.replace(/^(['"])(.*)\1$/s, "$2");
-    values.set(name, values.has(name) && values.get(name) !== value ? null : value);
+// why a held agent's command writes outside its own folder, or null, read
+// as each text it runs as (readers.mjs's expansions: `S=<folder>`, a for
+// loop's words): each redirect that writes lands where `mine` takes, and
+// each simple command reads, or is a file command (FILE_COMMANDS) that
+// names a path, every one `mine` (L243: `S=<own>; mkdir -p $S && cat >
+// $S/x`), and none runs under `xargs`, whose paths come from its input. For
+// any other command, `other(name, args, dir, unread)`, when given (the
+// critical-reviewer's copy), says it passes (`pass`), why it runs outside
+// (`why`), or the folder its words name paths from (`dir`), each of which
+// must then be `mine`
+const runsOutside = (command, input, mine, other) => {
+  for (const text of expansions(command)) {
+    const { subs, backtick } = walk(text);
+    if (backtick) return "a backtick this can't read";
+    const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+    const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
+    for (const one of pathsOf(text, input.cwd)) {
+      const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
+      if (outside) return `\`${outside.raw}\` writes outside your own folder`;
+      const why = notReader(one.words);
+      if (!why) continue;
+      const [name, ...args] = one.words.slice(one.words.findIndex((word) => !/^\w+=/.test(word)));
+      // xargs hands it paths from its input, which this can't read (round 1 F12)
+      if (one.wrappers.includes("xargs")) return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
+      if (FILE_COMMANDS.has(name) && !args.some((word) => !/^-/.test(word))) return `\`${name}\` names no path this can read`;
+      let dir = one.dir;
+      if (!FILE_COMMANDS.has(name)) {
+        const ran = other?.(name, args, one.dir, unread);
+        if (!ran) return why;
+        if (ran.pass) continue;
+        if (ran.why) return ran.why;
+        dir = ran.dir;
+      }
+      for (const word of one.words) {
+        if (word === name || /^-[^=]*$/.test(word)) continue;
+        if (unread(word)) return `\`${word}\` names a path this can't read`;
+        const path = pathIn(word, dir, unseen)?.path;
+        if (path && !mine(path)) return `\`${word}\` names ${path}, outside your own folder`;
+      }
+    }
   }
-  let text = command;
-  for (const [name, value] of values)
-    if (value !== null) text = text.replace(new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g"), () => value);
-  return text;
+  return null;
+};
+
+// the critical-reviewer's commands in its own copy (critical-reviewer.md,
+// Your own copy): git that makes or drops the copy passes; anything else
+// runs there, and git there changes only the copy (pastCopy)
+const inCopy = (own) => (name, args, dir, unread) => {
+  if (name === "git" && copyOfOwn(args, dir, own)) return { pass: true };
+  const at = name === "git" ? gitIn(args, dir) : { dir, args };
+  if (unread(at.dir) || !inside(at.dir, own)) return { why: `\`${name}\` runs in ${at.dir}, outside your own copy` };
+  return { why: name === "git" ? pastCopy(at.args) : null, dir: at.dir };
 };
 
 // why a critical-reviewer's command runs outside its own copy, or null
@@ -206,31 +254,7 @@ const criticalRuns = (command, input) => {
   if (!notReading(command)) return null;
   const own = ownScratch(input);
   if (!own) return "this agent was given no scratch folder";
-  const text = expanded(command);
-  const { subs, backtick } = walk(text);
-  if (backtick) return "a backtick this can't read";
-  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
-  const unread = (word) => word.includes("$") || Boolean(unseen && word.includes(unseen));
-  const mine = (path) => inside(path, own) || criticalOwns(path);
-  for (const one of pathsOf(text, input.cwd)) {
-    const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
-    if (outside) return `\`${outside.raw}\` writes outside your own folder`;
-    if (!notReader(one.words)) continue;
-    const at = one.words.findIndex((word) => !/^\w+=/.test(word));
-    const [name, ...args] = one.words.slice(at);
-    if (name === "git" && copyOfOwn(args, one.dir, own)) continue;
-    const dir = name === "git" ? gitIn(args, one.dir).dir : one.dir;
-    if (!FILE_COMMANDS.has(name) && (unread(dir) || !inside(dir, own))) return `\`${name}\` runs in ${dir}, outside your own copy`;
-    const past = name === "git" && pastCopy(gitIn(args, one.dir).args);
-    if (past) return past;
-    for (const word of one.words) {
-      if (word === name || /^-[^=]*$/.test(word)) continue;
-      if (unread(word)) return `\`${word}\` names a path this can't read`;
-      const path = pathIn(word, dir, unseen)?.path;
-      if (path && !mine(path)) return `\`${word}\` names ${path}, outside your own folder`;
-    }
-  }
-  return null;
+  return runsOutside(command, input, (path) => inside(path, own) || criticalOwns(path), inCopy(own));
 };
 
 // where the curator writes its proposals and log entries (the dotfiles'
@@ -248,7 +272,7 @@ const under = (dir) => (path) => {
 
 // what a reader's turn-down says it may run
 const READS =
-  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, jq, `node --permission - <<'EOF'` (a heredoc, no script file), with output to /dev/null, or a file in your own scratch folder, at most";
+  "git's reading subcommands, rg, grep, ls, cat, head, tail, wc, sed with a print-only script, awk without system() or redirects, find and fd without actions, gh's views and lists, npm's view, info and show, pnpm's why, list, ls, view, info and show, jq, `node --permission - <<'EOF'` (a heredoc, no script file; fetch included, for a registry or a web page), file commands (mkdir, cp, rm …) on paths in your own scratch folder, with output to /dev/null, or a file in your own scratch folder, at most";
 
 // the agent types held, each with the files it may write (owns), what its
 // turn-down says those are (writes), why a command of its is turned down
@@ -257,6 +281,7 @@ const READS =
 const HELD = {
   "change-reviewer": {
     owns: ownReview,
+    checks: closings,
     writes: () => "its review: the output path you were given, a plan-review or review file beside the survey in the git dir",
   },
   curator: { owns: under(CURATOR), writes: () => `its output: the path you were given, under ${CURATOR}` },
@@ -277,11 +302,12 @@ const HELD = {
         return false;
       }
     },
+    checks: closings,
     writes: () => "its review: the output path you were given, a ux-review-<branch>.md in the git dir's claude/ folder",
   },
   "critical-reviewer": {
     owns: criticalOwns,
-    checks: criticalHeader,
+    checks: (path, input) => criticalHeader(path, input) ?? (/\.md$/.test(path) ? closings(path, input) : undefined),
     writes: () => "its review and its tests' patch (the output path you were given, and the same with .patch, beside the survey in the git dir)",
     runs: criticalRuns,
     ran: (why, input) => {
@@ -329,7 +355,12 @@ hook((input) => {
   if (command === undefined) return;
   let why;
   try {
-    why = held.runs ? held.runs(command, input) : notReading(command, (redirect, unseen) => ownTarget(redirect, unseen, mine));
+    if (held.runs) why = held.runs(command, input);
+    else {
+      why = notReading(command, (redirect, unseen) => ownTarget(redirect, unseen, mine));
+      // its file commands in its own folder (L243), read past its variables
+      if (why && own) why = runsOutside(command, input, mine);
+    }
   } catch {
     why = "this hook couldn't read the command";
   }

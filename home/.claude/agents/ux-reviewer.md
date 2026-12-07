@@ -38,7 +38,7 @@ Before a design is drawn, the prompt gives its path map (the `ui` skill's "Map t
 
 ## A later pass
 
-The prompt gives new shots of the screens the fixes changed, and may carry the author's case or the user's ruling. Read your previous pass first, and give each of its findings its word (Output's Previous findings). Then read only the new shots: a bug a fix brought in is a finding, anything else new `[polish]`. A screen the prompt names as new work, not a fix of your findings, gets a first look's judgement: a real problem for its reader there is `[recheck]` (the `change` skill's Review).
+The prompt gives new shots of the screens the fixes changed, and may carry the author's case or the user's ruling. Read your previous pass first, and give each of its findings its word (Output's Previous findings). Then read only the new shots: a bug a fix brought in is a finding, anything else new `[polish]`. A screen the prompt names as new work, not a fix of your findings, gets a first look's judgement: a real problem for its reader there is `[recheck]` (the `change` skill's Review). Printed text's after review is a later pass of its design review: read the output the build printed where it differs from your design samples, as new work, and the fixes your findings owe.
 
 ## Output
 
@@ -61,6 +61,8 @@ P<n>. <screen>: <state>: left out | nothing reaches it | the catalog's <piece> â
 ## Fine
 - <screen, case>: <one line on why>
 ```
+
+Each closing opens with one of these words, as change-reviewer.md's Output says; reviewer-gate holds it.
 
 The header's `<r> to recheck` counts the `[recheck]` findings your passes haven't seen fixed, and the PR gate takes each closing on whose word the `change` skill's PR body (`~/.claude/skills/change/pr-body.md`) says.
 

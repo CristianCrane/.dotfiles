@@ -8,8 +8,9 @@
 // reads the paths each simple command names (the doc gate's, and the steps
 // audit's Markdown); `programWrites`, what an interpreter's program writes
 // (the doc gate's).
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { BOUNDARY, dirOf, has, HEREDOC, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
 
 // the words after a wrapper's own options, where `valued` options take the
@@ -97,6 +98,17 @@ const gh = (words) => {
   return ["view", "list", "diff", "checks", "status"].includes(action) ? null : `\`gh ${group} ${action ?? ""}\` isn't a view or list`;
 };
 
+// npm and pnpm: their registry and dependency-tree reads, which run no
+// package's scripts (L239: reviewers turned down for `npm view x version`).
+// pnpm 11 runs view, info and show itself; why, list and ls read the tree
+const PACKAGE_READS = { npm: ["view", "info", "show"], pnpm: ["view", "info", "show", "why", "list", "ls"] };
+const packages = (name) => (words) => {
+  // its subcommand is its first word after its own options (--version alone has none)
+  const [action] = after(words, ["-C", "--dir", "--prefix", "--filter", "-F", "--workspace", "--registry"]);
+  if (action === undefined) return null;
+  return PACKAGE_READS[name].includes(action) ? null : `\`${name} ${action}\` isn't a registry or dependency read (${PACKAGE_READS[name].join(", ")})`;
+};
+
 // whether command `name` with `words` rewrites the files it names in
 // place: sed's (or gsed's) -i, alone, in a cluster or with a suffix, or
 // --in-place; perl's -i, alone or after switches that take no value
@@ -121,6 +133,8 @@ const READERS = {
   ),
   git,
   gh,
+  npm: packages("npm"),
+  pnpm: packages("pnpm"),
   // these change what later commands run, as a VAR= prefix does
   // zsh reads an option's name in any case, with any underscores
   set: (words) =>
@@ -323,6 +337,35 @@ export const notReading = (command, allows) => {
   return null;
 };
 
+// The texts a command runs as, with what this reads of its variables put
+// in: each literal `NAME=value`'s value for `$NAME` and `${NAME}` (a name
+// given two values is left as it is), then each `for NAME in <plain
+// words>; do` loop's words, one text per word (loops multiply, up to
+// FOR_TEXTS; a loop past that is left as it is). So `S=<folder>; cd
+// $S/wt` reads as the folder it names, and `for f in a b; do cat $S/$f`
+// as each file (L243). Any other expansion is left with its `$`, which
+// the callers read as a path they can't see
+const ASSIGNED = /(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|"[^"$`\\]*"|[^\s;&|()<>$`'"\\]+)(?=[\s;&|)]|$)/g;
+const FOR = /(?:^|[\s;&|(])for\s+([A-Za-z_]\w*)\s+in\s+([^\s;&|()<>$`'"\\]+(?:[ \t]+[^\s;&|()<>$`'"\\]+)*)[ \t]*(?:;|\n)\s*do\b/g;
+const FOR_TEXTS = 64;
+const reference = (name) => new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g");
+export const expansions = (command) => {
+  const values = new Map();
+  for (const [, name, raw] of command.matchAll(ASSIGNED)) {
+    const value = raw.replace(/^(['"])(.*)\1$/s, "$2");
+    values.set(name, values.has(name) && values.get(name) !== value ? null : value);
+  }
+  let text = command;
+  for (const [name, value] of values) if (value !== null) text = text.replace(reference(name), () => value);
+  let texts = [text];
+  for (const [, name, words] of text.matchAll(FOR)) {
+    const each = words.split(/[ \t]+/);
+    if (texts.length * each.length > FOR_TEXTS) break;
+    texts = texts.flatMap((one) => each.map((word) => one.replace(reference(name), () => word)));
+  }
+  return texts;
+};
+
 // commands that run the program in their words or the heredoc they read,
 // by kind (programWrites reads each kind its own way)
 const CODE = /^(?:node|deno|bun|python\d*(?:\.\d+)?|perl|ruby|php)$/;
@@ -416,12 +459,13 @@ const WRITE_MODE = /^(?:[rbtU]*[wax+][rwaxbtU+]*|\s*(?:\+?>>?|\+<)\s*(.*))$/s;
 
 const codeWrites = (name, program) => {
   const literals = (text) => [...text.matchAll(LITERAL)].map((found) => found[2]);
-  // an argument's literals, or a variable's: those it's assigned
+  // an argument's literals, or a variable's: those it's assigned, but for
+  // a module's (`const fs = require("fs")` names no file)
   const named = (arg) => {
     const own = literals(arg);
     if (own.length || !/^[$@]?[\w.]+$/.test(arg.trim())) return own.length > 1 ? [...own, own.join("/")] : own;
     const variable = arg.trim().replace(/[$.]/g, "\\$&");
-    return [...program.matchAll(new RegExp(String.raw`(?<![\w$.])${variable}\s*=(?!=)([^;\n]*)`, "g"))].flatMap((found) => literals(found[1]));
+    return [...program.matchAll(new RegExp(String.raw`(?<![\w$.])${variable}\s*=(?!=)([^;\n]*)`, "g"))].flatMap((found) => (/^\s*(?:await\s+)?(?:require|import)\s*\(/.test(found[1]) ? [] : literals(found[1])));
   };
   const writes = [];
   const runs = [];
@@ -542,10 +586,40 @@ export function* writtenBy(command, cwd, via = []) {
   }
 }
 
+// commands that act only on the paths in their words, wherever they run
+export const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
+// of these, the ones that make the path they write, which may not exist yet
+const MAKES = /^(?:mkdir|cp|mv|touch|ln|tee|truncate|install|rsync|scp)$/;
+
+// The paths a shell command surely writes, each as writtenBy gives it, in
+// every text it runs as (expansions: `S=<dir>; cp a $S/b`), for
+// survey-gate's hold (L249): a redirect's, a program's, `sed -i`'s and
+// `perl -i`'s files (inPlace), and a file command's (FILE_COMMANDS, its
+// last word alone for LAST_WRITES), never a flag, and for one that makes
+// nothing (`rm`, `chmod`, `sed -i`) only a path that's there. A word
+// another command only names (`git add a.js`, `node build.mjs`, `pnpm
+// test`) isn't one: what that command does with it isn't read here, and
+// stays change-check's nudge
+export function* editsBy(command, cwd) {
+  for (const text of expansions(command))
+    for (const one of writtenBy(text, cwd)) {
+      if (one.kind !== "words") {
+        yield one;
+        continue;
+      }
+      const file = FILE_COMMANDS.has(one.name) || LAST_WRITES.test(one.name);
+      if (!file && !inPlace(one.name, one.words)) continue;
+      if (/^-/.test(basename(one.path))) continue;
+      if (MAKES.test(one.name) || existsSync(one.path)) yield one;
+    }
+}
+
 // The paths each simple command names, a substitution's commands first:
 // each command as the walk gives it, with the folder it runs in (`dir`,
-// lib's dirOf: the last `cd` before it), every word but its name as a
-// path from there (`paths`, each { path, glob }), and the redirects
+// lib's dirOf: where the `cd`s before it lead, each from the one before),
+// the words a wrapper (`xargs`, `timeout` …) put before it (`wrappers`),
+// every word but its name as a path from there (`paths`, each { path,
+// glob }), and the redirects
 // (each with its `path`) and heredoc bodies within it, and for an
 // interpreter (`program`) each path-like token of its program. Every word
 // counts, as which are paths is the caller's to say (a doc, a Markdown
@@ -567,9 +641,10 @@ export const pathsOf = (command, cwd) => {
       return {
         ...one,
         words,
+        wrappers: one.words.slice(0, one.words.length - words.length),
         dir,
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
-        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
+        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
         program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };

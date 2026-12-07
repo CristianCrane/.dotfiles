@@ -57,6 +57,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as lib from "./lib.mjs";
 import { cwdFor, lines, stateFile, substitutions, workOf } from "./lib.mjs";
+import { expansions } from "./readers.mjs";
 import { formatSettings } from "./settings-format.mjs";
 import * as steps from "./steps.mjs";
 import { cost } from "./usage.mjs";
@@ -188,7 +189,10 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
   let transcript;
   if (said !== undefined) {
     transcript = join(scratchDir(), "t.jsonl");
-    writeFileSync(transcript, `${JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: said } })}\n`);
+    // a list is the session's turns: a string the user's, `{ asked }` the main session's
+    const turn = (one) =>
+      one.asked === undefined ? { type: "user", origin: { kind: "human" }, message: { role: "user", content: one } } : { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: one.asked }] } };
+    writeFileSync(transcript, (Array.isArray(said) ? said : [said]).map((one) => `${JSON.stringify(turn(one))}\n`).join(""));
   }
   return { repo, transcript, body: body === undefined ? undefined : write(repo, "pr-body", body) };
 };
@@ -198,6 +202,8 @@ const scratchRepo = ({ review = false, header = "round 1, 0 to recheck", ux, bod
 const AT_STAKES = "Change: x\nStakes: money: a refund\nDesign:\n  1. refund through the provider\n  2. record it on the Bill\nExpected files: 1\n  b.txt\n";
 const DESIGN = lib.designOf(AT_STAKES);
 
+// a survey whose reader reads a script's output (L248)
+const PRINTED = "Change: a.\nSeen by: printed: the user, reading usage.mjs --week\n";
 const BEFORE = "**Before / after:**\n| Before | After |\n| --- | --- |\n| a | b |\n";
 // a UX review of HEAD with no findings, for a body with Before / after
 const CLEAN_UX = (head) => `# UX review: ${BRANCH} @ ${head}, first pass, 0 to recheck\n`;
@@ -317,6 +323,71 @@ const STATES = {
           git(state.repo, "add", ".");
           git(state.repo, "commit", "-qm", message);
           return state;
+        },
+      ],
+    ]),
+  ),
+  // a commit whose subject names only a `[polish]` finding (L244): a later
+  // pass's needs no fix, so its commit is new work no review has read
+  // (empire-cleaning #604's d3f95402); the first look's polish is fixed
+  // as any finding is, and a subject naming another id beside it is a fix
+  ...Object.fromEntries(
+    Object.entries({
+      polishFixed: ["recheck 1, 0 to recheck", "Fix: the nit (F2)", "listed"],
+      polishFirstLook: ["round 1, 0 to recheck", "Fix: the nit (F2)", "fixed in HEAD"],
+      polishBeside: ["recheck 1, 0 to recheck", "Fix: the nit and the bug (F1 F2)", "listed"],
+    }).map(([name, [header, message, closing]]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({
+            review: "## Findings\n- F1 [recheck] a bug → fixed\n- F2 [polish] a nit\n",
+            header,
+            body: (head) => prBody(head, `- Review: F1 a bug → fixed in HEAD\n- Review: F2 a nit → ${closing}\n`),
+          });
+          writeFileSync(join(state.repo, "c.txt"), "c\n");
+          git(state.repo, "add", ".");
+          git(state.repo, "commit", "-qm", message);
+          const sha = git(state.repo, "rev-parse", "--short", "HEAD");
+          writeFileSync(state.body, readFileSync(state.body, "utf8").replaceAll("fixed in HEAD", `fixed in ${sha}`));
+          return state;
+        },
+      ],
+    ]),
+  ),
+  // a survey whose Seen by names a reader, or none, and a body with no
+  // Before / after (L245)
+  ...Object.fromEntries(
+    Object.entries({ seenNoBefore: "Seen by: Jen, on the Bill", seenNone: "Seen by: none" }).map(([name, line]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo({ review: true, body: BODY });
+          write(state.repo, "survey", `Change: c.\n${line}\n`);
+          return state;
+        },
+      ],
+    ]),
+  ),
+  // printed text (L248): its UX review is its design file, ready once a
+  // later pass reads the build (printedUnread: the build came after the
+  // design's last pass; printedRead: a pass read it)
+  ...Object.fromEntries(
+    Object.entries({ printedUnread: "first pass", printedRead: "pass 2" }).map(([name, pass]) => [
+      name,
+      [
+        "review-gate",
+        () => {
+          const state = scratchRepo();
+          write(state.repo, "survey", "Change: c.\nSeen by: printed: the user, reading usage.mjs --week\n");
+          const designed = git(state.repo, "rev-parse", "--short", "HEAD");
+          commit(state.repo, "c.txt", "c\n");
+          const head = git(state.repo, "rev-parse", "--short", "HEAD");
+          write(state.repo, "review", `# Change review: ${BRANCH} @ ${head}, round 1, 0 to recheck\n`);
+          write(state.repo, "ux-review-design", `# UX review: ${BRANCH} @ ${pass === "pass 2" ? head : designed}, ${pass}, 0 to recheck\n`);
+          return { ...state, body: write(state.repo, "pr-body", prBody(git(state.repo, "rev-parse", "HEAD"), "- New: nothing\n", { before: BEFORE })) };
         },
       ],
     ]),
@@ -487,6 +558,11 @@ const STATES = {
       owesRuledUnquoted: [() => "ruled by the user: keep it as it stands", "fine, keep it as it stands"],
       // one ruling after two ids closes the one just before it (round 1's F9)
       owesRuledShared: [() => 'F2 too → ruled by the user: "keep it as it stands"', "fine, keep it as it stands"],
+      // a short answer closes it beside the question it answered, the main
+      // session's text since the user's message before it (L250)
+      owesRuledAsked: [() => 'ruled by the user: "Yep" to "hold resend for PR 2?"', ["hi", { asked: "One call is yours. F1: hold resend for PR 2?" }, "Yep"]],
+      owesRuledAskedOther: [() => 'ruled by the user: "Yep" to "hold resend for PR 2?"', [{ asked: "One call is yours. F1: hold resend for PR 2?" }, "later", { asked: "Merge it now?" }, "Yep"]],
+      owesRuledShortBare: [() => 'ruled by the user: "Yep"', "Yep"],
     }).map(([name, [closing, said]]) => [
       name,
       ["review-gate", () => scratchRepo({ review: "## Findings\nF1. [recheck] a\n", header: "round 1, 1 to recheck", said, body: (head) => prBody(head, `- New: nothing\n- Review: F1 a → ${closing(head)}\n`) })],
@@ -602,6 +678,11 @@ const STATES = {
           passCiFix: "Fix: callOffice stays local to the Job page (knip, CI)",
         }).map(([name, commit]) => [name, { review: (head) => `# Change review: feature @ ${head}, round 1, 0 to recheck\n`, commit }]),
       ),
+      // a commit naming only a later pass's `[polish]` is new work (L244)
+      passPolishFixed: {
+        review: (head) => `# Change review: feature @ ${head}, recheck 1, 0 to recheck\n## Findings\n- F2 [polish] a nit\n`,
+        commit: "Fix: the nit (F2)",
+      },
       passRebased: {
         review: "# Change review: feature @ abc1234, round 1, 0 to recheck\n",
         "ux-review": "# UX review: feature @ abc1234, first pass, 0 to recheck\n",
@@ -649,6 +730,17 @@ const STATES = {
       // a design is fixed in place, with no commit: its own count opens its pass
       passDesign:{ "ux-review-design": "# UX review: feature @ abc1234, first pass, 1 to recheck\n" },
       passDesignDone: { "ux-review-design": "# UX review: feature @ abc1234, pass 2, 0 to recheck\n" },
+      // L248: printed text's after review is a later pass of its design
+      // file, through on a commit since it that names no finding; a
+      // screen's design is fixed in place, so the same commit opens none
+      ...Object.fromEntries(
+        Object.entries({
+          printedBuilt: [PRINTED, "Change: the rows"],
+          printedFixed: [PRINTED, "Fix: the rows (U1)"],
+          designBuilt: ["Change: a.\nSeen by: Jen, on the Bill\n", "Change: the rows"],
+        }).map(([name, [survey, commit]]) => [name, { survey, "ux-review-design": (head) => `# UX review: feature @ ${head}, first pass, 0 to recheck\n`, commit }]),
+      ),
+      printedShots: { survey: PRINTED },
       // L213: a change with a path map names it in its design review's brief
       designMapped: { paths: "- Bill: refunded → the Refunds heading\n" },
       passCriticalPlan: { "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
@@ -766,6 +858,9 @@ const STATES = {
 };
 
 const THROUGH = null;
+// a case the gate lets through with its prompt changed (agent-gate's
+// updatedInput, L243): the prompt it puts in matches `prompt`
+const PUTS = (prompt) => ({ puts: prompt, source: `puts ${prompt.source}` });
 const NOTES_UNWRITTEN = /^feature has 1 doc note\(s\) the doc curator hasn't written yet \(.*doc-notes-feature\.md\): run the doc-curator agent/;
 const NAMED = /^Run `gh pr ready <number>` from a checkout of the PR's repo, or `cd <the PR's own checkout> && gh pr ready`, as one command: .*Nothing in this command ran, .*\(a leading `cd <dir> &&` is no step, only where it runs\)/;
 const NO_SURVEY = /there is no survey for feature/;
@@ -800,6 +895,17 @@ const CASES = [
   ["citedInBody", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) and names no finding it fixes in its subject/],
   ["fixNamed", "gh pr ready", THROUGH],
   ["fixNamed", "gh pr ready 12", NAMED],
+  ["polishFixed", "gh pr ready", /^[0-9a-f]{7} came after the change review's last pass \([0-9a-f]+\) .*a later pass's `\[polish\]` needs no fix: `listed` closes it\): .* run the change-reviewer on HEAD/],
+  ["polishFirstLook", "gh pr ready", THROUGH],
+  ["polishFirstLook", "gh pr ready 12", NAMED],
+  ["polishBeside", "gh pr ready", THROUGH],
+  ["polishBeside", "gh pr ready 12", NAMED],
+  // L245: a survey naming a reader needs Before / after, a bug fix's too
+  ["seenNoBefore", "gh pr ready", /^The survey for feature says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`: .*a bug fix's too/],
+  ["seenNoBefore", "gh pr create --title t --body-file <body>", /says a person sees this change \(Seen by: Jen, on the Bill\), and the PR body has no `\*\*Before \/ after:\*\*`.* Or open it as a draft/],
+  ["seenNoBefore", "gh pr create --draft --title t --body-file <body>", THROUGH],
+  ["seenNone", "gh pr ready", THROUGH],
+  ["seenNone", "gh pr ready 12", NAMED],
   ["readyElsewhere", "cd <repo> && gh pr ready", THROUGH],
   ["readyElsewhere", "gh pr ready", /change review for feature isn't ready \(missing\)/],
   ["readyElsewhere", "cd <repo> && gh pr ready 12", NAMED],
@@ -862,6 +968,9 @@ const CASES = [
   ["uxElsewhere", "gh pr ready", /it read 0000000, no commit on this branch/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
   ["uxMissing", "gh pr ready", /needs its UX review, and it isn't ready \(missing\)/],
+  ["printedUnread", "gh pr ready", /needs its UX review, and it isn't ready \(it last read [0-9a-f]{7}, and [0-9a-f]{7} came after it naming no finding: .*a later pass of this design file, reading the output HEAD prints\), with output \/.*\/ux-review-design-feature\.md/],
+  ["printedRead", "gh pr ready", THROUGH],
+  ["printedRead", "gh pr ready 12", NAMED],
   ["criticalClosed", "gh pr create --draft --body-file <body>", THROUGH],
   ["criticalClosed", "gh pr create --draft --body-file <body> --head other", /--head other runs from feature's checkout/],
   ["criticalUnclosed", "gh pr ready", /C1: no line names it/],
@@ -933,8 +1042,12 @@ const CASES = [
   ["owesRuled", "gh pr ready", THROUGH],
   ["owesRuled", "gh pr ready 12", NAMED],
   // the author's word alone, or the user's unquoted, isn't their ruling
-  ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
-  ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words in quotes/],
+  ["owesRuledUnsaid", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session, `ruled by the user: "<their words>"`, as they typed them \(8 characters or more\), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`/],
+  ["owesRuledUnquoted", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
+  ["owesRuledAsked", "gh pr ready", THROUGH],
+  ["owesRuledAsked", "gh pr ready 12", NAMED],
+  ["owesRuledAskedOther", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
+  ["owesRuledShortBare", "gh pr ready", /F1: `ruled by the user:` closes it with the user's own words from this session/],
   ["owesRuledShared", "gh pr ready", /F1: its ruling follows another finding's id on its line, so it closes that one/],
   ["filedPolish", "gh pr create --draft --body-file <body>", THROUGH],
   ["filedPolish", "gh pr create --body-file <body> --head other", /--head other runs from feature's checkout/],
@@ -960,6 +1073,7 @@ const CASES = [
   ["passUnread", "ux-reviewer: shots, output <out>/ux-review-feature.md", /^No fix the ux-reviewer reads is owed a recheck/],
   ["passFixNamed", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
   ["passCitedInBody", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
+  ["passPolishFixed", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passCiTopic", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
   ["passCiFix", "change-reviewer: recheck, output <out>/review-feature.md", /^No fix the change-reviewer reads is owed a recheck/],
   ["passChangeOwes", "change-reviewer: recheck, output <out>/review-feature.md", THROUGH],
@@ -981,6 +1095,10 @@ const CASES = [
   ["passUx", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesign", "ux-reviewer: design, output <out>/ux-review-design-feature.md", THROUGH],
   ["passDesignDone", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["printedBuilt", "ux-reviewer: output printed at HEAD, output <out>/ux-review-design-feature.md", THROUGH],
+  ["printedFixed", "ux-reviewer: output printed at HEAD, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["designBuilt", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /ux-review-design-feature\.md leaves nothing to recheck/],
+  ["printedShots", "ux-reviewer: shots, output <out>/ux-review-feature.md", /this change is printed text .*its after review is a later pass of \/.*\/ux-review-design-feature\.md/],
   ["designMapped", "ux-reviewer: design, map <out>/paths-feature.md, output <out>/ux-review-design-feature.md", THROUGH],
   ["designMapped", "ux-reviewer: design, output <out>/ux-review-design-feature.md", /^The change has a path map, \/.*\/paths-feature\.md: name it in the design review's prompt/],
   ["designMapped", "ux-reviewer: paths, map <out>/paths-feature.md, output <out>/ux-review-paths-feature.md", THROUGH],
@@ -988,21 +1106,21 @@ const CASES = [
   ["passCriticalPlan", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["passCriticalPlan", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", /critical-review-feature\.md holds the plan pass of the survey's Design, and a plan pass runs again only on a Design changed since/],
   ["criticalFirst", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`^A critical plan pass reads the survey's Design as it is now: name \`design ${DESIGN}\` in its prompt`)],
-  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalFirst", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, output .*\\n\\nThe survey's Design as it is now: design ${DESIGN}, for your header to record\\.$`))],
+  ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalUnnamed", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
-  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", new RegExp(`name \`design ${DESIGN}\``)],
+  ["criticalUnnamed", "critical-reviewer: plan mode, output <out>/critical-review-feature.md", PUTS(new RegExp(`design ${DESIGN}, for your header to record`))],
   // whatever the files, a reviewer's prompt names its output
   ["passPlanRedone", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passCriticalOwed", "critical-reviewer: diff of feature", /prompt names no output path/],
   ["passDesign", "critical-reviewer: diff of feature", /prompt names no output path/],
-  ...["passCitedInBody", "passCiTopic"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
-  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
+  ...["passCitedInBody", "passCiTopic", "passPolishFixed"].map((state) => [state, "change-reviewer: recheck of feature", /prompt names no output path/]),
+  ...["uxScreen", "uxWords", "uxEmails", "uxDeepScreen", "uxOldHeader", "uxRebased", "uxCitedInBody", "printedBuilt"].map((state) => [state, "ux-reviewer: shots of feature", /prompt names no output path/]),
   // survey-gate: the build's size cap, and a reviewer's file kept to it
   ["capped", "<repo>/b.txt", THROUGH],
   ["capped", "<repo>/d.txt", /feature is past 1\.5x the 1 files its plan review counted \(3 with this edit, against 2;/],
@@ -1133,7 +1251,7 @@ const CASES = [
   // command. The through rows are shaped like past reviewers' reads, the
   // held ones like the writes and runs among them
   ...[
-    ["pnpm test:change", "`pnpm` isn't a reading command"],
+    ["pnpm test:change", "`pnpm test:change` isn't a registry or dependency read"],
     ["cd <repo> && npx vitest run a.test.ts", "`npx` isn't a reading command"],
     ["node -e 'console.log(1)'", "node runs only as `node --permission`"],
     ["node --permission --allow-fs-write='*' -e 1", "node's `--allow-fs-write=*` isn't one this reads"],
@@ -1159,14 +1277,19 @@ const CASES = [
     ["rg --pre cat x", "rg's --pre runs a command"],
     ["sort -o x b.txt", "sort writes a file"],
     ["xargs rm < list", "`rm` isn't a reading command"],
-    ["timeout 5 pnpm test", "`pnpm` isn't a reading command"],
+    ["timeout 5 pnpm test", "`pnpm test` isn't a registry or dependency read"],
     ["FOO=1 git diff", "`FOO=1` before a command changes what it runs"],
     ["gh pr checkout 12", "`gh pr checkout` isn't a view or list"],
     ["gh api -X POST repos/o/r/issues", "`gh api` sends more than a GET"],
     ["gh api repos/o/r/issues -f title=x", "`gh api` sends more than a GET"],
+    // L239: npm and pnpm read the registry and the tree, and run nothing else
+    ["npm install x", "`npm install` isn't a registry or dependency read"],
+    ["pnpm -C web exec tsc", "`pnpm exec` isn't a registry or dependency read"],
+    ["pnpm --filter web dlx x", "`pnpm dlx` isn't a registry or dependency read"],
+    ["pnpm -w add x", "`pnpm add` isn't a registry or dependency read"],
     // F2: substitutions the shell runs where masked() blanks them
-    ['echo "$(pnpm test)"', "`pnpm` isn't a reading command"],
-    ["cat <<EOF\n$(pnpm test)\nEOF", "`pnpm` isn't a reading command"],
+    ['echo "$(pnpm test)"', "`pnpm test` isn't a registry or dependency read"],
+    ["cat <<EOF\n$(pnpm test)\nEOF", "`pnpm test` isn't a registry or dependency read"],
     ['rg x "`node -e 1`"', "node runs only as"],
     ["git diff $(touch x)", "`touch` isn't a reading command"],
     ["diff <(rm x) b.txt", "`rm` isn't a reading command"],
@@ -1179,8 +1302,8 @@ const CASES = [
     ["node x.mjs --permission", "node runs only as"],
     ["node --permission --test", "node's `--test` isn't one this reads"],
     ["node --permission --allow-inspector -e 1", "node's `--allow-inspector` isn't one this reads"],
-    ["case $x in a) echo x;; esac; pnpm test", "`pnpm` isn't a reading command"],
-    ["case \"$x\" in a|b) echo x;; *) echo y;; esac && pnpm build", "`pnpm` isn't a reading command"],
+    ["case $x in a) echo x;; esac; pnpm test", "`pnpm test` isn't a registry or dependency read"],
+    ["case \"$x\" in a|b) echo x;; *) echo y;; esac && pnpm build", "`pnpm build` isn't a registry or dependency read"],
     ["awk -i inplace '{sub(/a/,\"b\")}1' b.txt", "this awk option edits in place"],
     ["awk --sandbox -d x '{print}' b.txt", "this awk option edits in place"],
     ["awk -e 'BEGIN{}' -e 'BEGIN{system(\"x\")}'", "awk's program writes or runs a command"],
@@ -1193,7 +1316,7 @@ const CASES = [
     ["node --permission --title x --run test", "node's `--title` isn't one this reads"],
     ["node --permission --prof -e 1", "node's `--prof` isn't one this reads"],
     ["node --check x.mjs --run test", "node's `--check` isn't one this reads"],
-    ["(case $x in a) true;; esac && pnpm test)", "`pnpm` isn't a reading command"],
+    ["(case $x in a) true;; esac && pnpm test)", "`pnpm test` isn't a registry or dependency read"],
     ["(case $x in a) true;; esac | sh)", "`sh` isn't a reading command"],
     ["awk --source='BEGIN{system(\"x\")}'", "awk's program writes or runs a command"],
     ["awk -e'BEGIN{system(\"x\")}'", "awk's program writes or runs a command"],
@@ -1230,6 +1353,8 @@ const CASES = [
     "S=<repo>; ls $S; command -v git",
     "gh pr view 12 --json body -q .body; gh repo view --json defaultBranchRef -q .defaultBranchRef.name",
     "gh api repos/o/r/pulls/1/comments --paginate",
+    "npm view ws version; npm info ws versions --json; npm show ws dist-tags; npm --version",
+    "pnpm why ws; pnpm -C packages/web list --depth 0; pnpm --filter web ls ws; pnpm view ws version; pnpm info ws; pnpm -w why ws",
     "git branch --list 'feat*'; git branch --show-current; git config --get user.name; git stash list",
     "timeout 20 git log -1 | xargs -n1 echo",
     "node --permission --allow-fs-read='*' - <<'EOF'\nconsole.log(`${1}`)\nEOF",
@@ -1292,6 +1417,7 @@ const answer = (hookName, state, command) => {
   assert.equal(ran.status, 0, ran.stderr);
   if (!ran.stdout.trim()) return null;
   const decision = JSON.parse(ran.stdout).hookSpecificOutput;
+  if (decision.permissionDecision === "allow") return { prompt: decision.updatedInput.prompt, input: decision.updatedInput };
   assert.equal(decision.permissionDecision, "deny");
   return decision.permissionDecisionReason;
 };
@@ -1299,15 +1425,59 @@ const answer = (hookName, state, command) => {
 for (const [name, [hookName, build]] of Object.entries(STATES))
   describe(`${hookName}, ${name}`, () => {
     for (const [, command, expected] of CASES.filter(([state]) => state === name))
-      test(`${command}: ${expected ? `held, ${expected.source}` : "through"}`, () => {
+      test(`${command}: ${expected ? `${expected.puts ? "through" : "held"}, ${expected.source}` : "through"}`, () => {
         const reason = answer(hookName, build(), command);
         if (expected === THROUGH) assert.equal(reason, null);
-        else {
+        else if (expected.puts) {
+          assert.match(reason?.prompt ?? "", expected.puts);
+          assert.equal(reason.input.subagent_type, TOOL_INPUT[hookName](command).subagent_type, "the rest of its input kept");
+        } else {
           assert.notEqual(reason, null, "went through");
           assert.match(reason, expected);
         }
       });
   });
+
+// L241: a message to a builder past its plan review is turned down once,
+// quoting L211 and L227; the next passes only when it opens with its
+// kind, and each message gets its own turn-down. A builder that hasn't
+// had its plan review, or a reviewer (it reads a survey, never writes
+// one), is sent to as before
+test("agent-gate: a message to a builder past its plan review names its kind", () => {
+  const { repo } = scratchRepo();
+  const survey = write(repo, "survey", "Change: x\n");
+  const session = join(scratchDir(), "s.jsonl");
+  const agent = (id, type, calls) => {
+    const transcript = join(session.replace(/\.jsonl$/, ""), "subagents", `agent-${id}.jsonl`);
+    mkdirSync(dirname(transcript), { recursive: true });
+    writeFileSync(transcript.replace(/\.jsonl$/, ".meta.json"), JSON.stringify({ agentType: type }));
+    const rows = calls.map(([name, file_path]) => ({ type: "assistant", message: { model: "m", usage: { input_tokens: 10, cache_read_input_tokens: 120_000 }, content: [{ type: "tool_use", name, input: { file_path } }] } }));
+    writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n"));
+  };
+  const send = (to, message) => {
+    const out = runHook("agent-gate", { tool_name: "SendMessage", transcript_path: session, tool_input: { to, message } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  agent("a0b1c2d3e4f5a", "builder", [["Write", survey]]);
+  agent("a0b2c2d3e4f5a", "general-purpose", [["Read", survey], ["Edit", survey]]);
+  agent("a0c1c2d3e4f5a", "change-reviewer", [["Read", survey]]);
+  assert.equal(send("a0b1c2d3e4f5a", "Also add a page"), null, "no plan review yet");
+  write(repo, "plan-review", "# Plan review: feature @ abc1234, plan, 0 to recheck\n");
+  const TOLD = /^a0b1c2d3e4f5a is a builder past its plan review \(.*plan-review-feature\.md\)\. "A new want while work runs gets its own change: .*\(L211; .*\)\. Resuming it rereads its whole transcript, ~120k tokens a turn \(L227\)\. If it's an answer .* `Answer:`, `Ruling:` or `Fix:`; anything else goes to a fresh builder\.$/;
+  assert.match(send("a0b1c2d3e4f5a", "Answer: yes"), TOLD, "each message is turned down once, a kind or not");
+  assert.match(send("a0b1c2d3e4f5a", "Also add a page"), /This message names no kind\./);
+  assert.equal(send("a0b1c2d3e4f5a", "Ruling: keep it"), null);
+  assert.match(send("a0b1c2d3e4f5a", "Fix: the typo"), TOLD, "a pass clears the marker");
+  assert.equal(send("a0b1c2d3e4f5a", "  Fix: the typo"), null);
+  assert.match(send("a0b2c2d3e4f5a", "Also add a page") ?? "", /^a0b2c2d3e4f5a is a builder past its plan review/, "it wrote the survey itself");
+  assert.equal(send("a0c1c2d3e4f5a", "Also add a page"), null, "a reviewer");
+  assert.equal(send("a0ffc2d3e4f5a", "x"), null, "no transcript");
+  assert.equal(send("main", "x"), null, "a name, not an agent's id");
+  // settings.json sends it SendMessage as well as Agent
+  const settings = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8"));
+  const group = settings.hooks.PreToolUse.find((one) => one.hooks.some((hook) => /\/agent-gate\.mjs\b/.test(hook.command ?? "")));
+  for (const tool of ["Agent", "SendMessage"]) assert.match(tool, new RegExp(`^(?:${group.matcher})$`), tool);
+});
 
 test("every state with a through case holds one too, and every case's state exists", () => {
   for (const [state] of CASES) assert.ok(STATES[state], state);
@@ -1416,6 +1586,33 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       assert.match(run({ file_path: join(own, "review.md"), content: `${header}\n` }), new RegExp(`^${own}/review\\.md opens with \`# [A-Za-z ]+:\`: it's your output, not a scratch file\\. The ${agent_type} writes it as `), `${agent_type}: ${header}`);
     assert.equal(run({ file_path: join(own, "review.txt"), content: "# Change review: x @ abc1234, round 1\n" }), "", "only a .md reads as output");
     assert.match(run({ file_path: join(root, "x.md"), content: "x" }), new RegExp(`, and scratch files in its own folder, ${own}\\. .* isn't one\\.`), agent_type);
+    // file commands on its own folder, read past a variable and a for
+    // loop's words (L243: 9 turn-downs a week of `S=<own>; mkdir -p $S`)
+    for (const command of [
+      `S=${own}; mkdir -p $S && cat > $S/x.txt <<'EOF'\na\nEOF`,
+      `mkdir -p ${own}/a && cp ${own}/x.txt ${own}/a/ && rm -rf ${own}/old`,
+      `for f in a b; do cat > ${own}/$f.txt <<'EOF'\nx\nEOF\ndone`,
+      // a relative path from where every cd leaves it (pathsOf's dirOf)
+      `cd ${root} && cd agents/${AGENT} && mkdir -p a && touch a/b`,
+      `cd ${own} && (cd ${home} && ls) && touch b`,
+    ])
+      assert.equal(run({ command }), "", `${agent_type}: ${command}`);
+    for (const [command, why] of [
+      [`cd ${own} && cd .. && touch b`, /names .*\/agents\/b, outside your own folder/],
+      [`cd ${own} && (cd ${home} && touch b)`, /outside your own folder/],
+      [`mkdir ${root}/x`, /names .*\/x, outside your own folder/],
+      [`rm ${home}/f`, /names .*\/f, outside your own folder/],
+      [`S=${root}; mkdir -p $S/x`, /outside your own folder/],
+      [`for f in ${own}/a ${home}/b; do rm $f; done`, /names .*\/b, outside your own folder/],
+      [`for f in $(ls); do rm ${own}/$f; done`, /can't read|isn't/],
+      [`cat > $X/y <<'EOF'\na\nEOF`, /writes|can't read/],
+      // paths from xargs' input, or none at all (round 1 F12: through on
+      // its parent)
+      [`find ${home} -name x | xargs rm -f`, /`xargs rm` gets its paths from its input/],
+      [`cd ${own} && find ${home} | xargs -I{} rm {}`, /`xargs rm` gets its paths from its input/],
+      [`cd ${own} && rm -f`, /`rm` names no path this can read/],
+    ])
+      assert.match(run({ command }), why, `${agent_type}: ${command}`);
   }
   const run = (command) => {
     const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "change-reviewer", scratchpad_dir: root, tool_input: { command } });
@@ -1479,6 +1676,7 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
     [`cd ${own}/wt && git -C ${repo} stash`, /`git` runs in .*, outside your own copy/],
     [`cd ${own}/wt && rm ${repo}/b.txt`, /names .*b\.txt, outside your own folder/],
     [`rm b.txt`, /names .*b\.txt, outside your own folder/],
+    [`cd ${own}/wt && find ${repo} | xargs rm -f`, /`xargs rm` gets its paths from its input/], // round 1 F12
     [`cd $X/wt && pnpm test`, /outside your own copy|can't read/],
     [`cd ${own}/wt && git log > ${repo}/log.txt`, /writes outside your own folder/],
     [`git -C ${repo} worktree add ${own}/wt HEAD`, /outside your own copy/], // not detached: a branch in the author's repo
@@ -1522,6 +1720,50 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   const said = JSON.parse(bare.stdout).hookSpecificOutput.permissionDecisionReason;
   assert.match(said, /Here this agent was given no scratch folder\./);
   assert.doesNotMatch(said, /under null/);
+});
+
+// L236: a review's Previous findings each close with a word of lib's
+// CLOSINGS, held where the review is written, as the gates read only that
+// word. The refused shapes are real ones: 78859f00's critical review
+// (`met, built`, `coordinator's ruling stands`), e64d78cb's (`fixed
+// elsewhere: in the samples` passes), #85's labelled parts
+test("reviewer-gate: a review's closings open with a listed word, for each reviewer that writes one", () => {
+  const { repo } = scratchRepo();
+  write(repo, "survey", "Change: x\n");
+  const run = (agent_type, kind, content) => {
+    const ran = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type, tool_input: { file_path: stateFile(repo, kind, BRANCH), content } });
+    return ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const review = (previous) => `# Change review: ${BRANCH} @ abc1234, recheck 1, 0 to recheck\n## Previous findings\n${previous}## Findings\n- F9 a finding's own bullet → met\n## Searched\n- rg x → met\n`;
+  const fine = [
+    "- F1 [recheck] a → fixed in abc1234",
+    "- F2 b → fixed in the survey",
+    "- F3 c → fixed elsewhere: in the samples",
+    "- F4 d → open: (a) is fixed in abc1234, (b) still",
+    "- F5 e → reopened: g undoes it",
+    "- F6 f → held: still wrong",
+    "- F7 g → conceded: rare",
+    "- F8 h → turned down: not this change's",
+    '- F10 i quotes `→ met` in code → ruled by the user: "leave it"',
+  ];
+  assert.equal(run("change-reviewer", "review", review(`${fine.join("\n")}\n`)), "");
+  assert.equal(run("change-reviewer", "plan-review", review("")), "", "a plan review has none");
+  const LISTED = /'s Previous findings: .* its closing with no listed word\. Each closing, after its line's last → \(outside code\), opens with one of `fixed in <sha>`, `fixed \(<shot>\)`.*The gates read only that word\.$/;
+  for (const line of ["- F1 [recheck] a → met, built: the held group", "- F1 a → coordinator's ruling stands: no floor", "- F1 a → (a) fixed in abc1234; (b) open: still", "- F1 a → fixed: the survey answers it", "- F1 a → answered: issues #416", "- F1 a with no arrow"]) {
+    const said = run("change-reviewer", "review", review(`${line}\n`));
+    assert.match(said, LISTED, line);
+    assert.ok(said.includes(`\`${line}\``), line);
+  }
+  // the UX template's own word passes, and the critical-reviewer's file is
+  // checked after its header
+  assert.equal(run("ux-reviewer", "ux-review", `# UX review: ${BRANCH} @ abc1234, pass 2, 0 to recheck\n## Previous findings\n- U1 [recheck] a → fixed (web-1.png)\n`), "");
+  assert.match(run("ux-reviewer", "ux-review", `# UX review: ${BRANCH} @ abc1234, pass 2, 0 to recheck\n## Previous findings\n- U1 a → fixed for case 7\n`), LISTED);
+  assert.match(run("critical-reviewer", "critical-review", `# Critical review: ${BRANCH} @ abc1234, diff, 0 to recheck\n## Previous findings\n- C3 a → met, built\n`), LISTED);
+  // an Edit is read as it leaves the file
+  const file = write(repo, "review", review(`${fine[0]}\n`));
+  const edit = (old_string, new_string) => JSON.parse(runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "change-reviewer", tool_input: { file_path: file, old_string, new_string } }).stdout || "null");
+  assert.match(edit("fixed in abc1234", "fixed.").hookSpecificOutput.permissionDecisionReason, LISTED);
+  assert.equal(edit("fixed in abc1234", "conceded: rare"), null);
 });
 
 // capture.mjs writes one raw signal to ~/.claude/process/inbox.jsonl, with
@@ -1771,7 +2013,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g (F6)");
   const head = git(state.repo, "rev-parse", "--short", "HEAD");
   const review = (sha, previous, findings) => write(state.repo, "review", `# Change review: ${BRANCH} @ ${sha}, recheck 1, 1 to recheck\n## Previous findings\n${previous}## Findings\n${findings}`);
-  review(head, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n`, "F4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\nF6. g reads the wrong file — g.txt\n");
+  review(head, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → open: still wrong\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → fixed in ${h}, the rest in the survey\n`, "F4. [polish] d\nF5. [recheck] e reads the wrong file — b.txt\nF6. g reads the wrong file — g.txt\n");
   commit(state.repo, "e.txt", "e\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: e (F5)");
   const fixed = git(state.repo, "rev-parse", "--short", "HEAD");
@@ -1785,7 +2027,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
     `F3: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F3, and its reviewer's next pass gives its word`,
     `F7: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F7, or put your case to its reviewer's next pass`,
     `- Review: F8 h → fixed in ${h}`,
-    `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,
+    `- Review: F9 i → fixed in ${h}, the rest in the survey`,
     "- Review: F4 d → listed",
     `F5: open in ${stateFile(state.repo, "review", BRANCH)}: it owes a recheck (\`[recheck]\`, or a critical finding but \`[polish]\`): fix it, its commit's subject naming F5, and its reviewer's next pass gives its word`,
     `F6: open in ${stateFile(state.repo, "review", BRANCH)}: no closing yet: fix it, its commit's subject naming F6, or put your case to its reviewer's next pass`,
@@ -1810,24 +2052,24 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   // F18's line, F19)
   assert.equal(tags(`- F7 [recheck] f → fixed in ${h}: a \`→ open:\` case\n`), `- Review: F7 f → fixed in ${h}: a \`→ open:\` case`);
   assert.match(tags(`- F7 [recheck] f → reopened: g undoes what was fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}; (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
-  // a label after a comma starts a part, and a backtick with no closer is
-  // plain text (recheck 3 F22, F21)
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h}, (b) open: still\n`), /^F7: open in .*: it owes a recheck/);
-  assert.match(tags(`- F7 [recheck] f → (a) fixed in ${h},(b) open: still\n`), /^F7: open in .*: it owes a recheck/, "without its space too (recheck 4 F23)");
+  // the word that opens a closing covers the whole finding, so one with a
+  // part still holding it opens with that part's word (L236), and a sha
+  // it quotes further on doesn't close it; a backtick with no closer is
+  // plain text (recheck 3 F21)
+  assert.match(tags(`- F7 [recheck] f → open: (b) still, though (a) is fixed in ${h}\n`), /^F7: open in .*: it owes a recheck/);
   assert.equal(tags(`- F7 [recheck] f quotes \` alone → fixed in ${h}\n`), `- Review: F7 f quotes \` alone → fixed in ${h}`);
   commit(state.repo, "g2.txt", "g\n");
   git(state.repo, "commit", "-q", "--amend", "-m", "Fix: g again (F6)");
   const g = git(state.repo, "rev-parse", "--short", "HEAD");
   // the recheck gives its word on F3 and F5
-  review(c, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → fixed in ${c}\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → (a) fixed in ${h}; (b) fixed in the survey\n- F4 [polish] d\n- F5 [recheck] e reads the wrong file → fixed in ${fixed}\n- F6 g reads the wrong file\n`, "");
+  review(c, `- F1 [recheck] a guard drops → fixed in ${head}\n- F2 b says \`turned down\` → conceded: rare\n- F3 [recheck] c → fixed in ${c}\n- F7 f → open: still bad\n- F8 [recheck] h → fixed (the shot shows it)\n- F9 i → fixed in ${h}, the rest in the survey\n- F4 [polish] d\n- F5 [recheck] e reads the wrong file → fixed in ${fixed}\n- F6 g reads the wrong file\n`, "");
   // from another worktree, by the branch's name
   const elsewhere = join(scratchDir(), "main");
   git(state.repo, "worktree", "add", "-q", elsewhere, "main");
   ran = closings(elsewhere, BRANCH);
   assert.equal(ran.status, 0, ran.stderr);
   const lines = ran.stdout.trim().split("\n");
-  assert.deepEqual(lines.slice(2), [`- Review: F3 c → fixed in ${c}`, `- Review: F7 f → fixed in ${f7}`, `- Review: F8 h → fixed in ${h}`, `- Review: F9 i → (a) fixed in ${h}; (b) fixed in the survey`,"- Review: F4 d → listed", `- Review: F5 e reads the wrong file → fixed in ${fixed}`, `- Review: F6 g reads the wrong file → fixed in ${g}`]);
+  assert.deepEqual(lines.slice(2), [`- Review: F3 c → fixed in ${c}`, `- Review: F7 f → fixed in ${f7}`, `- Review: F8 h → fixed in ${h}`, `- Review: F9 i → fixed in ${h}, the rest in the survey`,"- Review: F4 d → listed", `- Review: F5 e reads the wrong file → fixed in ${fixed}`, `- Review: F6 g reads the wrong file → fixed in ${g}`]);
   assert.match(closings(elsewhere, "nope").stderr, /^review-gate: nope is checked out in no worktree of this repo/);
   assert.match(closings(state.repo, "a", "b").stderr, /^Usage: /);
 
@@ -1839,7 +2081,7 @@ test("review-gate: --closings prints each finding's line, and a turned-down clos
   };
   assert.match(reason(`${lines.join("\n")}\n`), /has 1 to recheck/);
   // a closing copied wrong comes back with the line it takes
-  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace("(b) fixed in the survey", "(b) open: still")}\n`);
+  const wrong = reason(`${lines.join("\n").replace("conceded: rare", "turned down: rare").replace("→ listed", "→ fixed").replace(`→ fixed in ${h}, the rest`, `→ open: still, though fixed in ${h}, the rest`)}\n`);
   assert.match(wrong, /F9: its closing still holds it \(`open`\)/, "a sha it quotes doesn't close a line that holds it (recheck 2 F19)");
   assert.match(wrong, /F2: it says `turned down`, but the review's own word on it doesn't[^;]*\(it takes `- Review: F2 b says `turned down` → conceded: rare`\)/);
   assert.match(wrong, /F4: it says fixed, but in no commit on this branch[^;]*\(it takes `- Review: F4 d → listed`\)/);
@@ -1871,6 +2113,26 @@ test("review-gate: gh pr create reads a body its own command writes by heredoc",
   assert.match(reason(`cat > /tmp/other.md <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a heredoc into another file");
   assert.equal(reason(`cat >| ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --body-file ${file}`), null, "`>|` truncates as `>` does");
   assert.match(reason(`cat >> ${file} <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "`>>` appends to what the file holds, so the heredoc isn't the body (F15)");
+  // into a file named by a variable (L243)
+  assert.equal(reason(`F=${file}; cat > $F <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), null, "`F=<file>; cat > $F`");
+  assert.match(reason(`F=/tmp/other.md; cat > $F <<'EOF'\n${BODY(full)}EOF\ngh pr create --draft --body-file ${file}`), /^Write the PR body for /, "a variable naming another file");
+});
+
+// a variable's value and a for loop's words put in, as the shell runs
+// them (L243); a loop over words this can't read is left as written
+test("expansions: each text a command runs as", () => {
+  assert.deepEqual(expansions("S=/a/b; cat > $S/x"), ["S=/a/b; cat > /a/b/x"]);
+  assert.deepEqual(expansions('S="/a b"; ls "$S" ${S}/c'), ['S="/a b"; ls "/a b" /a b/c']);
+  assert.deepEqual(expansions("for f in a b; do rm $f; done"), ["for f in a b; do rm a; done", "for f in a b; do rm b; done"]);
+  assert.deepEqual(expansions("for f in $(ls); do rm $f; done"), ["for f in $(ls); do rm $f; done"]);
+  assert.deepEqual(expansions("rg x"), ["rg x"]);
+});
+
+test("retryKey: a shell call's retry is its command word, past every leading cd", () => {
+  const key = (command) => steps.retryKey({ name: "Bash", input: { command } });
+  assert.equal(key("cd /r && cd web && pnpm test"), "$ pnpm");
+  assert.equal(key("cd /r; pnpm test"), "$ pnpm");
+  assert.equal(key("pnpm test"), "$ pnpm");
 });
 
 test("review-gate: gh pr ready <number> checks the PR's own checkout, found by its branch", () => {
@@ -2140,7 +2402,7 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
   };
-  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do; the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words, as they typed them>"`\. The edit goes through once that's written\.$/s;
+  const HELD = /^Before this edit, the user rules on F1 in \/.*\/plan-review-feature\.md, each marked `\[the user's\]`: a call only they make, .*End your phase now and report each call with what each answer would do, a call on words a person reads with each answer drawn in each state the path map holds \(the `ui` skill's edges: one, several, capped, none; L246\); the main session asks the user\. Once they've answered, the survey \(.*survey-feature\.md\) gets a line naming each id with `ruled by the user: "<their words>"`, as they typed them \(8 characters or more\), or at any length `ruled by the user: "<their words>" to "<the question they answered>"`, the question as the main session wrote it before their answer\. The edit goes through once that's written\.$/s;
 
   const marked = setUp();
   assert.match(edit(marked), HELD, "the marked finding holds the edit, the `[recheck]` one doesn't");
@@ -2152,6 +2414,10 @@ test("survey-gate: a `[the user's]` finding holds the build until the user rules
   assert.match(edit(setUp({ survey: `Plan review: F10 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling on F10 isn't F1's");
   assert.match(edit(setUp({ survey: `Plan review: F1 taken. F2 ruled by the user: "${RULING}"\n`, said: RULING })), HELD, "a ruling after F2 on F1's line is F2's alone (round 1's F9)");
   assert.match(edit(setUp({ survey: `Plan review: F1 ruled by the user: "keep"\n`, said: "keep" })), HELD, "the words are 8 characters or more");
+  // or any length beside the question they answered (L250)
+  const ASKED = 'F1 ruled by the user: "Yep" to "keep the "old" price for now?"';
+  assert.equal(edit(setUp({ survey: `Plan review: ${ASKED}\n`, said: [{ asked: 'F1 is yours: keep the "old" price for now?' }, "Yep"] })), null, "a short answer to the question");
+  assert.match(edit(setUp({ survey: `Plan review: ${ASKED}\n`, said: [{ asked: "Merge it?" }, "Yep"] })), UNHEARD, "a short answer to another question");
   assert.equal(edit(setUp({ survey: `Plan review: F1 ruled by the user: "${RULING}"\n`, said: `ok, ${RULING}, thanks` })), null, "the survey's line, in their words");
   assert.equal(
     edit(setUp({ plan: `F1. [the user's] the price rule — a.ts\n## Previous findings\n- F1 [the user's] the price rule → ruled by the user: "${RULING}"\n`, said: RULING })),
@@ -2193,6 +2459,52 @@ test("survey-gate: a change a person sees waits for its design review", () => {
   assert.equal(edit("none: a hook's internals"), null, "no reader, with why");
   assert.equal(edit(undefined), null, "a survey from before L226");
   assert.equal(lib.seenBy("Seen by:   Jen, on the Bill\n"), "Jen, on the Bill");
+});
+
+// L249: a shell command's writes wait as an edit's do (a builder's `cp`
+// and `sed -i` while its edits were held, 2026-12-04); a command that
+// only names a path, runs a test, or writes outside the checkout, in its
+// git dir or to an ignored file, goes through
+test("survey-gate: a shell command's writes wait as an edit's", () => {
+  const { repo } = scratchRepo();
+  writeFileSync(join(repo, ".gitignore"), "*.log\n");
+  const scratch = scratchDir();
+  const run = (command, cwd = repo) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const held = (file, how) => new RegExp(`^Before this command, which writes ${file} \\(${how}\\), there is no survey for feature: `);
+  assert.match(run(`cp ${join(scratch, "x")} c.txt`), held("c\\.txt", "`cp`"));
+  assert.match(run("sed -i s/b/c/ b.txt"), held("b\\.txt", "`sed`"));
+  assert.match(run("echo x > b.txt"), held("b\\.txt", "`> b\\.txt`"));
+  assert.match(run(`cd ${scratch} && echo x >> ${join(repo, "b.txt")}`), held("b\\.txt", "`>> .*`"));
+  assert.match(run("node - <<'EOF'\nrequire('fs').writeFileSync('b.txt', 'x');\nEOF"), held("b\\.txt", "`node`'s program"));
+  assert.match(run(`S=${repo}; touch $S/src.ts`), held("src\\.ts", "`touch`"));
+  assert.match(run("rm b.txt"), held("b\\.txt", "`rm`"));
+  for (const command of [
+    "pnpm test",
+    "node --test 'home/.claude/hooks/*.test.mjs'",
+    "node build.mjs b.txt",
+    "git add b.txt",
+    "git commit -qm x",
+    "cat b.txt > /dev/null",
+    `echo x > ${join(scratch, "y")}`,
+    `mkdir -p ${join(scratch, "a")}`,
+    "echo x > out.log",
+    `echo x > ${join(repo, ".git/claude/note.md")}`,
+    "sed -i s/b/c/ missing.txt",
+    "rm -rf node_modules",
+    "sed -n 1,5p b.txt",
+    // a module's name isn't a file, nor is a path in a variable this can't read
+    "node - b.txt <<'EOF'\nconst fs=require('fs');const p=process.argv[2];fs.writeFileSync(p,'x');\nEOF",
+    `A=$S/x; echo x > $A/b.txt`,
+  ])
+    assert.equal(run(command), null, command);
+  // once the survey and its plan review are in, the same write goes through
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  assert.equal(run("sed -i s/b/c/ b.txt"), null);
 });
 
 // L210: at stakes, edits wait for the critical plan pass of the survey's
@@ -2276,9 +2588,9 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
   );
 });
 
-// a shell command's checkout is where its last cd leaves it, a cd in quoted
+// a shell command's checkout is where its cds leave it, a cd in quoted
 // text not counting; an edit's, its file's
-test("cwdFor: a command's last cd, an edit's file", () => {
+test("cwdFor: where a command's cds leave it, an edit's file", () => {
   const { repo } = scratchRepo();
   const outside = scratchDir();
   const bash = (command) => cwdFor({ tool_input: { command }, cwd: outside });
@@ -2290,6 +2602,13 @@ test("cwdFor: a command's last cd, an edit's file", () => {
   assert.equal(bash(`cd ${repo}; echo "$(cd /tmp)" && git status`), repo);
   assert.equal(bash(`cd ${repo}; diff <(cd /tmp && ls) b`), repo);
   assert.equal(bash(`cd '${repo}' && git status`), repo);
+  // every cd in turn, each from the one before; a closed subshell's left
+  // behind (L243: `cd <repo> && cd web` read as ./web from the session's)
+  mkdirSync(join(repo, "sub"), { recursive: true });
+  assert.equal(bash(`cd ${repo} && cd sub && ls`), join(repo, "sub"));
+  assert.equal(bash(`cd ${repo} && (cd /tmp && ls) && git status`), repo);
+  assert.equal(bash(`cd ${repo} && (cd sub && git status`), join(repo, "sub"), "a subshell still open");
+  assert.equal(bash(`cd ${repo}; cd ..; cd ${basename(repo)}/sub`), join(repo, "sub"));
   assert.equal(cwdFor({ tool_input: { file_path: join(repo, "b.txt") }, cwd: outside }), repo);
 });
 
@@ -4009,6 +4328,57 @@ describe("usage", () => {
     assert.match(week(["--record", "p1,nobody"]).stdout, /^No steps recorded for agent p1 or nobody\.$/m);
   });
 
+  // L242: a0dbad62f7edaa25e built #606 in one worktree, then planned #610
+  // in another, and #606's record counted both
+  test("--week and --record: a builder that went on to a second PR in another worktree counts each PR's work apart", () => {
+    const { gh, home } = scratch();
+    const t = (minute) => Date.now() - (60 - minute) * 60_000;
+    const w1 = { checkout: "repo-one" };
+    const w2 = { checkout: "repo-two" };
+    const rows = [
+      { kind: "agent", at: now, session: "s1", agent: "b1", parent: null, type: "builder" },
+      { kind: "agent", at: now, session: "s1", agent: "r1", parent: "b1", type: "change-reviewer" },
+      { kind: "agent", at: now, session: "s1", agent: "r2", parent: "b1", type: "change-reviewer" },
+      { kind: "steps", at: now, session: "s1", agent: "b1", from: t(0), to: t(50), cost: 680, happened: [
+        // before it named a worktree: in both
+        { what: "skill", at: t(0), name: "change" },
+        { what: "work", at: t(0), cost: 100, ...w1 },
+        { what: "commit", at: t(5), sha: "aaaaaaa", answers: [], cost: 50, ...w1 },
+        { what: "review", at: t(10), reviewer: "change-reviewer", look: "diff", round: 1, agent: "r1", ms: 5 * 60_000, ...w1 },
+        { what: "commit", at: t(20), sha: "aaaaaab", answers: ["F1"], cost: 30, ...w1 },
+        { what: "pr", at: t(21), action: "create", number: 7, repo: "o/a", ...w1 },
+        { what: "work", at: t(30), cost: 400, ...w2 },
+        { what: "review", at: t(40), reviewer: "change-reviewer", look: "diff", round: 2, agent: "r2", ms: 5 * 60_000, ...w2 },
+        { what: "commit", at: t(45), sha: "ccccccc", answers: ["F3"], cost: 100, ...w2 },
+        { what: "pr", at: t(50), action: "create", number: 8, repo: "o/a", ...w2 },
+        { what: "turned down", at: t(50), about: "x", ...w2 },
+      ] },
+      { kind: "steps", at: now, session: "s1", agent: "r1", from: t(10), to: t(15), cost: 40, happened: [] },
+      { kind: "steps", at: now, session: "s1", agent: "r2", from: t(40), to: t(45), cost: 60, happened: [] },
+    ];
+    mkdirSync(join(home, ".claude/usage"), { recursive: true });
+    appendFileSync(join(home, ".claude/usage/ledger.jsonl"), rows.map((row) => JSON.stringify(row) + "\n").join(""));
+    const prs = `'[{"repository":{"nameWithOwner":"o/a"}},{"repository":{"nameWithOwner":"o/a"}}]'`;
+    const week = gh(`if [ "$1" = search ]; then echo ${prs}; elif [ "$3" = 7 ]; then echo '{"commits":[{"oid":"aaaaaaa0"},{"oid":"aaaaaab0"}]}'; else echo '{"commits":[{"oid":"ccccccc0"}]}'; fi`);
+    // #7 of b1's repo-one items (180) and r1 (40): 30 after its review, 14%; #8 of
+    // its repo-two items (500) and r2 (60): 100 after, 18%. Each one late catch,
+    // and #8 the turn-down; counted whole, each PR would hold both's
+    const ran = week(["--week", "--since", day(-6)]);
+    assert.equal(ran.status, 0, ran.stderr);
+    const cells = Object.fromEntries(ran.stdout.split("\n").map((line) => line.trim().split(/\s{2,}/)).filter((cells) => cells.length === 3).map(([name, ...rest]) => [name, rest]));
+    assert.deepEqual(cells["share of their cost after it, median"], ["18%", "-"]);
+    assert.deepEqual(cells["late catches each, mean"], ["1.0", "-"]);
+    assert.deepEqual(cells["gate turn-downs each, mean"], ["0.5", "-"]);
+    // the record of one worktree: its items, the one before any, and only the agents it started
+    const record = JSON.parse(week(["--record", "b1", "--worktree", "repo-one"]).stdout);
+    assert.deepEqual(record.churn, { cost: 220, firstLook: 40 / 220, after: 30 / 220, lateCatches: 1, turnedDown: 0, atStakes: false });
+    assert.equal(record.cost, 180);
+    assert.deepEqual(record.happened.map((item) => item.what), ["skill", "work", "commit", "review", "commit", "pr"]);
+    assert.deepEqual(record.below.map((below) => below.agent), ["r1"]);
+    // with none named, the whole agent, as before
+    assert.equal(JSON.parse(week(["--record", "b1"]).stdout).below.length, 2);
+  });
+
   // its CLI runs only as the main module (repeats.mjs imports it), and
   // agents run it through ~/.claude/hooks, a symlink to the hooks folder,
   // where a guard on argv[1] once ran nothing (.dotfiles#65)
@@ -4085,7 +4455,7 @@ describe("usage", () => {
         { kind: "session", at, session: "s1", cwd: repo },
         // the change in two phases (the change skill, Phases): b0 built it, b1's agent opened the PR
         { kind: "agent", at, session: "s1", agent: "b0", parent: null, type: "builder", cwd: repo },
-        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"] }] },
+        { kind: "steps", at, session: "s1", agent: "b0", from: Date.now() - 60_000, cost: 1, happened: [{ what: "commit", at: Date.now() - 60_000, sha: "abc1234", answers: ["F1"], checkout: "wt7" }] },
         { kind: "agent", at, session: "s1", agent: "b1", parent: null, type: "builder", cwd: repo },
         { kind: "steps", at, session: "s1", agent: "b1", from: Date.now() - 30_000, cost: 1, happened: [] },
         { kind: "agent", at, session: "s1", agent: "b2", parent: "b1", type: "general-purpose", cwd: repo },
@@ -4119,6 +4489,8 @@ describe("usage", () => {
         title: "T",
         closedAt: "2026-12-02T10:00:00Z",
         agents: ["b0", "b1"],
+        // the worktree its commit was made in (L242), which the reviewer's --record takes
+        checkouts: ["wt7"],
         branch: "b7",
         project: basename(repo),
         files: join(repo, ".git/worktrees/wt7/claude"),
@@ -4144,7 +4516,7 @@ describe("usage", () => {
     assert.equal(prompt({ agent_id: "x" }), "");
     assert.equal(prompt({ prompt: "<task-notification><task-id>zz</task-id></task-notification>" }), "");
     const said = prompt();
-    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time.* and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed\.$/);
+    assert.match(said, /^1 merged PR due a process review .*\n- o\/r#7, "T", merged 2026-12-02: its 2 phases' agents b0,b1, built in worktree wt7, project .*, report to .*o-r-7\.md\nStart a process-reviewer agent for each, at most two at a time.* and each lead the report's Not followed lists, with the size and reason it gives there, so the user says whether one is followed\.$/);
     // the user's call of 2026-12-02: the next message, in this session or another, hears nothing new
     assert.equal(prompt(), "");
     assert.equal(prompt({ session_id: "s10" }), "");
@@ -4301,7 +4673,7 @@ describe("usage", () => {
     const { run } = scratch();
     const typo = run(["--sinse", "2026-11-10"]);
     assert.equal(typo.status, 1);
-    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
+    assert.match(typo.stderr, /^usage: .*'--sinse'.*\nUsage: node ~\/\.claude\/hooks\/usage\.mjs \[--agent <id>\] \[--record <id>\[,<id>…\] \[--worktree <name>\[,<name>…\]\]\] \[--week\] \[--since <YYYY-MM-DD>\] \[--restep \[<id>…\]\] \[--due\]$/m);
     assert.equal(run(["--since", "11/10"]).status, 1);
     // a stray word, as a forgotten --since leaves, runs nothing either: only --restep takes ids
     const stray = run(["--week", "2026-11-10"]);
@@ -4801,6 +5173,42 @@ describe("steps", () => {
     const watch = happened.find((item) => item.what === "ci" && item.result === "passed");
     assert.equal(watch.ms, 6 * 60000);
     assert.equal(happened.find((item) => item.what === "wait").ms, 6 * 60000);
+  });
+
+  // L242: one builder, two PRs, each in a worktree of its own (a0dbad62f7edaa25e: #606, then #610)
+  test("profileOf: each item in the worktree its call ran in, a call naming none leaving it where it was", () => {
+    const bash = (command) => ["Bash", { command }];
+    const said = (id, minute, content) => ({ type: "user", timestamp: at(minute), message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+    const { happened } = steps.profileOf(
+      [
+        ...step("m1", 1, 100, [["Skill", { skill: "change" }]]),
+        ...step("m2", 2, 100, [bash("cd /r && git worktree add ../r-one -b one origin/main")]),
+        ...step("m3", 3, 100, [bash('cd /h/r-one && git commit -q -m "Change: x"')]),
+        said("m3-0", 3, "[one 1111111] Change: x"),
+        ...step("m4", 4, 100, [["Agent", { subagent_type: "change-reviewer", prompt: "Mode: round 1. Repo root /h/r-one, output /r/.git/worktrees/r-one/claude/review-one.md" }]]),
+        // the main checkout, read: still in r-one
+        ...step("m5", 5, 100, [["Read", { file_path: "/r/docs/x.md" }], bash("cd /r && git log -1")]),
+        ...step("m6", 6, 100, [bash("cd /r && git worktree add -b two /h/r-two origin/main")]),
+        // its cd leaves it in r-two, whatever else the command names
+        ...step("m7", 7, 100, [bash('cd /h/r-two/packages && git diff --stat ../../r-one && git commit -q -m "Change: y"')]),
+        said("m7-0", 7, "[two 2222222] Change: y"),
+        { type: "system", subtype: "compact_boundary", timestamp: at(8), compactMetadata: { durationMs: 1000 } },
+        ...step("m8", 9, 100),
+      ],
+      cost,
+    );
+    const where = happened.filter((item) => item.what !== "work").map((item) => [item.what, item.sha ?? item.reviewer ?? item.name ?? "", item.checkout]);
+    assert.deepEqual(where, [
+      ["skill", "change", undefined],
+      ["commit", "1111111", "r-one"],
+      ["review", "change-reviewer", "r-one"],
+      ["commit", "2222222", "r-two"],
+      ["compaction", "", "r-two"],
+    ]);
+    // the work between is each worktree's, a stretch never across two
+    const works = happened.filter((item) => item.what === "work").map((item) => item.checkout);
+    assert.deepEqual([...new Set(works)], [undefined, "r-one", "r-two"]);
+    assert.deepEqual(steps.worktreesOf([{ calls: [{ input: { command: "git -C /r worktree add --detach /h/r-three HEAD" } }] }]), ["r-three"]);
   });
 
   // recheck 2 F29: a round's brief names the other reviews too, which may

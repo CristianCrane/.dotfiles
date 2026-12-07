@@ -23,4 +23,4 @@ As the global CLAUDE.md's "Writing for me" says:
 - the PR link and its checks, checked live
 - what changed for the person on each screen, each with an after-shot's path
 - each review finding and how it closed; a turn-down with its reason and the reviewer's word on it
-- anything that's the user's call, with what each answer would do
+- anything that's the user's call, with what each answer would do; for one on words a person reads, each answer shown drawn in every state the path map holds (one, several, capped, none), so the ruling covers the cases the code reaches (empire-cleaning #604: a ruling on two worded options missed a capped figure)

@@ -170,7 +170,7 @@ export const own = (path) => /\/\.git\/|^\/tmp\//.test(String(path));
 export const CHARS_PER_TOKEN = 2.7;
 
 // where a call's relative paths start: `cwd`, or the folder a Bash
-// command's last `cd` leaves (lib's dirOf)
+// command's `cd`s leave it in (lib's dirOf)
 const baseOf = (call, cwd) => {
   const command = call.name === "Bash" && String(call.input?.command ?? "");
   return command ? dirOf(command, masked(command), command.length, cwd) : cwd;
@@ -441,10 +441,10 @@ export const TURNED_DOWN = [
   [/holds the plan pass of /, "a second plan pass of the critical review on the same Design"],
   [/The change has a path map, .*: name it in the design review's prompt/s, "a design review briefed without the path map"],
   [/A critical plan pass's header records the Design it read/, "a critical plan pass's header without its Design"],
-  [/A critical plan pass reads the survey's Design as it is now/,"a critical plan pass that didn't name the Design it reads"],
   [/the critical-reviewer reads the survey's Design/, "an edit before the critical plan pass of the Design"],
   [/says a person sees this change \(Seen by: /, "an edit before the design's UX review"],
   [/harness-isolated worktree/, "an agent sent into an isolated worktree"],
+  [/is a builder past its plan review/, "a message to a builder past its plan review, its kind unnamed"],
   [/is owed a recheck/, "a recheck no fix was owed"],
   [/outside this agent's own scratch folder/, "a write outside its scratch folder"],
   [/`pgrep -f`\/`pkill -f` match/, "a `pgrep -f` or `pkill -f`"],
@@ -585,13 +585,14 @@ const answersOf = (subject) => [...new Set([...String(subject ?? "").matchAll(ne
 
 // what a turned-down call's retry looks like: the same gh pr step, a git
 // commit, the same command word; an edit of the same file; an agent of the same type
-const retryKey = (call) => {
+export const retryKey = (call) => {
   const input = call.input ?? {};
   if (call.name === "Bash") {
     const verb = call.pr?.find((one) => PR_STEPS.includes(one));
     if (verb) return `gh pr ${verb}`;
     if (call.commit) return "git commit";
-    return `$ ${String(input.command ?? "").replace(/^cd [^;&]+(;|&&)\s*/, "").trim().split(/\s+/)[0]}`;
+    // past every leading `cd` (`cd repo && cd web && pnpm …`: L243)
+    return `$ ${String(input.command ?? "").replace(/^(?:\s*cd [^;&]+(?:;|&&)\s*)+/, "").trim().split(/\s+/)[0]}`;
   }
   if (TOOLS.edits.includes(call.name)) return `edit ${input.file_path ?? input.notebook_path}`;
   if (call.name === "Agent") return `Agent ${input.subagent_type ?? "general-purpose"}`;
@@ -736,6 +737,36 @@ export const callsOf = (rows, cost) => {
   return { steps, moments, span };
 };
 
+// The linked worktrees an agent's calls name, by the folder name git keeps
+// each one's files under (`.git/worktrees/<name>`, where the `change`
+// skill's files live) or the folder a `git worktree add` makes: the
+// checkouts it can work in. A main checkout isn't one, as an agent only
+// reads there (survey-gate holds edits off the default branch)
+const WORKTREE = /\.git\/worktrees\/([\w.-]+?)(?=\/|$|[^\w.-]|\.(?!\w))/g;
+const callTexts = (call) => [call.input?.command, call.input?.file_path, call.input?.notebook_path, call.input?.path, call.input?.prompt].filter((text) => typeof text === "string");
+export const worktreesOf = (steps) => {
+  const names = new Set();
+  for (const call of steps.flatMap((step) => step.calls))
+    for (const text of callTexts(call)) {
+      for (const [, name] of text.matchAll(WORKTREE)) names.add(name);
+      for (const [, path] of text.matchAll(/\bgit\b[^\n;&|]*\bworktree\s+add\s+(?:(?:-[bB]|--reason)\s+\S+\s+|-\S+\s+)*["']?([^\s"';&|]+)/g)) names.add(basename(path));
+    }
+  return [...names];
+};
+
+// the worktree (of `names`) a call works in: a shell command's by the
+// folder its `cd`s leave, else the first a path in it or its prompt names
+// (an Agent's survey and repo root); undefined when it names none, so
+// the agent stays where it was
+export const checkoutIn = (call, names) => {
+  if (!names.length) return;
+  const named = new RegExp(String.raw`/(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?=/|$|[^\w.-]|\.(?!\w))`);
+  const command = call.name === "Bash" && typeof call.input?.command === "string" ? call.input.command : "";
+  const dir = command && dirOf(command, masked(command), command.length, "/");
+  const first = (text) => named.exec(text)?.[1];
+  return (dir ? first(dir) : undefined) ?? callTexts(call).map(first).find(Boolean);
+};
+
 // One agent's profile from its transcript's rows: its span, steps, time,
 // cost (by `cost`, a function of a message's token counts), single reads,
 // by kind of step, its stages' starts, and what happened.
@@ -769,8 +800,17 @@ export const profileOf = (rows, cost) => {
     Object.assign(item, { stage, from, cost: Math.round(spent), ms: Math.round(ms), steps: n, kinds: by });
     stretch = null;
   };
+  // the checkout the agent works in (checkoutIn), each item tagged with it,
+  // so one agent's two PRs are counted apart (L242)
+  const names = worktreesOf(steps);
+  let place;
+  // in place, as a commit's stretch and a turn-down's retry are put on later
+  const note = (item) => {
+    if (place) item.checkout = place;
+    happened.push(item);
+  };
   const work = () => {
-    const item = { what: "work", at: stretch.from, to: stretch.to };
+    const item = { what: "work", at: stretch.from, to: stretch.to, ...(stretch.checkout && { checkout: stretch.checkout }) };
     hold(item);
     happened.push(item);
   };
@@ -785,6 +825,7 @@ export const profileOf = (rows, cost) => {
     if (single(step)) singleReads++;
     let commit = null;
     for (const call of step.calls) {
+      place = checkoutIn(call, names) ?? place;
       const starts = !call.failed && stageAt(call, started);
       if (starts && !started.has(starts)) {
         started.set(starts, call.at);
@@ -793,7 +834,7 @@ export const profileOf = (rows, cost) => {
       const at = call.at;
       if (call.refused !== undefined) {
         const item = { what: "turned down", at, about: turnedDown(call.refused), tool: call.name, ...(HARNESS.test(call.refused) && { by: "harness" }) };
-        happened.push(item);
+        note(item);
         unretried.push([retryKey(call), item]);
         continue;
       }
@@ -802,16 +843,16 @@ export const profileOf = (rows, cost) => {
       unretried = unretried.filter(([, item]) => item.retried === undefined);
       const command = call.name === "Bash" ? String(call.input?.command ?? "") : "";
       if (call.test) {
-        happened.push({ what: "tests", at, passed: testsPassed(call, command), ms: ended(call) });
+        note({ what: "tests", at, passed: testsPassed(call, command), ms: ended(call) });
       }
       if (call.ci) {
         const result = ciResult(call, command);
         if (result === "failed") ciFailed = true;
         if (result === "passed") ciFailed = false;
-        happened.push({ what: "ci", at, result, ms: ended(call) });
+        note({ what: "ci", at, result, ms: ended(call) });
       }
       if (call.failed) {
-        if (call.name !== "Bash" && call.name !== "Agent") happened.push({ what: "slip", at, tool: call.name, about: firstSentence(call.text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, "")) });
+        if (call.name !== "Bash" && call.name !== "Agent") note({ what: "slip", at, tool: call.name, about: firstSentence(call.text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, "")) });
         continue;
       }
       const type = call.name === "Agent" ? (call.input?.subagent_type ?? "general-purpose") : undefined;
@@ -825,9 +866,9 @@ export const profileOf = (rows, cost) => {
           committed = false;
         }
         const round = ["plan", "paths", "design"].includes(look) ? {} : { round: rounds };
-        happened.push({ what: "review", at, reviewer: type, look, ...round, ...agent, ms: ended(call) });
-      } else if (type) happened.push({ what: "agent", at, type, ...agent, ms: ended(call) });
-      if (call.name === "Skill") happened.push({ what: "skill", at, name: call.input?.skill ?? null });
+        note({ what: "review", at, reviewer: type, look, ...round, ...agent, ms: ended(call) });
+      } else if (type) note({ what: "agent", at, type, ...agent, ms: ended(call) });
+      if (call.name === "Skill") note({ what: "skill", at, name: call.input?.skill ?? null });
       if (!command) continue;
       const hidden = masked(command);
       // a sha seen before is a commit made earlier (by this agent, or one a
@@ -838,14 +879,14 @@ export const profileOf = (rows, cost) => {
         if (seen) shas.add(seen);
         committed = true;
         commit = { what: "commit", at, ...made, answers: answersOf(made.subject), ...(ciFailed && { ciRed: true }) };
-        happened.push(commit);
+        note(commit);
       }
-      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) happened.push({ what: "signal", at, kind, id });
+      for (const [, kind, id] of (call.text ?? "").matchAll(/^captured (\w+) signal (\w+)/gm)) note({ what: "signal", at, kind, id });
       for (const [match, action] of hidden.matchAll(PR_ANY)) {
         if (!PR_STEPS.includes(action)) continue;
         const made = action === "create" ? /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(call.text ?? "") : null;
         const number = action === "create" ? made?.[2] : /^\s*(\d+)\b/.exec(command.slice(hidden.indexOf(match) + match.length))?.[1];
-        happened.push({ what: "pr", at, action, number: number ? Number(number) : null, ...(made && { repo: made[1] }) });
+        note({ what: "pr", at, action, number: number ? Number(number) : null, ...(made && { repo: made[1] }) });
       }
     }
     // what the context holds, by the kind of step that put it there; the
@@ -897,9 +938,9 @@ export const profileOf = (rows, cost) => {
       own.calls++;
       own.toolMs += call.ms ?? 0;
     }
-    // the step goes whole to the work it's part of: a new stage closes the last stretch
-    if (stretch && stretch.stage !== stage) work();
-    stretch ??= { stage, from: step.at, to: step.at, cost: 0, ms: 0, steps: 0, kinds: {} };
+    // the step goes whole to the work it's part of: a new stage or checkout closes the last stretch
+    if (stretch && (stretch.stage !== stage || stretch.checkout !== place)) work();
+    stretch ??= { stage, from: step.at, to: step.at, cost: 0, ms: 0, steps: 0, kinds: {}, checkout: place };
     stretch.cost += step.reread + step.output;
     stretch.ms += step.modelMs + toolMs;
     stretch.steps++;
@@ -910,6 +951,12 @@ export const profileOf = (rows, cost) => {
   if (stretch) work();
   const starts = Object.fromEntries(started);
   for (const item of [...happened, ...moments]) item.stage ??= stageOf(starts, item.at);
+  // a compaction, message or wait is in the checkout the work before it was
+  let last;
+  for (const item of [...happened, ...moments].sort((a, b) => a.at - b.at)) {
+    if (happened.includes(item)) last = item.checkout;
+    else if (last) item.checkout = last;
+  }
   const { steps: count, modelMs, toolMs, cost: spent } = total;
   return {
     ...span,

@@ -10,8 +10,17 @@
 // prototypeBranch) go through, but for a review file, which only its
 // reviewer writes: its header holds the passes agent-gate counts and the
 // file count the build's size cap reads (lib's passOf).
-import { existsSync, readFileSync } from "node:fs";
-import { beforeEdit, cwdFor, deny, hook, inGitDir, reviewFiles, step, workOf } from "./lib.mjs";
+// A shell command's writes wait the same way (L249: a builder's `cp` and
+// `sed -i` while its edits were held, 2026-12-04): each path readers'
+// editsBy reads it surely writes, in a checkout, outside its git dir and
+// not ignored, goes through beforeEdit. The scratch folder is in no
+// checkout. What editsBy can't read (a path in a variable it can't
+// resolve, one a program builds, a word another command only names) stays
+// change-check's nudge.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, relative } from "node:path";
+import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, reviewFiles, step, topOf, workOf } from "./lib.mjs";
+import { editsBy } from "./readers.mjs";
 
 // the file's text once this edit is made: Write's content, or Edit's and
 // MultiEdit's replacements applied to the file as it is
@@ -23,7 +32,37 @@ const after = (path, { content, old_string, new_string, replace_all, edits }) =>
   return text;
 };
 
+// why a shell command is turned down, if it is: the first path it writes
+// that an edit there would wait on
+const shellHeld = (command, input) => {
+  const seen = new Set();
+  for (const one of editsBy(command, input.cwd)) {
+    if (seen.has(one.path)) continue;
+    seen.add(one.path);
+    let at = one.path;
+    while (!existsSync(at)) at = dirname(at);
+    const dir = statSync(at).isDirectory() ? at : dirname(at);
+    let work, top;
+    try {
+      if (inGitDir(dir, one.path) || ignored(dir, one.path)) continue;
+      top = topOf(dir);
+      work = workOf(dir, input);
+    } catch {
+      continue;
+    }
+    if (!work) continue;
+    const { missing, branchFirst } = beforeEdit(dir, work, input, { path: one.path });
+    if (!missing) continue;
+    const how = one.kind === "redirect" ? `\`${one.raw}\`` : one.kind === "program" ? `\`${one.name}\`'s program` : `\`${one.name}\``;
+    const what = `writes ${relative(top, one.path)} (${how})`;
+    if (branchFirst) return deny(`This command is turned down: it ${what}, and ${missing}.`);
+    return deny(`Before this command, which ${what}, ${missing}. A shell write waits as an edit does; it goes through once that's written, and a command that writes nothing in the checkout (a test run, \`git add\`, your scratch folder) isn't held.`);
+  }
+};
+
 hook((input) => {
+  const command = input.tool_input?.command;
+  if (typeof command === "string") return shellHeld(command, input);
   const path = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
   if (!path) return;
   const cwd = cwdFor(input);
