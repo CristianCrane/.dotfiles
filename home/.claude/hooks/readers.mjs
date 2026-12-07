@@ -214,6 +214,16 @@ const WRAPPERS = {
   env: (words) => (words[0].startsWith("-") ? null : words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))))),
   // the shell's own, which runs its words in place of the shell
   exec: (words) => after(words, ["-a"]),
+  // `nix shell <pkgs> -c <command>` (and `nix develop`) runs the words after
+  // its -c, as this machine tries a package (the global CLAUDE.md); any other
+  // nix command is read as nix itself. nix-shell's --run and --command take
+  // a shell's text, which this doesn't read (critical review, recheck 2's
+  // polish)
+  nix: (words) => {
+    const at = words.findIndex((word) => word === "-c" || word === "--command");
+    return at >= 0 && words.slice(0, at).some((word) => word === "shell" || word === "develop") && words.slice(at + 1);
+  },
+  "nix-shell": (words) => (has(words, "--run", "--command") ? null : false),
 };
 
 // commands that run the command in their words in a way this doesn't read
@@ -341,10 +351,18 @@ export const walk = (command) => {
 // the command one simple command runs, past a loop's or branch's keywords,
 // IFS= and the wrappers that run the command in their words (`command`,
 // `time`, `nice`, `timeout`, `xargs`)
+// a command's name as the shell finds it: a backslash only quotes the
+// letter after it (bash runs `\rm` and `r\m` as rm), and a full path names
+// the same command as its last part (`/bin/rm`, `/usr/bin/sed`; critical
+// review, recheck 2's polish). Not a name with a `$` or the walk's mask,
+// which nameless says it can't read
+const commandName = (word) => (/\$|_{3,}/.test(word) ? word : word.replace(/\\(.)/g, "$1").replace(/^\/(?:[^/]+\/)*/, ""));
 export const unwrapped = (words) => {
   while (KEYWORD.test(words[0])) words = words.slice(1);
   // IFS= only says how `read` splits
   while (/^IFS=/.test(words[0]) && words.length > 1) words = words.slice(1);
+  const at = words.findIndex((word) => !/^\w+=/.test(word));
+  if (at >= 0) words = words.with(at, commandName(words[at]));
   const [name, ...args] = words;
   const inner = WRAPPERS[name] && args.length ? WRAPPERS[name](args) : null;
   return inner ? unwrapped(inner) : words;
@@ -741,17 +759,40 @@ const because = (why, way = {}) => ({ why, ...way });
 const runsLost = (name, dir) =>
   /\$\((pushd|popd)\)/.test(dir) ? because(`\`${name}\` runs after a \`${dir.match(/\$\((pushd|popd)\)/)[1]}\`, which this doesn't follow`, { way: "moved" }) : because(`\`${name}\` runs in a folder this can't read`, { way: "lost" });
 // a command run by a wrapper runsUnread names: the same command alone is
-// one this reads (U16, U17); a wrapper that moves to a folder first (`env
-// -C`, `sudo -D`) is run as a `cd` to it, then the command (U19)
-const MOVES = { env: /^(?:-C|--chdir)/, sudo: /^(?:-D|--chdir)/ };
-const unwrappedBy = (name, args) => because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, moves: args.some((word) => MOVES[name]?.test(word) ?? false) });
+// one this reads (U16, U17). One that may run it in another folder (`env
+// -C`, `sudo -D`, `su -`, `nsenter -w`) is run as a `cd` there, then the
+// command (U19), and one that runs it in another root (`chroot`, `unshare
+// -R`, `nsenter -r`), which no `cd` stands in for, by its paths in full
+// (change review F15). Each may, unless it's one that never moves, or
+// every option before its command is one STAYS names, read word by word
+// (a cluster, `-iC/tmp`, is none of them)
+const NEVER_MOVES = new Set(["flock", "stdbuf", "ionice", "nix-shell"]);
+const STAYS = {
+  env: { flags: ["-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "-"], valued: ["-u", "--unset"] },
+  sudo: { flags: ["-n", "--non-interactive", "-E", "--preserve-env", "-H", "--set-home", "-k", "-S", "--stdin", "-b", "--background"], valued: ["-u", "--user", "-g", "--group", "-p", "--prompt"] },
+  doas: { flags: ["-n"], valued: ["-u"] },
+};
+const ROOTS = { chroot: /^/, unshare: /^(?:-R|--root)/, nsenter: /^(?:-r|--root)/ };
+const staysPut = (name, args) => {
+  if (NEVER_MOVES.has(name)) return true;
+  const stays = STAYS[name];
+  if (!stays) return false;
+  for (let at = 0; at < args.length; at++) {
+    if (stays.valued.includes(args[at])) at++;
+    else if (!stays.flags.includes(args[at]) && !(name === "env" && /^\w+=/.test(args[at]))) return !args[at].startsWith("-");
+  }
+  return true;
+};
+const unwrappedBy = (name, args) =>
+  because(`this doesn't read the command \`${name}\` runs`, { way: "unwrapped", wrapper: name, rooted: args.some((word) => ROOTS[name]?.test(word) ?? false), moves: !staysPut(name, args) });
 // a write held for how it's run, not for what it names: run that way
 // again, this reads it, so that is its way through, and the scratch
 // folder isn't (U16 to U18)
 export const rerun = ({ way }) => way === "unwrapped" || way === "moved";
 const CD_FULL = "go to the folder with `cd` and a path written out in full";
-export const namePaths = ({ way, wrapper, moves }) =>
-  way === "unwrapped" ? `${moves ? `${CD_FULL}, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
+export const namePaths = ({ way, wrapper, moves, rooted }) =>
+  way === "unwrapped" && rooted ? `run that command without \`${wrapper}\`, each path it writes named in full as it sits outside the new root, where this can read it`
+  : way === "unwrapped" ? `${moves ? `${CD_FULL}, then ` : ""}run that command without \`${wrapper}\`, where this can read it`
   : way === "moved" ? `${CD_FULL}, where this can follow it`
   : way === "lost" ? "name each path it writes from / (a full path), or go to the folder by a path written out in full"
   : NAME_PATHS;
@@ -922,9 +963,12 @@ const editedFiles = (name, args) => {
 // `unseen`). A glob is read, as its folder (pathIn)
 // a command whose name is in a variable or a substitution, or is a file
 // find hands it (`{}`), runs a program this can't name (critical review C27),
-// said by the part that hides it (ux review U12)
-const nameless = (name) =>
-  because(`the command's name ${name.includes("$") ? `is in a variable (\`${name}\`)` : name.includes("{}") ? "is the file `find` hands it (`{}`)" : "is built by a command substitution"}, which this can't read`, { nameless: true });
+// said by the part that hides it (ux review U12): the variable as typed,
+// never the walk's mask for a substitution beside it (critical review C45)
+const nameless = (name) => {
+  const variable = name.match(/\$\{?\w+\}?/)?.[0];
+  return because(`the command's name ${variable ? `is in a variable (\`${variable}\`)` : name.includes("{}") ? "is the file `find` hands it (`{}`)" : "is built by a command substitution"}, which this can't read`, { nameless: true });
+};
 const BACKTICK = "a backtick this can't read";
 const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   if (backtick) return because(BACKTICK);
@@ -968,13 +1012,13 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
 const targets = (name, args) => {
   const words = args.filter((word) => !/^-[^=]*$/.test(word));
   // they take options after their operands too (`rsync -a x/ <dir>/
-  // --exclude=.git`, `-e ssh`), so with one there every word is read
-  // (critical review C43)
-  if (/^(?:rsync|scp)$/.test(name) && !args.some((word) => word.startsWith("--remove-source"))) {
-    const first = args.findIndex((word) => !word.startsWith("-"));
-    return args.slice(first + 1).some((word) => word.startsWith("-")) ? words : words.slice(-1);
-  }
-  if (!/^(?:cp|ln)$/.test(name)) return words;
+  // --exclude=.git`, `-e ssh`, `cp -b x <dir>/c --suffix .bak`), so with
+  // one there every word is read (critical review C43, and recheck 2's
+  // polish)
+  if (!/^(?:cp|ln|rsync|scp)$/.test(name)) return words;
+  const first = args.findIndex((word) => !word.startsWith("-"));
+  if (first >= 0 && args.slice(first + 1).some((word) => word.startsWith("-") && word !== "--")) return words;
+  if (/^(?:rsync|scp)$/.test(name)) return args.some((word) => word.startsWith("--remove-source")) ? words : words.slice(-1);
   const operands = [];
   let target;
   for (let at = 0; at < args.length; at++) {

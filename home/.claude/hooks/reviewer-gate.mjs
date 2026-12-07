@@ -54,7 +54,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { cantRead, CLOSINGS, deny, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
+import { cantRead, CLOSINGS, deny, DESIGN, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
 import { expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
@@ -115,7 +115,7 @@ const criticalHeader = (path, input) => {
   const file = resolve(path);
   if (!/^critical-review-.+\.md$/.test(basename(file))) return;
   const head = String(written(file, input) ?? "").split("\n", 1)[0];
-  if (!/,\s*plan\b/.test(head) || /\bdesign [0-9a-f]{7}\b/.test(head)) return;
+  if (!/,\s*plan\b/.test(head) || DESIGN.test(head)) return;
   const survey = join(dirname(file), basename(file).replace(/^critical-review-/, "survey-"));
   const design = existsSync(survey) ? designOf(readFileSync(survey, "utf8")) : "<the hash in your prompt>";
   return `A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line (\`# Critical review: <branch> @ <short sha>, plan, design ${design}, <n> to recheck\`), as critical-reviewer.md's Output says. The edit gate and the next plan pass read it.`;

@@ -1757,6 +1757,8 @@ test("reviewer-gate: the critical-reviewer runs things only in its own copy", ()
   const NO_DESIGN = new RegExp(`^A critical plan pass's header records the Design it read: put \`design ${design}\` in its first line`);
   assert.match(run({ file_path: review, content: "# Critical review: feature @ abc1234, plan, 1 to recheck\n" }), NO_DESIGN);
   assert.equal(run({ file_path: review, content: `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n` }), "");
+  // at any length from 7, as lib's passOf reads it (change review F16)
+  assert.equal(run({ file_path: review, content: `# Critical review: feature @ abc1234, plan, design ${design}0123, 1 to recheck\n` }), "");
   assert.equal(run({ file_path: review, content: "# Critical review: feature @ abc1234, diff, 1 to recheck\n" }), "", "a diff pass names no design");
   writeFileSync(review, `# Critical review: feature @ abc1234, plan, design ${design}, 1 to recheck\n## Findings\n`);
   assert.match(run({ file_path: review, old_string: `, design ${design}`, new_string: "" }), NO_DESIGN, "an Edit that drops it");
@@ -7002,6 +7004,9 @@ test("survey-gate: rsync's options after its operands don't hide its target (#89
       ["scratch", `rsync -a x/ ${repo}/ --exclude=.git`],
       ["scratch", `rsync -a x/ ${repo}/ -e ssh`],
       ["scratch", `scp x/a ${repo}/ -P 22`],
+      // cp and ln too (recheck 2's polish)
+      ["scratch", `cp -b x/a ${repo}/b.txt --suffix .bak`],
+      ["scratch", `ln -sf x/a ${repo}/b.txt --backup`],
     ];
   });
   assert.deepEqual(through, [], "went through before the survey");
@@ -7038,10 +7043,69 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
     [`env -C ${repo} rm -f b.txt`, repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
     // xargs' input comes first, as no way of running it reads that (U20)
     ["git ls-files | xargs sudo rm -f", repo, "`xargs sudo` gets its paths from its input, which this can't read", "run it from your scratch folder if it writes only there"],
+    // one that may move unless each option is one known to stay put, a
+    // cluster too (change review F15)
+    ["env -iC/tmp rm -f b.txt", repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
+    ["sudo -nD/tmp rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "go to the folder with `cd` and a path written out in full, then run that command without `sudo`, where this can read it"],
+    ["nsenter -w/tmp rm -f b.txt", repo, "this doesn't read the command `nsenter` runs", "go to the folder with `cd` and a path written out in full, then run that command without `nsenter`, where this can read it"],
+    ["runuser -l x -c 'rm -f b.txt'", repo, "this doesn't read the command `runuser` runs", "go to the folder with `cd` and a path written out in full, then run that command without `runuser`, where this can read it"],
+    ["sudo -u root rm -f b.txt", repo, "this doesn't read the command `sudo` runs", "run that command without `sudo`, where this can read it"],
+    ["env -i rm -f b.txt", repo, "this doesn't read the command `env` runs", "run that command without `env`, where this can read it"],
+    // and one in another root, which no `cd` stands in for
+    ["chroot /mnt rm -f b.txt", repo, "this doesn't read the command `chroot` runs", "run that command without `chroot`, each path it writes named in full as it sits outside the new root, where this can read it"],
+    ["unshare -R /mnt rm -f b.txt", repo, "this doesn't read the command `unshare` runs", "run that command without `unshare`, each path it writes named in full as it sits outside the new root, where this can read it"],
   ]) {
     const said = hold(command, cwd);
     assert.ok(said.endsWith(`: ${why}, so it waits as an edit does, and goes through once that's done; or ${way}.`), `${command}: ${said}`);
   }
   const named = hold(`sudo -D ${repo} rm -f b.txt`, scratch);
   assert.ok(named.includes(`this doesn't read the command \`sudo\` runs. If it doesn't change ${repo}, go to the folder with \`cd\` and a path written out in full, then run that command without \`sudo\`, where this can read it. If it does, `), named);
+});
+
+// critical review C45 (recheck 2): the nameless reason quotes the command's
+// name as typed, never the walk's mask for a substitution in it
+test("survey-gate: a command it can't name is quoted as typed, not as the walk's mask (#89)", () => {
+  const { repo } = scratchRepo();
+  for (const command of ["$(dirname x)/$t -i b.txt", '"$(git rev-parse --show-toplevel)/bin/$t" -i b.txt']) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    const why = JSON.parse(ran.stdout || "{}").hookSpecificOutput?.permissionDecisionReason ?? "";
+    assert.match(why, /the command's name is/, `${command}: ${ran.stdout}`);
+    assert.doesNotMatch(why, /`_{3,}/, `${command}: ${why}`);
+  }
+});
+
+// critical review C46 (recheck 2): `git worktree remove` is the way through
+// for a removal of the checkout, not for a command that copies into it,
+// changes its modes, or (since C43) copies out of it
+test("survey-gate: only a removal of the checkout is told git worktree remove isn't held (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  mkdirSync(join(scratch, "x"));
+  const told = [];
+  for (const command of [`rsync -a x/ ${repo}/`, `cp -r x/. ${repo}`, `chmod -R u+w ${repo}`, `rsync -a ${repo}/ out/ --exclude=.git`]) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+    if (ran.stdout.includes("git worktree remove")) told.push(command);
+  }
+  assert.deepEqual(told, [], "told to remove the worktree");
+});
+
+// critical review, recheck 2, [polish]: a command named by its path or
+// with a backslash in its name is the same command (bash runs `\rm` and
+// `r\m` as rm), so it writes what that command writes
+test("survey-gate: a file command named by its path or with a backslash waits before the survey (#89)", () => {
+  const through = throughBeforeSurvey(() => [
+    ["repo", "/bin/rm -f b.txt"],
+    ["repo", "/run/current-system/sw/bin/rm -f b.txt"],
+    ["repo", "\\rm -f b.txt"],
+    ["repo", "r\\m -f b.txt"],
+    ["repo", "/usr/bin/sed -i s/b/c/ b.txt"],
+    ["repo", "\\sed -i s/b/c/ b.txt"],
+    ["repo", "/usr/bin/env -C . rm -f b.txt"],
+    // nix shell runs the command after its -c, and nix-shell's --run a
+    // shell's text this doesn't read
+    ["repo", "nix shell nixpkgs#sd -c rm -f b.txt"],
+    ["repo", "nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#x -c sed -i s/b/c/ b.txt"],
+    ["repo", "nix-shell -p sd --run 'rm -f b.txt'"],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
 });

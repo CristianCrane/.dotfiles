@@ -511,6 +511,9 @@ export const reviewFiles = (text) =>
 // reader of the headers: review(), review-gate and agent-gate take them
 // from it. Null
 // when there's no file
+// a header's `design <hash>`, the one pattern each reader of it uses
+// (change review F16)
+export const DESIGN = /\bdesign ([0-9a-f]{7,40})\b/;
 export const passOf = (path) => {
   if (!existsSync(path)) return null;
   const head = readFileSync(path, "utf8").split("\n", 1)[0];
@@ -519,13 +522,13 @@ export const passOf = (path) => {
     head,
     sha: head.match(/ @ ([0-9a-f]{7,40}),/)?.[1] ?? null,
     // a recheck of a changed Design records it too (critical-reviewer.md)
-    plan: /,\s*plan\b|\bdesign [0-9a-f]{7,40}\b/.test(head),
+    plan: /,\s*plan\b/.test(head) || DESIGN.test(head),
     round: number(/\bround (\d+)\b/),
     recheck: number(/\brecheck (\d+)\b/),
     pass: number(/\bpass (\d+)\b/),
     toRecheck: number(/\b(\d+) to recheck\b/),
     files: number(/\b(\d+) expected files?\b/),
-    design: head.match(/\bdesign ([0-9a-f]{7,40})\b/)?.[1] ?? null,
+    design: head.match(DESIGN)?.[1] ?? null,
   };
 };
 
