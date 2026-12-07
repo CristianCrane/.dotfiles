@@ -508,7 +508,8 @@ export const passOf = (path) => {
   return {
     head,
     sha: head.match(/ @ ([0-9a-f]{7,40}),/)?.[1] ?? null,
-    plan: /,\s*plan\b/.test(head),
+    // a recheck of a changed Design records it too (critical-reviewer.md)
+    plan: /,\s*plan\b|\bdesign [0-9a-f]{7}\b/.test(head),
     round: number(/\bround (\d+)\b/),
     recheck: number(/\brecheck (\d+)\b/),
     pass: number(/\bpass (\d+)\b/),

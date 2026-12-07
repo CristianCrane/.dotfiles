@@ -753,6 +753,9 @@ const STATES = {
       criticalSame: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, plan, design ${DESIGN}, 1 to recheck\n` },
       criticalChanged: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, design 0000000, 1 to recheck\n" },
       criticalUnnamed: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
+      // a recheck of a changed Design records it as a plan pass does, so
+      // the diff pass is still to come
+      criticalPlanRecheck: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, recheck 7, design ${DESIGN}, 0 to recheck\n` },
     }).map(([name, files]) => [
       name,
       [
@@ -1113,6 +1116,8 @@ const CASES = [
   ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
+  ["criticalPlanRecheck", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
+  ["criticalPlanRecheck", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
   ["criticalChanged", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalUnnamed", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
