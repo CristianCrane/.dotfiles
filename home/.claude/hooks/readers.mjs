@@ -237,9 +237,28 @@ const WRAPPERS = {
 // command as another user or in another root (doas, su, pkexec, runuser,
 // chroot, nsenter, unshare) begin none of them (critical review, polish)
 const RUNS_UNREAD = new Set(["sudo", "flock", "stdbuf", "ionice", "doas", "su", "pkexec", "runuser", "chroot", "nsenter", "unshare"]);
+// and rsync's -e (--rsh) and scp's -S, which name the program they run in
+// place of ssh (writtenIn reads it as a command of its own), and scp's -o
+// and -F, whose ProxyCommand runs one (critical review, recheck 4's polish)
+const REMOTE_SHELL = { rsync: ["e", "--rsh"], scp: ["S", null] };
+const remoteShell = (name, args) => {
+  const [letter, long] = REMOTE_SHELL[name] ?? [];
+  if (!letter) return null;
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at];
+    if (word === "--") return null;
+    if (long && word.startsWith(`${long}=`)) return word.slice(long.length + 1);
+    if (word === long) return args[at + 1] ?? "";
+    const short = word.startsWith("--") ? null : word.match(new RegExp(`^-[A-Za-z]*?${letter}(.*)$`));
+    if (short) return short[1] || (args[at + 1] ?? "");
+  }
+  return null;
+};
 const runsUnread = (words) => {
   const [name, ...args] = words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))));
-  return args.length > 0 && (RUNS_UNREAD.has(name) || (WRAPPERS[name] !== undefined && WRAPPERS[name](args) === null));
+  if (!args.length) return false;
+  if (RUNS_UNREAD.has(name) || (WRAPPERS[name] !== undefined && WRAPPERS[name](args) === null)) return true;
+  return remoteShell(name, args) !== null || (name === "scp" && args.some((word) => /^-[A-Za-z]*[oF]/.test(word)));
 };
 
 // shell words that start or end a loop or branch around the commands
@@ -265,7 +284,7 @@ const assigned = (words) => {
 
 // why one simple command isn't a reader, or null when it is
 export const notReader = (words) => {
-  words = unwrapped(words);
+  words = unwrapped(words, [], true);
   if (!words.length || (words.length === 1 && CLOSER.test(words[0]))) return null;
   // an exported name (PATH, GIT_*, NODE_OPTIONS …) changes what later commands run
   const exported = assigned(words).find((name) => !LOCAL.test(name) || TIED.includes(name));
@@ -353,25 +372,37 @@ export const walk = (command) => {
 // the command one simple command runs, past a loop's or branch's keywords,
 // IFS= and the wrappers that run the command in their words (`command`,
 // `time`, `nice`, `timeout`, `xargs`)
-// (`chain` collects each wrapper's name, for notReader)
+// (`chain` collects each wrapper's name, for builds). A wrapper is read
+// past the NAME=value words before it (critical review, recheck 4's
+// polish: `LC_ALL=C nice sed -i`). `strict`, for notReader, keeps those
+// words, and env's, in front of the command it runs, so they're judged as
+// a prefix of its own is (C51: `env PATH=<dir> cat`)
 // a command's name as the shell finds it: a full path in a folder of the
 // system's own programs names the same command as its last part (`/bin/rm`,
 // `/usr/bin/sed`, `~/.nix-profile/bin/rm`; critical review, recheck 2's and
 // 3's polish), and any other path is read as typed, so a program of the
 // checkout's or one an agent wrote, named by its path, isn't the reader its
-// last part names (critical review C48, change review F17). walk's unquote
-// takes off a backslash
+// last part names (critical review C48, change review F17): that's
+// notReader's reading (`strict`). A write's reading takes any path's last
+// part (C50), as what a command writes doesn't hang on whose program it
+// is. A path with a variable, find's `{}` or a substitution's mask in it
+// stays as typed, a name this can't read (nameless). walk's unquote takes
+// off a backslash
 const SYSTEM_BIN = /^(?:\/(?:usr\/(?:local\/)?)?s?bin|\/run\/(?:current-system\/sw|wrappers)\/bin|~\/\.nix-profile\/bin|\/etc\/profiles\/per-user\/[^/]+\/bin|\/nix\/store\/[^/]+\/bin)\/(?=[^/]+$)/;
-export const unwrapped = (words, chain = []) => {
+const ANY_PATH = /^.*\/(?=[^/]+$)/;
+export const unwrapped = (words, chain = [], strict = false) => {
   while (KEYWORD.test(words[0])) words = words.slice(1);
   // IFS= only says how `read` splits
   while (/^IFS=/.test(words[0]) && words.length > 1) words = words.slice(1);
   const at = words.findIndex((word) => !/^\w+=/.test(word));
-  if (at >= 0) words = words.with(at, words[at].replace(SYSTEM_BIN, ""));
-  const [name, ...args] = words;
+  if (at < 0) return words;
+  if (!/\$|\{\}|_{3,}/.test(words[at])) words = words.with(at, words[at].replace(strict ? SYSTEM_BIN : ANY_PATH, ""));
+  const [name, ...args] = words.slice(at);
   const inner = WRAPPERS[name] && args.length ? WRAPPERS[name](args) : null;
-  if (inner) chain.push(name);
-  return inner ? unwrapped(inner, chain) : words;
+  if (!inner) return words;
+  chain.push(name);
+  const kept = strict ? [...words.slice(0, at), ...(name === "env" ? args.slice(0, args.length - inner.length) : [])] : [];
+  return unwrapped([...kept, ...inner], chain, strict);
 };
 
 // whether a redirect writes its target: out to a file, not to /dev/null,
@@ -712,6 +743,9 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     // (C18); a command named by a variable or substitution always (C27), as
     // is one runsUnread names (F9)
     if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread.nameless || runsUnread(one.words))) yield unread(one.unread);
+    // the program rsync's -e or scp's -S runs, read as a command of its own
+    const shell = remoteShell(name, one.words.slice(at + 1));
+    if (shell) yield* writtenBy(unseen ? shell.replaceAll(unseen, "$_") : shell, one.dir, [...via, name], home, starts, homeSet);
     // a wrapper this can't read through writes none of its own words: what
     // its command writes is that unread write, so `env -C docs rg x` isn't
     // told docs/ is a doc it writes (ux review pass 8, a state it asked to see drawn)
@@ -1027,8 +1061,8 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
 // Their other options, flag values among them, are read as words: they
 // aren't a shape agents' commands use (change review F9). An rsync or scp
 // option that takes a value may name a file it writes (`--log-file=`,
-// `--backup-dir`), so with one, every word is read, a `--name=` word as its
-// value (critical review, recheck 3's polish)
+// `--backup-dir`, rsync's `-T`), so with one, every word is read, a
+// `--name=` word as its value (critical review, recheck 3's and 4's polish)
 const targets = (name, args) => {
   const words = args.filter((word) => !/^-[^=]*$/.test(word)).map((word) => word.replace(/^--[\w-]+=/, ""));
   // they take options after their operands too (`rsync -a x/ <dir>/
@@ -1038,7 +1072,7 @@ const targets = (name, args) => {
   if (!/^(?:cp|ln|rsync|scp)$/.test(name)) return words;
   const first = args.findIndex((word) => !word.startsWith("-"));
   if (first >= 0 && args.slice(first + 1).some((word) => word.startsWith("-") && word !== "--")) return words;
-  if (/^(?:rsync|scp)$/.test(name)) return args.some((word) => /^--(?:remove-source|[\w-]+=)|^--(?:log-file|backup-dir|temp-dir|partial-dir|write-batch|only-write-batch)$/.test(word)) ? words : words.slice(-1);
+  if (/^(?:rsync|scp)$/.test(name)) return args.some((word) => /^--(?:remove-source|[\w-]+=)|^--(?:log-file|backup-dir|temp-dir|partial-dir|write-batch|only-write-batch)$/.test(word) || (name === "rsync" && /^-[A-Za-z]*T/.test(word))) ? words : words.slice(-1);
   const operands = [];
   let target;
   for (let at = 0; at < args.length; at++) {

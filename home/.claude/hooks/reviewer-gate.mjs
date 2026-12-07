@@ -55,7 +55,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { cantRead, CLOSINGS, deny, DESIGN, designOf, hook, inGitDir, inside, ownScratch, unlistedClosings } from "./lib.mjs";
-import { builds, expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, walk, writes } from "./readers.mjs";
+import { builds, expansions, FILE_COMMANDS, notReader, notReading, pathIn, pathsOf, unwrapped, walk, writes } from "./readers.mjs";
 
 // a file in a git dir's claude/ folder, where the surveys and reviews
 // live; git runs from the folder's parent, the git dir itself, so the
@@ -214,9 +214,12 @@ const runsOutside = (command, input, mine, other) => {
       if (one.unread) return one.unread.why;
       const outside = one.redirects.find((redirect) => writes(redirect) && !ownTarget(redirect, unseen, mine));
       if (outside) return `\`${outside.raw}\` writes outside your own folder`;
-      const why = builds(one.typed) ?? notReader(one.words);
+      const why = builds(one.typed) ?? notReader(one.typed);
       if (!why) continue;
-      const [name, ...args] = one.words.slice(one.words.findIndex((word) => !/^\w+=/.test(word)));
+      // the command as notReader names it, so a program named by a path of
+      // its own isn't the file command its last part names (C50)
+      const ran = unwrapped(one.typed, [], true);
+      const [name, ...args] = ran.slice(ran.findIndex((word) => !/^\w+=/.test(word)));
       let dir = one.dir;
       if (!FILE_COMMANDS.has(name)) {
         const ran = other?.(name, args, one.dir, unread);
@@ -225,7 +228,7 @@ const runsOutside = (command, input, mine, other) => {
         if (ran.why) return ran.why;
         dir = ran.dir;
       }
-      for (const word of one.words) {
+      for (const word of ran) {
         if (word === name || /^-[^=]*$/.test(word)) continue;
         if (unread(word)) return `\`${word}\` names a path this can't read`;
         const path = pathIn(word, dir, unseen)?.path;

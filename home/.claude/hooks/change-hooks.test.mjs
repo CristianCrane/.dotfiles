@@ -1638,6 +1638,8 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       // a relative path from where every cd leaves it (pathsOf's dirOf)
       `cd ${root} && cd agents/${AGENT} && mkdir -p a && touch a/b`,
       `cd ${own} && (cd ${home} && ls) && touch b`,
+      // a system program's full path names it (critical review C50)
+      `/run/current-system/sw/bin/rm -rf ${own}/old`,
     ])
       assert.equal(run({ command }), "", `${agent_type}: ${command}`);
     for (const [command, why] of [
@@ -1654,6 +1656,8 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       [`find ${home} -name x | xargs rm -f`, /`xargs rm` gets its paths from its input/],
       [`cd ${own} && find ${home} | xargs -I{} rm {}`, /`xargs rm` gets its paths from its input/],
       [`cd ${own} && rm -f`, /`rm` names no path this can read/],
+      // a program of its own named rm isn't the file command (C50)
+      [`${own}/bin/rm -f ${own}/x`, /runs only commands that read/],
       // find's own writes are the files it finds (#89), in its folder too
       [`cd ${own} && find . -name x -delete`, /`find` acts on the files it finds, which this can't read/],
       [`find ${own} -name x -exec rm {} +`, /`find` acts on the files it finds, which this can't read/],
@@ -7215,4 +7219,58 @@ test("survey-gate: a wrapper's way through follows its name, not its options (#8
   // option; F20: without `nix run` its package is gone
   assert.ok(said("pkexec rm -f b.txt").includes("`cd` to the folder `pkexec` would run it in"), "pkexec");
   assert.ok(said("nix run nixpkgs#gnused -- -i s/b/c/ b.txt").endsWith("or run it as `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<package> -c <command>`, where this can read it."), "nix run");
+});
+
+// critical review C50 (recheck 4): SYSTEM_BIN serves the reader gate, where
+// a name must be the system's own program; for a write it only holds less,
+// so a known writer named by any other path to it (these three run rm and
+// sed on NixOS) went through, where e516ac6 held all three
+test("survey-gate: a file command named by a path outside SYSTEM_BIN's folders still waits before the survey (#89)", () => {
+  const through = throughBeforeSurvey(() => [
+    ["repo", "/nix/var/nix/profiles/system/sw/bin/rm -f b.txt"],
+    ["repo", "/run/current-system/sw/bin/./rm -f b.txt"],
+    ["repo", "/nix/var/nix/profiles/system/sw/bin/sed -i s/b/c/ b.txt"],
+    // a path built from a variable still names a command this can't read
+    ["repo", 'd=$(mktemp -d); "$d/tool" b.txt'],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// critical review C51 (recheck 4): `env NAME=value` sets what its command
+// runs as a bare `NAME=value` prefix does (PATH, LD_PRELOAD,
+// GIT_EXTERNAL_DIFF), but WRAPPERS.env drops those words, so notReader
+// judges the reader alone; the branch's base turned all four down
+test("reviewer-gate: env's variables before a reader are judged as a prefix's are (#89)", () => {
+  const home = scratchDir();
+  const run = (command) => {
+    const ran = runHook("reviewer-gate", { cwd: home, agent_id: AGENT, agent_type: "curator", tool_input: { command } }, { env: { ...process.env, HOME: home } });
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  const ran = [];
+  for (const command of [`env PATH=${home}/bin cat a`, `env GIT_EXTERNAL_DIFF=${home}/d git diff`, `env LD_PRELOAD=${home}/x.so rg a`, `timeout 5 env PATH=${home}/bin cat a`])
+    if (run(command) === "") ran.push(command);
+  assert.deepEqual(ran, [], "run as a reader");
+  // the same variable as a prefix is turned down today (the control)
+  assert.notEqual(run(`PATH=${home}/bin cat a`), "");
+});
+
+// critical review, recheck 4's polish: an assignment before a wrapper hides
+// the wrapper's command (on main too), and rsync's -e runs a program, as
+// do scp's -S and -o ProxyCommand=
+test("survey-gate: an assignment before a wrapper, and the program rsync or scp runs, wait before the survey (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => {
+    mkdirSync(join(scratch, "x"));
+    return [
+      ["repo", "LC_ALL=C nice sed -i s/b/c/ b.txt"],
+      ["repo", "FOO=1 nohup rm -f b.txt"],
+      ["repo", "FOO=1 timeout 5 rm -f b.txt"],
+      ["scratch", `rsync -a -e "sh -c 'rm -f ${repo}/b.txt; exit 1' x" x/ h:out/`],
+      ["scratch", `rsync -a --rsh="sh -c 'rm -f ${repo}/b.txt' x" x/ h:out/`],
+      ["scratch", `scp -S "sh -c 'rm -f ${repo}/b.txt' x" x h:out`],
+      ["repo", `scp -o ProxyCommand="rm -f b.txt" x h:out`],
+      // rsync's -T writes its temp files in the folder it names
+      ["scratch", `rsync -a -T ${repo}/t x/ h:out/`],
+    ];
+  });
+  assert.deepEqual(through, [], "went through before the survey");
 });
