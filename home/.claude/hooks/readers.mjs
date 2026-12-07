@@ -675,7 +675,7 @@ function* writtenIn(command, cwd, via, home, starts, homeSet) {
     // a shell is unread only when xargs hands it a token this can't read
     // (C18); a command named by a variable or substitution always (C27), as
     // is one runsUnread names (F9)
-    if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread.why === NAMELESS || runsUnread(one.words))) yield unread(one.unread);
+    if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread.nameless || runsUnread(one.words))) yield unread(one.unread);
     if (!notReader(one.words)) continue;
     const named = LAST_WRITES.test(name) ? targets(name, one.words.slice(at + 1)).flatMap((word) => pathIn(word, one.dir, unseen) ?? []) : one.paths;
     for (const path of named) if (read(path.path)) yield { ...path, kind: "words", ...of };
@@ -739,7 +739,7 @@ const NAME_PATHS = "name each path it writes in the command itself, where this c
 // (change review F14), read by rerun and namePaths below
 const because = (why, way = {}) => ({ why, ...way });
 const runsLost = (name, dir) =>
-  /\$\((?:pushd|popd)\)/.test(dir) ? because(`\`${name}\` runs after a \`pushd\` or \`popd\`, which this doesn't follow`, { way: "moved" }) : because(`\`${name}\` runs in a folder this can't read`, { way: "lost" });
+  /\$\((pushd|popd)\)/.test(dir) ? because(`\`${name}\` runs after a \`${dir.match(/\$\((pushd|popd)\)/)[1]}\`, which this doesn't follow`, { way: "moved" }) : because(`\`${name}\` runs in a folder this can't read`, { way: "lost" });
 // a command run by a wrapper runsUnread names: the same command alone is
 // one this reads (U16, U17); a wrapper that moves to a folder first (`env
 // -C`, `sudo -D`) is run as a `cd` to it, then the command (U19)
@@ -921,8 +921,10 @@ const editedFiles = (name, args) => {
 // names one in a variable or a substitution (`$`, or the walk's mask,
 // `unseen`). A glob is read, as its folder (pathIn)
 // a command whose name is in a variable or a substitution, or is a file
-// find hands it (`{}`), runs a program this can't name (critical review C27)
-const NAMELESS = "the command's name is in a variable or a substitution, which this can't read";
+// find hands it (`{}`), runs a program this can't name (critical review C27),
+// said by the part that hides it (ux review U12)
+const nameless = (name) =>
+  because(`the command's name ${name.includes("$") ? `is in a variable (\`${name}\`)` : name.includes("{}") ? "is the file `find` hands it (`{}`)" : "is built by a command substitution"}, which this can't read`, { nameless: true });
 const BACKTICK = "a backtick this can't read";
 const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   if (backtick) return because(BACKTICK);
@@ -931,7 +933,7 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   if (at < 0) return null;
   const [name, ...args] = words.slice(at);
   const hidden = (word) => cantRead(word, unseen, { braces: true });
-  if (hidden(name)) return because(NAMELESS);
+  if (hidden(name)) return nameless(name);
   // a shell xargs runs is read by its text, which reads `{}` as unread;
   // another token (`-I %`) isn't one this knows (C18). Its input is the
   // first reason, as no way of running the command reads that (U20)
@@ -950,7 +952,7 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   const word = named.find(hidden);
   if (word === undefined) return null;
   if (word.includes("$")) return because(`\`${word}\` names a path this can't read`);
-  if (word.includes("{}")) return because(`\`${name}\` writes the paths \`find\` or \`xargs\` hands it (\`{}\`), which this can't read`);
+  if (word.includes("{}")) return because(`\`${name}\` writes the paths it's handed as \`{}\`, which this can't read`);
   return because(`\`${name}\` names a path a command substitution builds, which this can't read`);
 };
 
@@ -1041,7 +1043,7 @@ export const pathsOf = (command, cwd) => {
         read,
         ...ranBy(words[name], words.slice(name + 1)).map(({ words: ran, elsewhere }) => {
           const at = elsewhere ? lostIn(dir, `$(${words[name]} -execdir)`) : dir;
-          const unread = backtick ? because(BACKTICK) : cantRead(ran[0], unseen, { braces: true }) ? because(NAMELESS) : null;
+          const unread = backtick ? because(BACKTICK) : cantRead(ran[0], unseen, { braces: true }) ? nameless(ran[0]) : null;
           return { ...read, words: ran, dir: at, unread, paths: ran.slice(1).flatMap((word) => pathIn(word, at, unseen) ?? []), redirects: [], heredocs: [], program: [] };
         }),
       ];

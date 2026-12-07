@@ -1211,7 +1211,7 @@ const CASES = [
   // way, not to name a path it names already, and not the scratch folder
   // (ux review U16, U18)
   ["docs", "sudo rm -f b.txt", /this doesn't read the command `sudo` runs\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so run that command without `sudo`, where this can read it\. A doc among/],
-  ["docs", "pushd /tmp && rm -f b.txt", /`rm` runs after a `pushd` or `popd`, which this doesn't follow\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so go to the folder with `cd` and a path written out in full, where this can follow it\. A doc among/],
+  ["docs", "pushd /tmp && rm -f b.txt", /`rm` runs after a `pushd`, which this doesn't follow\. In this repo only the doc-curator agent writes docs \(docs\/map\.md\), so go to the folder with `cd` and a path written out in full, where this can follow it\. A doc among/],
   ["docs", 'rm -f "$x"', /A doc among them takes a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says \(the fact in one sentence, its evidence, its kind and its doc\); the doc-curator writes it before the PR leaves draft\.$/],
   // a variable it can read (expansions), into a folder with no map; a
   // command that only names its input's paths (plan review F1, F6)
@@ -6630,7 +6630,7 @@ test("survey-gate: a copy's target flag and a handed shell's write wait before t
   ])
     if (run(command) === null) through.push(command);
   assert.deepEqual(through, [], "went through before the survey");
-  assert.match(run("git ls-files | xargs -I{} sh -c 'rm {}'"), /`rm` writes the paths `find` or `xargs` hands it \(`\{\}`\), which this can't read/);
+  assert.match(run("git ls-files | xargs -I{} sh -c 'rm {}'"), /`rm` writes the paths it's handed as `\{\}`, which this can't read/);
 });
 
 // #89, critical review C20 (recheck of C16 to C19, design 851227f): a
@@ -6776,6 +6776,22 @@ test("survey-gate: a command named by a variable or a substitution waits before 
     ["repo", `eval "$c; true"`],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
+});
+
+// ux review U12: each says the part that hides the command, not its kind
+// with an "or"
+test("survey-gate: a command it can't name is held for the part that hides it (#89)", () => {
+  const { repo } = scratchRepo();
+  for (const [command, why] of [
+    [`"$tool" -i b.txt`, "the command's name is in a variable (`$tool`)"],
+    ["$(which sed) -i s/a/b/ b.txt", "the command's name is built by a command substitution"],
+    ["find . -name '*.txt' -exec {} \\;", "the command's name is the file `find` hands it (`{}`)"],
+    ["git ls-files | xargs -I{} sh -c 'rm {}'", "`rm` writes the paths it's handed as `{}`"],
+    ["popd && rm -f b.txt", "`rm` runs after a `popd`"],
+  ]) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.ok(JSON.parse(ran.stdout || "{}").hookSpecificOutput?.permissionDecisionReason.includes(`this can't tell which: ${why}, which this`), `${command}: ${ran.stdout}`);
+  }
 });
 
 // C29: find takes `\+` as `+`, so it ends a run as `\;` does
@@ -7017,7 +7033,7 @@ test("survey-gate: a write held for its wrapper or a pushd says to run it withou
   };
   for (const [command, cwd, why, way] of [
     ["flock . rg a", repo, "this doesn't read the command `flock` runs", "run that command without `flock`, where this can read it"],
-    [`pushd ${scratch} && rm -f b.txt`, repo, "`rm` runs after a `pushd` or `popd`, which this doesn't follow", "go to the folder with `cd` and a path written out in full, where this can follow it"],
+    [`pushd ${scratch} && rm -f b.txt`, repo, "`rm` runs after a `pushd`, which this doesn't follow", "go to the folder with `cd` and a path written out in full, where this can follow it"],
     // a wrapper that moves first is a `cd`, then the command (U19)
     [`env -C ${repo} rm -f b.txt`, repo, "this doesn't read the command `env` runs", "go to the folder with `cd` and a path written out in full, then run that command without `env`, where this can read it"],
     // xargs' input comes first, as no way of running it reads that (U20)
