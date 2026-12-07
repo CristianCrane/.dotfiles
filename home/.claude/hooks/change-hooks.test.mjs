@@ -52,7 +52,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as lib from "./lib.mjs";
@@ -752,6 +752,9 @@ const STATES = {
       criticalFirst: { survey: AT_STAKES },
       criticalSame: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, plan, design ${DESIGN}, 1 to recheck\n` },
       criticalChanged: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, design 0000000, 1 to recheck\n" },
+      // the hash written longer than 7, as a commit's may be (critical
+      // review, polish)
+      criticalLonger: { survey: AT_STAKES, "critical-review": `# Critical review: feature @ abc1234, plan, design ${DESIGN}0, 1 to recheck\n` },
       criticalUnnamed: { survey: AT_STAKES, "critical-review": "# Critical review: feature @ abc1234, plan, 1 to recheck\n" },
       // a recheck of a changed Design records it as a plan pass does, so
       // the diff pass is still to come
@@ -1116,6 +1119,7 @@ const CASES = [
   ["criticalFirst", "critical-reviewer: plan mode, design 0000000, output <out>/critical-review-feature.md", PUTS(new RegExp(`^plan mode, design ${DESIGN}, output [^\\n]*$`))],
   ["criticalSame", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalSame", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
+  ["criticalLonger", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalPlanRecheck", "critical-reviewer: mode: diff, output <out>/critical-review-feature.md", THROUGH],
   ["criticalPlanRecheck", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, new RegExp(`holds the plan pass of this Design \\(design ${DESIGN}\\)`)],
   ["criticalChanged", `critical-reviewer: plan mode, design ${DESIGN}, output <out>/critical-review-feature.md`, THROUGH],
@@ -6946,8 +6950,53 @@ test("survey-gate: a command run by sudo, flock, stdbuf, ionice or env's own opt
     ["scratch", `time -p env -C ${repo} rm -f b.txt`],
     ["repo", "timeout 5 flock /tmp/l flock x.lock true"],
     ["scratch", `cd ${repo} && flock sub true`],
+    // as another user or in another root, and the shell's exec
+    ["repo", "doas rm -f b.txt"],
+    ["repo", "su -c 'rm -f b.txt'"],
+    ["repo", "runuser -u x -- rm -f b.txt"],
+    ["repo", "chroot / rm -f b.txt"],
+    ["repo", "exec rm -f b.txt"],
   ]);
   assert.deepEqual(through, [], "went through before the survey");
+});
+
+// critical review C42: a relative folder joined to env's -C or sudo's -D
+// is where the command points, as a full one is (env -C<rel> deletes
+// <repo>/b.txt in bash)
+test("survey-gate: a relative folder joined to env -C or sudo -D points where it names (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => [
+    ["scratch", `env -C${relative(scratch, repo)} rm -f b.txt`],
+    ["scratch", `sudo -D${relative(scratch, repo)} rm -f b.txt`],
+    ["scratch", `sudo --chdir=${relative(scratch, repo)} rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// critical review C43: rsync takes its options after its operands too, so
+// a trailing option (a `--x=v` word, or -e's value) isn't its target
+test("survey-gate: rsync's options after its operands don't hide its target (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => {
+    mkdirSync(join(scratch, "x"));
+    return [
+      ["scratch", `rsync -a x/ ${repo}/ --exclude=.git`],
+      ["scratch", `rsync -a x/ ${repo}/ -e ssh`],
+      ["scratch", `scp x/a ${repo}/ -P 22`],
+    ];
+  });
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// critical review C44: a write held for its wrapper is held whatever paths
+// it names, so it isn't told that naming them gets it through
+test("survey-gate: a write held for its wrapper isn't told that naming its paths gets it through (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  for (const command of [`env -i rm -f ${repo}/b.txt`, `sudo rm -f ${repo}/b.txt`, `env -C ${repo} git status`]) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(ran.stdout.trim(), `${command} went through`);
+    assert.doesNotMatch(JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason, /name each path it writes/, command);
+  }
 });
 
 // ux review U16 to U18: a write held for how it's run says the way that

@@ -212,6 +212,8 @@ const WRAPPERS = {
   // its NAME=value words come before its command; with a flag of its own
   // it runs its command in a way this doesn't read (runsUnread)
   env: (words) => (words[0].startsWith("-") ? null : words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))))),
+  // the shell's own, which runs its words in place of the shell
+  exec: (words) => after(words, ["-a"]),
 };
 
 // commands that run the command in their words in a way this doesn't read
@@ -219,8 +221,10 @@ const WRAPPERS = {
 // string it splits): none, or once each, in 103,627 agents' commands to
 // 2026-12-07 (change review F9), so each is a write this can't read,
 // wherever it runs, and not a shape to parse; and so is a wrapper above
-// whose options this doesn't read (`env -i`)
-const RUNS_UNREAD = new Set(["sudo", "flock", "stdbuf", "ionice"]);
+// whose options this doesn't read (`env -i`). The others that run a
+// command as another user or in another root (doas, su, pkexec, runuser,
+// chroot, nsenter, unshare) begin none of them (critical review, polish)
+const RUNS_UNREAD = new Set(["sudo", "flock", "stdbuf", "ionice", "doas", "su", "pkexec", "runuser", "chroot", "nsenter", "unshare"]);
 const runsUnread = (words) => {
   const [name, ...args] = words.slice(Math.max(0, words.findIndex((word) => !/^\w+=/.test(word))));
   return args.length > 0 && (RUNS_UNREAD.has(name) || (WRAPPERS[name] !== undefined && WRAPPERS[name](args) === null));
@@ -701,10 +705,19 @@ const namedIn = (command, cwd) => {
   for (const one of pathsOf(command, cwd)) {
     const lost = cantRead(one.dir, unseen);
     // a folder joined to its flag (`env -C"<dir>/$x"`, `sudo --chdir=<dir>`;
-    // C34) too
-    const typed = one.typed.map((word) => (typeof word === "string" ? word.replace(/^(?:-[A-Za-z]+|--[\w-]+=)(?=["']?[/~])/, "") : word));
-    for (const dir of pointsAt(typed, lost ? null : one.dir, unseen)) dirs.add(dir);
-    for (const { path } of one.paths) {
+    // C34) too, a relative one among them (`env -C../repo`, `sudo
+    // -nDrepo`; C42): which letter of a short cluster takes the rest as its
+    // value is the command's to say, so each rest is read as a folder, and
+    // one that isn't there names the folder the command runs in
+    const joined = one.typed.flatMap((word) => {
+      if (typeof word !== "string") return [];
+      if (/^--[\w-]+=/.test(word)) return [word.replace(/^--[\w-]+=/, "")];
+      const letters = word.match(/^-([A-Za-z]+)/)?.[1].length ?? 0;
+      return Array.from({ length: letters }, (_, at) => word.slice(at + 2)).filter(Boolean);
+    });
+    for (const dir of pointsAt([...one.typed, ...joined], lost ? null : one.dir, unseen)) dirs.add(dir);
+    const flagged = lost ? [] : joined.flatMap((word) => pathIn(word.replace(/["']/g, ""), one.dir, unseen) ?? []);
+    for (const { path } of [...one.paths, ...flagged]) {
       if (cantRead(path, unseen)) continue;
       const at = nearest(path);
       dirs.add(statSync(at).isDirectory() ? at : dirname(at));
@@ -952,7 +965,13 @@ const unreadOf = (words, wrappers, dir, backtick, unseen) => {
 // aren't a shape agents' commands use (change review F9)
 const targets = (name, args) => {
   const words = args.filter((word) => !/^-[^=]*$/.test(word));
-  if (/^(?:rsync|scp)$/.test(name) && !args.some((word) => word.startsWith("--remove-source"))) return words.slice(-1);
+  // they take options after their operands too (`rsync -a x/ <dir>/
+  // --exclude=.git`, `-e ssh`), so with one there every word is read
+  // (critical review C43)
+  if (/^(?:rsync|scp)$/.test(name) && !args.some((word) => word.startsWith("--remove-source"))) {
+    const first = args.findIndex((word) => !word.startsWith("-"));
+    return args.slice(first + 1).some((word) => word.startsWith("-")) ? words : words.slice(-1);
+  }
   if (!/^(?:cp|ln)$/.test(name)) return words;
   const operands = [];
   let target;
