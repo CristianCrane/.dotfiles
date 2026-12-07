@@ -297,8 +297,15 @@ export const prArgs = (command, hidden, step) => {
 // in the masked command with its substitutions and each `( … )` closed
 // before `at` blanked too (so a `cd` in a heredoc, a quote, a
 // substitution or a finished subshell doesn't count; L243) and read from
-// the original. A `)` with no `(` open (a case pattern's) closes nothing
-export const dirOf = (command, hidden, at, cwd) => {
+// the original. A `)` with no `(` open (a case pattern's) closes nothing.
+// A `cd` to a folder this can't read (a `$`, or the substitution mask
+// `unseen` a caller's masked text holds) leads to a folder that keeps it
+// as one word, its `/`s as `\` so no `..` in it or after it collapses
+// (`<cwd>/$wt\..`), and stays there through a relative `cd` (critical
+// review C19): only a `cd` to a full path finds a folder again
+export const lostIn = (dir, to) => `${dir}/${to.replaceAll("/", "\\")}`;
+export const dirOf = (command, hidden, at, cwd, unseen) => {
+  const lost = (path) => path.includes("$") || Boolean(unseen && path.includes(unseen));
   const outside = hidden.slice(0, at).split("");
   for (const { start, end } of substitutions(command)) outside.fill(" ", start, end);
   const open = [];
@@ -306,10 +313,24 @@ export const dirOf = (command, hidden, at, cwd) => {
     if (char === "(") open.push(index);
     else if (char === ")" && open.length) outside.fill(" ", open.pop(), index + 1);
   });
-  const cds = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, "dg"))];
-  return cds.reduce((dir, cd) => {
-    const [start, end] = cd.indices[1];
-    return resolve(dir, unquote(command.slice(start, end)).replace(/^~(?=\/|$)/, homedir()));
+  // cd's and pushd's flags (-L, -P, -e, -@, --; pushd's -n) come before
+  // the folder, after a loop's or a branch's keyword (`do cd "$d"`) or
+  // `builtin`; `cd` alone goes home, and `cd -`, `popd` and a pushd
+  // with no folder or a +N/-N go back to one this can't read (C26)
+  const moves = [...outside.join("").matchAll(new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:(?:do|then|else|elif|if|while|until|!|\{|builtin|command)\s+)*(cd|pushd|popd)\b([^;&|)\n]*)`, "dg"))];
+  return moves.reduce((dir, move) => {
+    const [start, end] = move.indices[2];
+    const words = [...command.slice(start, end).matchAll(WORD)].map(([word]) => unquote(word));
+    let at = 0;
+    while (/^-[LPe@n]+$/.test(words[at] ?? "")) at++;
+    if (words[at] === "--") at++;
+    // `pushd -n` only changes the stack (critical review C32)
+    if (move[1] === "pushd" && words.slice(0, at).some((word) => word.includes("n"))) return dir;
+    if (move[1] === "cd" && words[at] === undefined) return homedir();
+    if (move[1] === "popd" || words[at] === undefined || /^[-+]\d*$/.test(words[at])) return lost(dir) ? dir : lostIn(dir, `$(${move[1]} ${words[at] ?? ""})`);
+    const to = words[at].replace(/^~(?=\/|$)/, homedir());
+    if (to.startsWith("/") && !lost(to)) return resolve(to);
+    return lost(dir) ? dir : lost(to) ? lostIn(dir, to) : resolve(dir, to);
   }, cwd);
 };
 
@@ -543,8 +564,9 @@ const pastCap = (cwd, work, plan, found, pending) => {
   const cap = Math.ceil(plan.files * CAP);
   const top = topOf(cwd);
   const files = new Set([...changedFiles(cwd)].filter((rel) => !isDoc(top, rel)));
-  const rel = pending && relative(top, pending.path);
-  const adds = pending && !files.has(rel) && !isDoc(top, rel) ? 1 : 0;
+  // a write this can't read (`path` null) counts as one more file
+  const rel = pending?.path && relative(top, pending.path);
+  const adds = pending && (!pending.path || (!files.has(rel) && !isDoc(top, rel))) ? 1 : 0;
   if (files.size + adds <= cap) return null;
   return `${work.branch} is past ${CAP}x the ${plan.files} files its plan review counted (${files.size + adds} with this edit, against ${cap}; ${plan.path}). Split it: commit what's built as its own PR, put the rest in an issue it links, and end with a report that says so; or redo the survey (${found.path}) with a new Expected files and run the change-reviewer on it in plan mode again, as ${step("Build")} says`;
 };
@@ -555,7 +577,7 @@ const pastCap = (cwd, work, plan, found, pending) => {
 // round-1 review; it holds only while every file the branch changes is a
 // doc its docs map lists (docs.mjs), the pending edit's too
 const docSweep = (cwd, work, pending) =>
-  /^doc-sweep-/.test(work.branch) && onlyDocs(topOf(cwd), [...changedFiles(cwd)], pending?.path);
+  /^doc-sweep-/.test(work.branch) && !(pending && !pending.path) && onlyDocs(topOf(cwd), [...changedFiles(cwd)], pending?.path);
 
 // whether a path from the checkout's top is a doc its docs map lists
 const isDoc = (top, rel) => Boolean(mapAt(top) && entryOf(mapAt(top), rel));
@@ -673,7 +695,9 @@ export const rulingOn = (line, id) => line.match(new RegExp(`\\b${id}\\b(?:(?!\\
 
 // null when the survey isn't dictated; else { holds: true }, or { why }:
 // the first limit the change is past. `pending` is the edit about to be
-// made, { path, content }, if any
+// made, { path, content }, if any; `path` null for a write this can't
+// read (#89), which may be any file, and `content` undefined for a shell
+// command's, whose result can't be read before it runs
 export const dictatedHolds = (cwd, work, input, pending) => {
   const path = stateFile(cwd, "survey", work.key);
   if (!existsSync(path)) return null;
@@ -688,9 +712,11 @@ export const dictatedHolds = (cwd, work, input, pending) => {
     if (named.length !== 1) return { why: "it doesn't name exactly one file" };
     const file = isAbsolute(named[0]) ? named[0].slice(top.length + 1) : named[0];
     if (!/(?:^|\/)\.claude\/settings(?:\.local)?\.json$/.test(file)) return { why: `${file} isn't a Claude settings file` };
+    if (pending && !pending.path) return { why: `${pending.why ?? "a write this can't read"}, so it may write past ${file}: change ${file} with Edit to keep it dictated` };
     const changed = changedFiles(cwd);
     if (pending) changed.add((existsSync(pending.path) ? realpathSync(pending.path) : resolve(pending.path)).slice(top.length + 1));
     if ([...changed].some((one) => one !== file)) return { why: `the change goes past ${file}` };
+    if (pending && pending.content === undefined) return { why: `a command's change to ${file} can't be read before it runs: change it with Edit to keep it dictated` };
     let before = {};
     try {
       before = JSON.parse(git(top, "show", `${base(top)}:${file}`));
@@ -731,7 +757,7 @@ export const dictatedHolds = (cwd, work, input, pending) => {
 // `.claude/settings.local.json` is ignored in every checkout by the global git
 // ignore home.nix sets (`programs.git.ignores`, written to ~/.config/git/ignore)
 export const beforeEdit = (cwd, work, input = {}, pending = null) => {
-  const github = DEFAULT_BRANCHES.includes(work.branch) && !(pending && ignored(cwd, pending.path)) && githubOrigin(cwd);
+  const github = DEFAULT_BRANCHES.includes(work.branch) && !(pending?.path && ignored(cwd, pending.path)) && githubOrigin(cwd);
   if (github)
     return {
       survey: { ok: false },
@@ -754,6 +780,7 @@ export const beforeEdit = (cwd, work, input = {}, pending = null) => {
     if (dictated?.holds) return { survey: found, missing: null };
     return {
       survey: found,
+      dictated: Boolean(dictated),
       missing: dictated
         ? `the survey for ${work.branch} is dictated, but ${dictated.why}. A dictated change is one Claude settings file the user named, that only makes Claude ask or refuse more, or sets the model or theme to a value the user named, each entry in the user's words; anything wider gets the full flow: a full survey (${found.path}) and its plan review (the change-reviewer agent in plan mode, output ${plan.path})`
         : `the survey for ${work.branch} has no plan review: run the change-reviewer agent on it in plan mode, as ${step("Plan review")} says, with survey ${found.path} and output ${plan.path}`,

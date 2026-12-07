@@ -276,6 +276,9 @@ const NOTES_MARKED = `${NOTE("  done: abc1234\n")}${NOTE("  dropped: history, wh
 // the doc gate's turn-down of `rel`, written by `how`
 const docHeld = (rel, how) =>
   new RegExp(`^${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} is a doc \\(${how}\\): in this repo only the doc-curator agent writes docs`);
+// its turn-down of a write it can't read, for `why` (#89)
+const docUnread = (why) =>
+  new RegExp(`^This command is turned down: it may write files in \\S+, and this can't tell which: ${why.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\. In this repo only the doc-curator agent writes docs`);
 
 // each state: the hook it feeds, and how its scratch repo is built
 const STATES = {
@@ -1185,8 +1188,29 @@ const CASES = [
   ["docs", "git commit -m 'Change: docs/ux.md gets its rule'", THROUGH],
   ["docs", "git commit -F - <<'EOF'\nChange: docs/ux.md gets its rule\nEOF", THROUGH],
   ["docs", "gh pr create --draft --body 'see docs/ux.md'", THROUGH],
-  // what it can't read, which the PR's change review catches
-  ["docs", "rg -l rule docs | xargs sed -i s/a/b/", THROUGH],
+  // a write it can't read is turned down, as a doc may be among its paths
+  // (#89: fail closed), each way the reader can't tell
+  ["docs", "rg -l rule docs | xargs sed -i s/a/b/", docUnread("`xargs sed` gets its paths from its input, which this can't read")],
+  ["docs", "find . -name old -delete", docUnread("`find` acts on the files it finds, which this can't read")],
+  ["docs", 'for f in $(rg -l rule docs); do sed -i s/a/b/ "$f"; done', docUnread("`$f` names a path this can't read")],
+  ["docs", 'echo x > "$out"', docUnread('`> "$out"` writes a path this can\'t read')],
+  ["docs", 'cd "$wt" && sed -i s/a/b/ README.md', docUnread("`sed` runs in a folder this can't read")],
+  // after a cd it can't follow, a path named from there still can't be
+  // read, so the way through names it from / (ux review U10)
+  ["docs", 'cd "$wt" && sed -i s/a/b/ README.md', /so name each path it writes from \/ \(a full path\), or go to the folder by a path written out in full, or run it from your scratch folder if it writes only there\. A doc among/],
+  ["docs", 'rm -f "$x"', /A doc among them takes a note instead, in \S*claude\/doc-notes-feature\.md, as the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\) says \(the fact in one sentence, its evidence, its kind and its doc\); the doc-curator writes it before the PR leaves draft\.$/],
+  // a variable it can read (expansions), into a folder with no map; a
+  // command that only names its input's paths (plan review F1, F6)
+  ["docs", "S=/tmp/doc-gate-none; rm -rf $S/x", THROUGH],
+  ["docs", "git ls-files -m | xargs git add", THROUGH],
+  // a write it can't read before one it can: the doc's still held (critical review C3: a null path that throws lets the whole command through, lib's hook())
+  ["docs", "ls | xargs rm -f; sed -i s/a/b/ docs/ux.md", docHeld("docs/ux.md", "`sed` doesn't only read")],
+  // a substitution or variable in a word that's no path a command writes:
+  // the commit and PR forms every agent runs, which a shared "can't read"
+  // must not hold (critical review C9, plan pass of design 6e51a4e)
+  ["docs", "git commit -qm \"$(cat <<'EOF'\nx\nEOF\n)\"", THROUGH],
+  ["docs", 'gh pr create --draft --body "$(cat body.md)"', THROUGH],
+  ["docs", 'git commit -qm "$msg"', THROUGH],
   ["docsElsewhere", "sed -i s/a/b/ <repo>/docs/ux.md", docHeld("docs/ux.md", "`sed` doesn't only read")],
   ["docsElsewhere", "<repo>/README.md", docHeld("README.md", "an edit of it")],
   ["docsElsewhere", "cat <repo>/docs/ux.md", THROUGH],
@@ -1611,6 +1635,9 @@ test("reviewer-gate: a held agent writes scratch files in its own folder, but no
       [`find ${home} -name x | xargs rm -f`, /`xargs rm` gets its paths from its input/],
       [`cd ${own} && find ${home} | xargs -I{} rm {}`, /`xargs rm` gets its paths from its input/],
       [`cd ${own} && rm -f`, /`rm` names no path this can read/],
+      // find's own writes are the files it finds (#89), in its folder too
+      [`cd ${own} && find . -name x -delete`, /`find` acts on the files it finds, which this can't read/],
+      [`find ${own} -name x -exec rm {} +`, /`find` acts on the files it finds, which this can't read/],
     ])
       assert.match(run({ command }), why, `${agent_type}: ${command}`);
   }
@@ -1933,6 +1960,12 @@ test("survey-gate on main: branch first where origin is on GitHub; elsewhere the
   assert.match(edit(github) ?? "", BRANCH_FIRST, "a surveyed change on main");
   writeFileSync(join(github, "b.txt"), "x\n");
   assert.match(run("change-check", github)?.systemMessage ?? "", /^Branch main changes 1 files, but branch first: /);
+  // a write it can't read: the hold on main leads, then why this command (#89; ux design review U2)
+  const shell = runHook("survey-gate", { tool_name: "Bash", tool_input: { command: "git ls-files | xargs rm -f" }, cwd: github, session_id: "s" });
+  assert.match(
+    JSON.parse(shell.stdout || "{}").hookSpecificOutput?.permissionDecisionReason ?? "",
+    /^This command is turned down: branch first: main takes no edits .*`git worktree add -b <name> <path> origin\/main`.*\. It may write files in \S+, and this can't tell which: `xargs rm` gets its paths from its input, which this can't read; run it from your scratch folder if it writes only there\.$/,
+  );
   git(github, "switch", "-qc", BRANCH);
   assert.match(edit(github) ?? "", NO_SURVEY, "a branch takes the usual flow");
   surveyed(github);
@@ -2399,6 +2432,7 @@ test("survey-gate: a change a person sees waits for its design review", () => {
 test("survey-gate: a shell command's writes wait as an edit's", () => {
   const { repo } = scratchRepo();
   writeFileSync(join(repo, ".gitignore"), "*.log\n");
+  writeFileSync(join(repo, "old.log"), "x\n");
   const scratch = scratchDir();
   const run = (command, cwd = repo) => {
     const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
@@ -2427,15 +2461,125 @@ test("survey-gate: a shell command's writes wait as an edit's", () => {
     "sed -i s/b/c/ missing.txt",
     "rm -rf node_modules",
     "sed -n 1,5p b.txt",
-    // a module's name isn't a file, nor is a path in a variable this can't read
+    // a module's name isn't a file
     "node - b.txt <<'EOF'\nconst fs=require('fs');const p=process.argv[2];fs.writeFileSync(p,'x');\nEOF",
-    `A=$S/x; echo x > $A/b.txt`,
+    // a variable it can read (expansions), into the scratch folder (plan review F1)
+    `S=${scratch}; rm -rf $S/x`,
+    // a substitution in a word no write lands on (plan review F6)
+    "gh issue comment 1 --body \"$(cat <<'X'\nhi\nX\n)\"",
+    'git commit -qm "$(cat msg.txt)"',
+    "git ls-files -m | xargs git add",
+    // a glob writes what it matches, here an ignored file (critical review C11)
+    "rm -f *.log",
   ])
     assert.equal(run(command), null, command);
+  // a variable never set names a path this can't read (#89; critical review C10)
+  assert.match(
+    run("A=$S/x; echo x > $A/b.txt") ?? "",
+    /^Before this command, there is no survey for \S+: .*\. It may write files in \S+, and this can't tell which: `> \$A\/b\.txt` writes a path this can't read, so it waits as an edit does, and goes through once that's done; or run it from your scratch folder if it writes only there\.$/,
+  );
   // once the survey and its plan review are in, the same write goes through
-  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
-  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 4\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 4 expected files\n`);
   assert.equal(run("sed -i s/b/c/ b.txt"), null);
+  // as does a write it can't read (ux design review U1: the message says so)
+  assert.equal(run("git ls-files | xargs sed -i s/b/c/"), null);
+});
+
+// #89 (critical review C1 to C3, plan pass of design f4975de): a write
+// whose paths the reader can't tell waits before the survey, as #89's
+// `find . | xargs rm -f` should. Beyond xargs and a file command naming
+// nothing: one path of several in a variable, an in-place edit of a loop's
+// file, a glob, find's own deletes, a redirect into a variable, and a cd
+// it can't follow. A command run from the scratch folder, whose cd it can
+// follow, isn't the checkout's (C3: the hold reads the command's folder)
+test("survey-gate: a write it can't read waits before the survey (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (command, cwd = repo) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  // a `$` in an in-place edit's program is no path: the write it names is
+  // the scratch folder's, though the shell starts in the checkout (C7)
+  writeFileSync(join(scratch, "x.md"), "a \n");
+  for (const command of [`sed -i 's/ *$//' ${scratch}/x.md`, `sed -i '/^$/d' ${scratch}/x.md`, `perl -pi -e 's/a(\\d)/b$1/' ${scratch}/x.md`])
+    assert.equal(run(command), null, command);
+  const held = [];
+  for (const command of [
+    // the design's own scope (C1: "names no path" must count a word it can't read)
+    "find . | xargs rm -f",
+    'rm -rf "$x"',
+    // past it (C2)
+    'rm -f gone.txt "$y"',
+    'for f in $(git ls-files); do sed -i s/b/c/ "$f"; done',
+    "sed -i s/b/c/ *.txt",
+    "rm -f *.txt",
+    "find . -name b.txt -delete",
+    "find . -name b.txt -exec rm {} +",
+    'echo x > "$out"',
+    'cd "$wt" && git ls-files | xargs rm -f',
+    // a path the reader reads, after a cd it can't follow (C6, design 6e51a4e)
+    'cd "$wt" && sed -i s/b/c/ b.txt',
+    'cd "$(git rev-parse --show-toplevel)" && rm b.txt',
+  ])
+    if (run(command) === null) held.push(command);
+  assert.deepEqual(held, [], "went through before the survey");
+  // the scratch folder is no checkout, though the shell starts in one (C3)
+  assert.equal(run(`cd ${scratch} && ls | xargs rm -f`), null);
+  // with a docs map, doc-gate turns it down once the survey's done too, so
+  // the survey isn't promised as the way through (ux review U8)
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, "docs/map.md"), DOC_MAP);
+  assert.match(
+    run("find . | xargs rm -f"),
+    /^Before this command, there is no survey for \S+: .*\. It may write files in \S+, and this can't tell which: `xargs rm` gets its paths from its input, which this can't read, so it waits as an edit does, and in this repo, where only the doc-curator writes docs \(docs\/map\.md\), that's not enough: name each path it writes in the command itself, where this can read it, or run it from your scratch folder if it writes only there\.$/,
+  );
+  // a doc the command names isn't promised the survey either (ux review,
+  // third pass): doc-gate turns it down once the survey's done
+  writeFileSync(join(repo, "docs/ux.md"), "- a rule\n");
+  assert.match(
+    run("sed -i s/a/b/ docs/ux.md"),
+    /^Before this command, which writes docs\/ux\.md \(`sed`\), there is no survey for \S+: .*\. It's a doc, which in this repo only the doc-curator agent writes \(docs\/map\.md\), so the survey isn't enough: leave a note instead, as doc-gate's turn-down says\.$/,
+  );
+});
+
+// #89 (critical review C8, plan pass of design 6e51a4e): a dictated
+// survey covers its one settings file, so a write it can't read waits as a
+// named file past it does; beforeEdit with no path (the Design's call) asks
+// only whether what the branch changed so far is that file
+test("survey-gate: a dictated change holds a write it can't read (#89)", () => {
+  const SAID = "add a deny rule for Skill(x:pr) please";
+  const { repo } = scratchRepo();
+  git(repo, "switch", "-q", "main");
+  mkdirSync(join(repo, ".claude"));
+  commit(repo, ".claude/settings.json", "{}\n");
+  git(repo, "switch", "-q", BRANCH);
+  git(repo, "reset", "-q", "--hard", "main");
+  write(repo, "survey", `dictated: "${SAID}" .claude/settings.json\n`);
+  const transcript = join(scratchDir(), "t.jsonl");
+  writeFileSync(transcript, JSON.stringify({ type: "user", origin: { kind: "human" }, message: { role: "user", content: SAID } }) + "\n");
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s", transcript_path: transcript });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  // the named write past the settings file is held today
+  assert.match(run("rm a.txt"), /is dictated, but the change goes past \.claude\/settings\.json/);
+  for (const command of ["git ls-files | xargs rm -f", "find . -name a.txt -delete", 'rm -f "$x"'])
+    assert.notEqual(run(command), null, command);
+  assert.match(
+    run('rm -f "$x"') ?? "",
+    /^Before this command, the survey for \S+ is dictated, but `\$x` names a path this can't read, so it may write past \.claude\/settings\.json: change \.claude\/settings\.json with Edit to keep it dictated\. A dictated change is .*\.$/,
+  );
+  // a command that names the settings file is held too, as what it leaves
+  // there can't be read before it runs: the way through is Edit (ux
+  // review, second pass: the old message said it didn't read as JSON)
+  assert.match(
+    run("sed -i s/x/y/ .claude/settings.json") ?? "",
+    /^Before this command, which writes \.claude\/settings\.json \(`sed`\), the survey for \S+ is dictated, but a command's change to \.claude\/settings\.json can't be read before it runs: change it with Edit to keep it dictated\. A dictated change is .*\.$/,
+  );
 });
 
 // L210: at stakes, edits wait for the critical plan pass of the survey's
@@ -2517,6 +2661,31 @@ test("change-check: a script that rewrites a tracked file gets a nudge to read i
     /^A script rewrote `b\.txt`.* Its `\.replace\(` puts a `\$` pattern in the replacement, which JS reads as the match/s,
     "a new HEAD, and a `$&` replacement",
   );
+});
+
+// #89: an in-place edit whose files this can't name gets the nudge to read
+// the diff, once per HEAD; a write it can't read that edits nothing in
+// place (`xargs rm`) isn't a script's rewrite, and stays survey-gate's
+test("change-check: an in-place edit it can't name gets a nudge to read the diff", () => {
+  const { repo } = scratchRepo();
+  write(repo, "survey", "Change: x\nStakes: none: no\nExpected files: 1\n  b.txt\n");
+  write(repo, "plan-review", `# Change review: ${BRANCH} @ abc1234, plan, 0 to recheck, 1 expected files\n`);
+  writeFileSync(join(repo, "b.txt"), "B\n");
+  const bash = (command) => {
+    const ran = runHook("change-check", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.additionalContext : null;
+  };
+  assert.equal(bash("git ls-files | xargs rm -f"), null, "no in-place edit");
+  assert.equal(bash('git commit -qm "$(cat msg.txt)"'), null, "no write");
+  assert.match(
+    bash("git ls-files | xargs sed -i s/B/C/"),
+    /^A command edited files in place that this can't name: read its diff now \(`git diff`\) before the next step, as an edit by pattern hits what matches, not what you meant\. This can't name them as `xargs sed` gets its paths from its input, which this can't read; next time, change them with Edit \(the `change` skill's Build step \(`~\/\.claude\/skills\/change\/build\.md`\), "Edit through Edit, read first"\)\.$/,
+  );
+  assert.equal(bash('for f in $(git ls-files); do sed -i s/C/D/ "$f"; done'), null, "told once per HEAD");
+  commit(repo, "b.txt", "E\n");
+  writeFileSync(join(repo, "b.txt"), "F\n");
+  assert.match(bash('for f in $(git ls-files); do sed -i s/F/G/ "$f"; done'), /This can't name them as `\$f` names a path this can't read;/, "a new HEAD");
 });
 
 // a shell command's checkout is where its cds leave it, a cd in quoted
@@ -6246,4 +6415,574 @@ test("review-gate: a stacked branch's PR goes into the branch below it", () => {
   git(repo, "push", "-q", "origin", "below:main");
   git(repo, "fetch", "-q", "origin");
   assert.equal(run("gh pr merge 12"), null, "the branch below merged: main");
+});
+
+
+// #89, critical review C12 (plan pass of design f97042d): after a `cd`
+// this can't follow, every write it can't place waits, and every write it
+// can place is judged where it lands. An interpreter's program's write to
+// a relative path was held on the old code (its path walks up to the
+// checkout) and must stay held; a redirect or file command aimed at an
+// absolute path outside any checkout (the scratch folder) goes through as
+// it did
+test("survey-gate: after a cd it can't follow, a program's write waits and an absolute one is read (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  for (const command of [
+    `cd "$wt" && node - <<'EOF'\nrequire('fs').writeFileSync('b.txt', 'x');\nEOF`,
+    `cd "$(git rev-parse --show-toplevel)" && python3 - <<'EOF'\nopen('b.txt', 'w').write('x')\nEOF`,
+  ])
+    assert.notEqual(run(command), null, command);
+  for (const command of [`cd "$wt" && pnpm test > ${join(scratch, "out.log")} 2>&1`, `cd "$(git rev-parse --show-toplevel)" && rm -f ${join(scratch, "a.log")}`])
+    assert.equal(run(command), null, command);
+});
+
+// #89, critical review C13 (plan pass of design f97042d): an in-place
+// edit's program is no path, whatever flags come before it: sed's -E (no
+// value) and perl's -pe, -ne, -0777 -pe (the program follows the cluster).
+// Each edits a named file in the scratch folder, from a checkout before
+// its survey, or a named file that's no doc in a repo with a docs map
+test("survey-gate and doc-gate: sed -i -E's and perl -i -pe's program is no path (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  writeFileSync(join(scratch, "x.md"), "a \n");
+  const run = (hook, command, cwd) => {
+    const ran = runHook(hook, { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const x = join(scratch, "x.md");
+  for (const command of [`sed -i -E 's/ +$//' ${x}`, `sed -i -E 's/a/b/' ${x}`, `perl -i -pe 's/a(\\d)/b$1/' ${x}`, `perl -0777 -i -pe 's/\\n$//' ${x}`])
+    assert.equal(run("survey-gate", command, repo), null, command);
+  const docs = docsRepo();
+  for (const command of ["sed -i -E 's/a/b/' pkg/a.ts", "perl -i -pe 's/(a)$/$1b/' pkg/a.ts"]) assert.equal(run("doc-gate", command, docs), null, command);
+  // reviewer-gate: the critical-reviewer's in-place edit in its own copy
+  const root = scratchDir();
+  const own = join(root, "agents", AGENT);
+  write(repo, "survey", "Change: x\n");
+  const ran = runHook("reviewer-gate", { cwd: repo, agent_id: AGENT, agent_type: "critical-reviewer", scratchpad_dir: root, tool_input: { command: `cd ${own}/wt && sed -i -E 's/a/b/' x.md` } });
+  assert.equal(ran.stdout.trim(), "", "sed -i -E in its own copy");
+});
+
+// #89, critical review C14 (plan pass of design f97042d): a shell that
+// find's -exec or xargs runs gets its paths from what they find: its
+// writes can't be read, and wait before the survey, as `xargs rm` does
+test("survey-gate: a shell run by find -exec or xargs waits before the survey (#89)", () => {
+  const { repo } = scratchRepo();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [
+    `find . -name b.txt -exec sh -c 'rm "$1"' _ {} \\;`,
+    `find . -name b.txt -exec bash -c 'for f; do sed -i s/b/c/ "$f"; done' _ {} +`,
+    `git ls-files | xargs -I{} sh -c 'rm {}'`,
+  ])
+    if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C15 (plan pass of design f97042d): a write it can't
+// read is judged where its words point too, not only where it runs: from
+// the scratch folder, find's start path, or a word's literal folder before
+// its `$` or `{}`, names the checkout it writes in
+test("survey-gate: a write it can't read is judged where its words point (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [`find ${repo} -name b.txt -delete`, `git -C ${repo} ls-files | xargs -I{} rm ${repo}/{}`, `rm ${repo}/"$f"`])
+    if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+  // run from the scratch folder already, it isn't told to run from there
+  assert.match(
+    run(`rm ${repo}/"$f"`),
+    /^Before this command, there is no survey for \S+: .*\. It may write files in \S+, and this can't tell which: `\S+\/\$f` names a path this can't read, so it waits as an edit does, and goes through once that's done\.$/,
+  );
+});
+
+// #89, critical review C16 (plan pass of design c438140): cp, install,
+// ln, rsync and scp write only their last word (LAST_WRITES); a source
+// they only read, in a variable or a substitution, is no write this can't
+// read. Each writes only the scratch folder, from a checkout before its
+// survey, or in a repo with a docs map
+test("survey-gate and doc-gate: a copy's source in a variable is read, not written (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (hook, command, cwd) => {
+    const ran = runHook(hook, { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const commands = [`cp "$f" ${join(scratch, "out.txt")}`, `cp "$(git rev-parse --show-toplevel)/b.txt" ${scratch}/`, `rsync -a "$src"/ ${join(scratch, "copy")}/`, `ln -s "$(pwd)/b.txt" ${join(scratch, "lnk")}`];
+  const held = [];
+  for (const command of commands) if (run("survey-gate", command, repo) !== null) held.push(`survey-gate: ${command}`);
+  const docs = docsRepo();
+  for (const command of commands) if (run("doc-gate", command, docs) !== null) held.push(`doc-gate: ${command}`);
+  assert.deepEqual(held, [], "held a copy that writes only the scratch folder");
+});
+
+// #89, critical review C17 (plan pass of design c438140): the command
+// find's -exec runs names its own paths: a literal one it writes is judged
+// where it lands, and find's start path after -L, -H or -P is one too.
+// From the scratch folder, each writes the checkout before its survey
+test("survey-gate: find -exec's literal target and find -L's start path are judged where they point (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  writeFileSync(join(scratch, "x.txt"), "x\n");
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [`find . -name x.txt -exec cp {} ${repo}/ \\;`, `find -L ${repo} -name b.txt -delete`])
+    if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C18 (plan pass of design c438140): a shell xargs or
+// find runs, whose text writes nothing, writes nothing: its text is read
+// as a top-level `sh -c` is, with the paths it's handed unread. In a repo
+// with a docs map, on its branch, doc-gate lets each through
+test("doc-gate: a shell run by xargs or find that only reads goes through (#89)", () => {
+  const docs = docsRepo();
+  const run = (command) => {
+    const ran = runHook("doc-gate", { tool_name: "Bash", tool_input: { command }, cwd: docs, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const held = [];
+  for (const command of [`rg -l a pkg | xargs -I{} sh -c 'echo "== {}"; head -5 {}'`, `find pkg -name '*.sh' -exec bash -n {} \\;`])
+    if (run(command) !== null) held.push(command);
+  assert.deepEqual(held, [], "turned down a shell that only reads");
+});
+
+// #89, critical review C19 (plan pass of design c438140): after a `cd`
+// this can't follow, a later relative `cd ..` or `../` is still somewhere
+// this can't read, not the folder the agent started in
+test("survey-gate: a relative path after a lost cd stays unread past a `..` (#89)", () => {
+  const { repo } = scratchRepo();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  assert.notEqual(run(`cd "$wt" && cd .. && rm -f c.txt`), null, "went through before the survey");
+});
+
+// #89, the other side of C16 and C18: a copy's target in a flag is still
+// read as its write, and a shell xargs or find runs that writes what it's
+// handed, or under a token this doesn't know, still waits
+test("survey-gate: a copy's target flag and a handed shell's write wait before the survey (#89)", () => {
+  const { repo } = scratchRepo();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [
+    'cp -t "$d" a.txt b.txt',
+    "git ls-files | xargs -I{} sh -c 'rm {}'",
+    "git ls-files | xargs -I% sh -c 'rm %'",
+    `git ls-files | xargs sh -c 'rm "$@"' _`,
+    "find . -name b.txt -exec sh -c 'rm {}' \\;",
+    "find . -name b.txt -exec node -e 'x' {} \\;",
+  ])
+    if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+  assert.match(run("git ls-files | xargs -I{} sh -c 'rm {}'"), /`rm` writes the paths `find` or `xargs` hands it \(`\{\}`\), which this can't read/);
+});
+
+// #89, critical review C20 (recheck of C16 to C19, design 851227f): a
+// shell find or fd runs keeps find's start paths as where its unread
+// write points, and a shell whose text itself sits in a variable is a
+// write this can't read, run by find, fd or xargs. Each deletes or makes
+// a file in the checkout before its survey
+test("survey-gate: a shell find or xargs runs is judged where find starts, and its text in a variable waits (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (command, cwd) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const [command, cwd] of [
+    [`find ${repo} -name b.txt -exec sh -c 'rm -f "$0"' {} \\;`, scratch],
+    [`find ${repo} -name b.txt -execdir sh -c 'touch y.txt' \\;`, scratch],
+    [`find . -name b.txt -exec bash -c "$c" {} \\;`, repo],
+    [`git ls-files | xargs -I{} sh -c "$c"`, repo],
+  ])
+    if (run(command, cwd) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C21 (recheck of C16 to C19, design 851227f): a
+// copy's target is `-t`'s value in a cluster too (`-rt`), install -d and
+// rsync --remove-source-files write every path they name, and a literal
+// `-t` target is the write, not the last word
+test("survey-gate: a copy's target in a cluster, install -d's folders and rsync's removed sources wait before the survey (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const run = (command, cwd) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const [command, cwd] of [
+    [`cp -rt "$d" a.txt ${join(scratch, "y.txt")}`, repo],
+    [`install -d "$x" ${join(scratch, "k")}`, repo],
+    [`rsync --remove-source-files "$f" ${scratch}/`, repo],
+    [`cp -t ${repo}/ ${join(scratch, "x.txt")} ${join(scratch, "y.txt")}`, scratch],
+  ])
+    if (run(command, cwd) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C19 recheck (design 851227f): a `cd` into a
+// substitution, or into a variable's `..`, is no folder this can read either
+test("survey-gate: a relative path after a cd into a substitution stays unread past a `..` (#89)", () => {
+  const { repo } = scratchRepo();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [`cd "$(mktemp -d)" && cd .. && rm -f c.txt`, `cd "$wt/.." && rm -f c.txt`]) if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, [polish] in the recheck of C16 to C19: find's second -exec, a shell
+// whose -c text is a variable, eval of one, and a shell reading its
+// program from a pipe each write files this can't read
+test("survey-gate: a second -exec, `sh -c \"$c\"`, `eval \"$c\"` and `| sh` wait before the survey (#89)", () => {
+  const { repo } = scratchRepo();
+  const run = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const through = [];
+  for (const command of [`find . -name b.txt -print -exec echo {} \\; -exec rm {} \\;`, `bash -c "$c"`, `eval "$c"`, `printf 'rm -f b.txt\\n' | sh`])
+    if (run(command) === null) through.push(command);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C24 to C29 (plan pass on design ecaf697): writes
+// survey-gate lets through before the survey, each a real delete or edit
+// in the checkout. `where` runs it from the checkout or a scratch folder
+const throughBeforeSurvey = (rows) => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const through = [];
+  for (const [where, command] of rows(repo, scratch)) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: where === "repo" ? repo : scratch, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    if (!ran.stdout.trim()) through.push(command);
+  }
+  return through;
+};
+
+// C24: a `cd` this can't follow is judged where the agent started, so
+// from outside a checkout it points nowhere; the first row was held
+// before C19's fix (resolve collapsed `$x/..`)
+test("survey-gate: a write after a cd this can't follow is judged where the cd points (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `cd "${repo}/$x/.." && rm -f b.txt`],
+    ["scratch", `cd "${repo}/$x" && rm -f b.txt`],
+    ["scratch", `cd "$(git -C ${repo} rev-parse --show-toplevel)" && rm -f b.txt`],
+    ["scratch", `cd "$(dirname ${repo}/b.txt)" && rm -f b.txt`],
+    ["scratch", `for d in ${repo}; do cd "$d" && rm -f b.txt; done`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C25: xargs run from outside the checkout writes what the command before
+// it lists, and that names the checkout (#89's own shape, from elsewhere)
+test("survey-gate: xargs's write points where the pipe before it lists (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `find ${repo} -name b.txt | xargs rm -f`],
+    ["scratch", `rg -l b ${repo} | xargs sed -i s/b/c/`],
+    ["scratch", `fd b.txt ${repo} | xargs rm -f`],
+    ["scratch", `find ${repo} -name b.txt -print0 | xargs -0 sh -c 'rm -f "$@"' _`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C26: cd's own flags, `cd -`, pushd and env -C move into the checkout,
+// and dirOf reads a flag as a folder or doesn't see the move
+test("survey-gate: cd's flags, cd -, pushd and env -C are moves this follows or can't read (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => [
+    ["scratch", `cd -P ${repo} && rm -f b.txt`],
+    ["scratch", `cd -- ${repo} && rm -f b.txt`],
+    ["scratch", `pushd ${repo} && rm -f b.txt`],
+    ["scratch", `env -C ${repo} rm -f b.txt`],
+    ["scratch", `env --chdir=${repo} rm -f b.txt`],
+    ["repo", `cd ${scratch} && cd - && rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C27: a command whose name is a variable or a substitution runs
+// something this can't read, at the top level, in a shell's -c text or eval
+test("survey-gate: a command named by a variable or a substitution waits before the survey (#89)", () => {
+  const through = throughBeforeSurvey(() => [
+    ["repo", `$c b.txt`],
+    ["repo", `"$cmd" -f b.txt`],
+    ["repo", `$(echo rm) -f b.txt`],
+    ["repo", `bash -c "$c; true"`],
+    ["repo", `eval "$c; true"`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C29: find takes `\+` as `+`, so it ends a run as `\;` does
+test("survey-gate: find's `\\+` ends its -exec, and the next one is read (#89)", () => {
+  const through = throughBeforeSurvey(() => [["repo", `find . -name b.txt -exec echo {} \\+ -exec rm {} \\;`]]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C30 to C33 (recheck 1 on the prototype, 7bac849)
+
+// C30: namedIn is read for the top command only; a shell's text, eval or
+// a heredoc gets its caller's folders, never its own
+test("survey-gate: an unread write in a shell's text points at the folders that text names (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `bash -c 'cd "${repo}/$x" && rm -f b.txt'`],
+    ["scratch", `bash -c 'cd "$(dirname ${repo}/b.txt)" && rm -f b.txt'`],
+    ["scratch", `bash <<'X'\ncd "${repo}/$x" && rm -f b.txt\nX`],
+    ["scratch", `eval 'cd "${repo}/$x" && rm -f b.txt'`],
+    ["scratch", `bash -c 'rg -l b ${repo} | xargs sed -i s/b/c/'`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C31: `$HOME` is read nowhere, though `~` is everywhere: the shell and
+// the hook share it
+test("survey-gate: HOME's variable is read as ~ is (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const env = { ...process.env, HOME: dirname(repo) };
+  const through = [];
+  for (const command of [`cd ~/${basename(repo)} && rm -f b.txt`, `cd "$HOME/${basename(repo)}" && rm -f b.txt`, `rm -f "$HOME/${basename(repo)}/b.txt"`, `sed -i s/b/c/ \${HOME}/${basename(repo)}/b.txt`]) {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" }, { env });
+    assert.equal(ran.status, 0, ran.stderr);
+    if (!ran.stdout.trim()) through.push(command);
+  }
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C32: pushd -n moves nothing (it only adds to the stack), and env -C
+// still moves the command its -S string runs
+test("survey-gate: pushd -n stays put, and env -C moves what -S runs (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => [
+    ["repo", `pushd -n ${scratch} && rm -f b.txt`],
+    ["scratch", `env -C ${repo} -S 'rm -f b.txt'`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C33: a write held only because the command names a checkout (namedIn)
+// says to name its path, not only to write a survey or branch first
+test("survey-gate: a write held where the command only names a checkout says to name its path (#89)", () => {
+  const { repo } = scratchRepo();
+  const scratch = scratchDir();
+  const hold = (command) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
+  };
+  assert.match(hold(`cp ${repo}/b.txt "$(mktemp)"`), /name each path it writes/, "before the survey");
+  withOrigin(repo);
+  git(repo, "switch", "-q", "main");
+  assert.match(hold(`git -C ${repo} show HEAD:a.txt > "$(mktemp)"`), /name each path it writes/, "on main");
+});
+
+// #89, critical review C34, C35 (recheck 2 on the prototype, 74b71e7)
+
+// C34: env -C is read only when every word before env is a wrapper or a
+// flag, so a wrapper's valued option (`timeout -s KILL`, `xargs -a
+// <file>`) drops the move; and env -C's own folder isn't a word namedIn
+// reads, so a lost one points nowhere
+test("survey-gate: env -C moves its command after any wrapper, and a lost -C points where it names (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `timeout -s KILL 5 env -C ${repo} rm -f b.txt`],
+    ["scratch", `xargs -a /dev/null env -C ${repo} rm -f b.txt`],
+    ["scratch", `env -C "${repo}/$x" rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C35: HOME read as `~` only when the command gives it no literal value;
+// one it sets at run time is the folder the command chose
+test("survey-gate: HOME the command sets at run time is a folder this can't read (#89)", () => {
+  const through = throughBeforeSurvey(() => [
+    ["repo", `export HOME="$(pwd)" && rm -f "$HOME/b.txt"`],
+    ["repo", `read -r HOME < <(pwd); rm -f "$HOME/b.txt"`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C34, C37 and a polish note (recheck 3 on the
+// prototype, d635a54)
+
+// C34, still open: chdirOf reads only the first env unwrapped reads past,
+// so env wrapping env (`env env`, `env -i env`, `env FOO=1 env`) and
+// `time -p` drop the -C; and a lost folder joined to its flag
+// (`-C"<dir>/$x"`, `--chdir="<dir>/$x"`) points nowhere. Each deletes
+// <repo>/b.txt in bash
+test("survey-gate: env -C moves its command after env itself and time -p, and a lost joined -C points where it names (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `env env -C ${repo} rm -f b.txt`],
+    ["scratch", `env -i env -C ${repo} rm -f b.txt`],
+    ["scratch", `env FOO=1 env -C ${repo} rm -f b.txt`],
+    ["scratch", `time -p env -C ${repo} rm -f b.txt`],
+    ["scratch", `env -C"${repo}/$x" rm -f b.txt`],
+    ["scratch", `env --chdir="${repo}/$x" rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// polish: `~` and a bare `cd` are the HOME the command sets, as `$HOME`
+// is since C35's fix. Each deletes <repo>/b.txt in bash
+test("survey-gate: ~ and a bare cd under a HOME the command sets are folders this can't read (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `HOME=${repo}; cd ~ && rm -f b.txt`],
+    ["scratch", `export HOME=${repo}; cd && rm -f b.txt`],
+    ["scratch", `HOME=${repo}; rm -f ~/b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// C37: the redirect's message masks each substitution as `$(…)`, and
+// keeps the underscores the command typed after it
+test("survey-gate: a held redirect's message quotes the underscores the command typed (#89)", () => {
+  const { repo } = scratchRepo();
+  const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command: `git -C ${repo} show HEAD:a.txt > "$(mktemp)_out.txt"` }, cwd: scratchDir(), session_id: "s" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason, /`> "\$\(…\)_out\.txt"`/);
+});
+
+// #89, critical review C38 and two polish notes (recheck 4 on the
+// prototype, e1583bd)
+
+// C38: a held redirect inside a substitution is quoted from its own
+// text, not a slice of the outer command at the inner one's offsets
+test("survey-gate: a held redirect inside a substitution is quoted as typed (#89)", () => {
+  const { repo } = scratchRepo();
+  const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command: `v=$(git -C ${repo} show HEAD:a.txt > "$(mktemp)_x"); echo ok` }, cwd: scratchDir(), session_id: "s" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason, /`> "\$\(…\)_x"`/);
+});
+
+// polish: a HOME the command sets reaches the shell it runs, so `~` and a
+// bare `cd` in a shell's -c text are that HOME too. Each deletes
+// <repo>/b.txt in bash
+test("survey-gate: ~ and a bare cd in a shell's text under a HOME the command sets are folders this can't read (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `HOME=${repo} bash -c 'cd && rm -f b.txt'`],
+    ["scratch", `HOME=${repo} bash -c 'rm -f ~/b.txt'`],
+    ["scratch", `export HOME=${repo}; bash -c 'cd ~ && rm -f b.txt'`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// polish: wrappers the reader doesn't know run the command in their
+// words, as nice and timeout do; and env's -i joined to its -C. Each
+// deletes <repo>/b.txt in bash, and goes through on main too
+test("survey-gate: a write under nohup, stdbuf, setsid or env -iC is read (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["repo", "nohup rm -f b.txt"],
+    ["repo", "stdbuf -o0 rm -f b.txt"],
+    ["repo", "setsid -w rm -f b.txt"],
+    ["scratch", `env -iC ${repo} rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C39 (recheck 5 on the prototype, 7839be8)
+
+// C39: flock opens its lock word, making the file when it's missing, so
+// that word is a path it writes. Read as a wrapper whose first word is
+// dropped, `flock <checkout>/.git/index.lock cat a.txt` passes as a
+// reader for a held reviewer and leaves a lock that stops the author's
+// git (held on e1583bd, where flock was no reader)
+test("reviewer-gate: flock's lock word is a path it writes (#89)", () => {
+  const { repo } = scratchRepo();
+  for (const command of [`flock ${repo}/x.lock rg foo ${repo}`, `flock ${repo}/.git/index.lock cat a.txt`]) {
+    const ran = runHook("reviewer-gate", { tool_name: "Bash", tool_input: { command }, cwd: repo, session_id: "s", agent_id: AGENT, agent_type: "change-reviewer" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.notEqual(ran.stdout.trim(), "", `${command} went through`);
+  }
+});
+
+// and in a checkout before its survey (through on main too)
+test("survey-gate: flock's lock word is a path it writes (#89)", () => {
+  const through = throughBeforeSurvey(() => [["repo", "flock x.lock true"]]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, critical review C40 and a polish note (recheck 6 on the
+// prototype, b030937)
+
+// C40: flock opens a folder read-only and makes nothing there, so a lock
+// word that's a folder is no write (held on b030937 as one, naming no
+// file: "which writes  (`flock .`)")
+test("survey-gate: flock on a folder writes nothing (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["repo", "flock . true"],
+    ["scratch", `flock ${repo} true`],
+  ]);
+  assert.equal(through.length, 2, "held before the survey");
+});
+
+// polish: each flock down the wrappers makes its lock, not only the first
+test("survey-gate: a flock under another flock makes its lock too (#89)", () => {
+  const through = throughBeforeSurvey(() => [
+    ["repo", "flock /tmp/l flock x.lock true"],
+    ["repo", "timeout 5 flock /tmp/l flock x.lock true"],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// #89, recheck 7 on the prototype (9db9b85): a lock that's a folder is
+// skipped, so the folder is looked up where flock runs, not where the
+// agent stands: a `sub` folder beside the agent doesn't hide the file flock
+// makes in the checkout (green on 9db9b85; pins the `dir` locked() is given)
+test("survey-gate: flock's folder is looked up where flock runs (#89)", () => {
+  const through = throughBeforeSurvey((repo, scratch) => {
+    mkdirSync(join(scratch, "sub"));
+    return [
+      ["scratch", `env -C ${repo} flock sub true`],
+      ["scratch", `cd ${repo} && flock sub true`],
+      ["scratch", `timeout 5 env -C ${repo} flock sub true`],
+      ["scratch", `pushd ${repo} && flock sub true`],
+    ];
+  });
+  assert.deepEqual(through, [], "went through before the survey");
+});
+
+// the review's polish (recheck 7): sudo's -D/--chdir moves its command as
+// env's -C does
+test("survey-gate: sudo -D moves its command (#89)", () => {
+  const through = throughBeforeSurvey((repo) => [
+    ["scratch", `sudo -D ${repo} rm -f b.txt`],
+    ["scratch", `sudo --chdir=${repo} rm -f b.txt`],
+  ]);
+  assert.deepEqual(through, [], "went through before the survey");
 });

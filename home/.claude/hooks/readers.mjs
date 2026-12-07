@@ -8,10 +8,10 @@
 // reads the paths each simple command names (the doc gate's, and the steps
 // audit's Markdown); `programWrites`, what an interpreter's program writes
 // (the doc gate's).
-import { existsSync } from "node:fs";
+import { existsSync, globSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
-import { BOUNDARY, dirOf, has, HEREDOC, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
+import { basename, dirname, resolve } from "node:path";
+import { BOUNDARY, dirOf, has, HEREDOC, lostIn, masked, positional, REDIRECT, substitutions, unquote, WORD } from "./lib.mjs";
 
 // the words after a wrapper's own options, where `valued` options take the
 // next word (unless their value is attached)
@@ -202,10 +202,33 @@ const NODE_OWN = { "--permission": false, "--allow-fs-read": true, "-e": true, "
 // commands that run the command in their words: each runs a reader or not
 const WRAPPERS = {
   command: (words) => (/^-[vV]$/.test(words[0]) ? [] : words),
-  time: (words) => words,
+  time: (words) => after(words, ["-f", "--format", "-o", "--output"]),
+  // and those that run it detached, buffered, at a priority, under a lock
+  // or as another user (the review's polish: `nohup rm -f b.txt`)
+  nohup: (words) => words,
+  setsid: (words) => after(words, []),
+  stdbuf: (words) => after(words, ["-i", "-o", "-e"]),
+  ionice: (words) => after(words, ["-c", "-n", "-p", "-P", "-u"]),
+  sudo: (words) => after(words, ["-u", "-g", "-U", "-C", "-D", "--chdir", "-h", "-p", "-r", "-t", "-T"]),
+  // its first word is the lock; -c runs a shell's text
+  flock: (words) => {
+    const [, ...rest] = after(words, ["-w", "--timeout", "-E", "--conflict-exit-code"]);
+    return /^(?:-c|--command)$/.test(rest[0] ?? "") ? ["sh", "-c", rest[1] ?? ""] : rest;
+  },
   nice: (words) => after(words, ["-n"]),
   timeout: (words) => after(words, ["-s", "-k", "--signal", "--kill-after"]).slice(1),
   xargs: (words) => after(words, ["-I", "-i", "-n", "-P", "-L", "-l", "-s", "-d", "-E", "-e", "-a"]),
+  // its -S string is split into a command, read here as a shell's
+  // program; its -C folder is pathsOf's (critical review C26)
+  env: (words) => {
+    const split = words.findIndex((word) => /^(?:-S|--split-string)$/.test(word) || /^-S.|^--split-string=/.test(word));
+    if (split >= 0) return ["sh", "-c", /^-S./.test(words[split]) ? words[split].slice(2) : words[split].includes("=") ? words[split].slice(words[split].indexOf("=") + 1) : (words[split + 1] ?? "")];
+    // its NAME=value words come before its command
+    let at = 0;
+    while (at < words.length && words[at].startsWith("-")) at += /^(?:-[iv0]*[uC]|--unset|--chdir)$/.test(words[at]) ? 2 : 1;
+    const rest = words.slice(at);
+    return rest.slice(Math.max(0, rest.findIndex((word) => !/^\w+=/.test(word))));
+  },
 };
 
 // shell words that start or end a loop or branch around the commands
@@ -259,7 +282,8 @@ export const notReader = (words) => {
 //   to `end` in the text, the redirects and heredoc bodies blanked out of
 //   it. `text` is the command with its substitutions blanked
 export const walk = (command) => {
-  const chars = command.replace(/\\\n/g, "  ").split("");
+  const source = command.replace(/\\\n/g, "  ");
+  const chars = source.split("");
   const subs = [];
   for (const { start, end, inner } of substitutions(chars.join(""))) {
     subs.push({ inner, arithmetic: /^\(.*\)$/s.test(inner), start, end });
@@ -267,12 +291,24 @@ export const walk = (command) => {
   }
   const text = chars.join("");
   const hidden = masked(text);
+  // a redirect as typed, each substitution in it shown as `$(…)`, never
+  // the mask (critical review C37, C38: `> "$(mktemp)_out.txt"`)
+  const shown = (at, end) => {
+    let out = "";
+    let from = at;
+    for (const one of [...subs].sort((a, b) => a.start - b.start)) {
+      if (one.start < from || one.end > end) continue;
+      out += `${source.slice(from, one.start)}$(…)`;
+      from = one.end;
+    }
+    return `${out}${source.slice(from, end)}`.trim();
+  };
 
   const blank = hidden.split("");
   const redirects = [];
   for (const found of hidden.matchAll(new RegExp(REDIRECT, "dg"))) {
     const op = found[0].match(/^(?:\d*|&)([<>|]+)/)?.[1] ?? "";
-    redirects.push({ op, target: found[1] === undefined ? undefined : unquote(text.slice(...found.indices[1])), at: found.index, raw: text.slice(found.index, found.index + found[0].length).trim() });
+    redirects.push({ op, target: found[1] === undefined ? undefined : unquote(text.slice(...found.indices[1])), at: found.index, raw: text.slice(found.index, found.index + found[0].length).trim(), shown: shown(found.index, found.index + found[0].length) });
     blank.fill(" ", found.index, found.index + found[0].length);
   }
   const heredocs = [];
@@ -310,6 +346,30 @@ export const unwrapped = (words) => {
   return WRAPPERS[name] && args.length ? unwrapped(WRAPPERS[name](args)) : words;
 };
 
+// the file flock opens, down the wrappers, made when it's missing: a
+// write, read as a redirect's `>>` is, so a held agent's own folder takes
+// it and a checkout's holds it (critical review C39: `flock
+// <checkout>/.git/index.lock cat a.txt` leaves a lock that stops git).
+// Each flock's, a flock under another too; never a file descriptor
+// (`flock 9`) or a folder that's there, which it opens and makes nothing
+// in (C40: `flock . true`), resolved from `dir` when it's known
+const locked = (words, dir = null) => {
+  const locks = [];
+  for (;;) {
+    while (KEYWORD.test(words[0]) || (/^IFS=/.test(words[0]) && words.length > 1)) words = words.slice(1);
+    const [name, ...args] = words;
+    if (!WRAPPERS[name] || !args.length) return locks;
+    if (name === "flock") {
+      const [lock] = after(args, ["-w", "--timeout", "-E", "--conflict-exit-code"]);
+      const target = lock && unquote(lock);
+      const at = target && !target.includes("$") && (target.startsWith("/") ? target : dir && resolve(dir, target.replace(/^~(?=\/|$)/, homedir())));
+      const folder = at && existsSync(at) && statSync(at).isDirectory();
+      if (target && !/^\d+$/.test(target) && !folder) locks.push({ op: ">>", target, raw: `flock ${lock}`, shown: `flock ${lock}` });
+    }
+    words = WRAPPERS[name](args);
+  }
+};
+
 // whether a redirect writes its target: out to a file, not to /dev/null,
 // stdout, stderr or another fd
 export const writes = ({ op, target }) => />/.test(op) && target !== undefined && !["/dev/null", "/dev/stdout", "/dev/stderr"].includes(target);
@@ -331,6 +391,9 @@ export const notReading = (command, allows) => {
   const written = parts.redirects.find((redirect) => writes(redirect) && !allows?.(redirect, unseen));
   if (written) return `\`${written.raw}\` writes a file`;
   for (const { words } of parts.commands) {
+    // flock's lock, which it makes (critical review C39)
+    const lock = locked(words).find((one) => !allows?.(one, unseen));
+    if (lock) return `\`${lock.raw}\` writes a file`;
     const why = notReader(words);
     if (why) return why;
   }
@@ -349,7 +412,11 @@ const ASSIGNED = /(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^']*'|"[^"$`\\]*"|[^\s;&|()<>$
 const FOR = /(?:^|[\s;&|(])for\s+([A-Za-z_]\w*)\s+in\s+([^\s;&|()<>$`'"\\]+(?:[ \t]+[^\s;&|()<>$`'"\\]+)*)[ \t]*(?:;|\n)\s*do\b/g;
 const FOR_TEXTS = 64;
 const reference = (name) => new RegExp(String.raw`\$(?:\{${name}\}|${name}\b)`, "g");
-export const expansions = (command) => {
+// whether a command names HOME other than as `$HOME` (`export HOME=…`,
+// `read HOME`): then its `$HOME`, `~` and bare `cd` are a folder this
+// can't read, and so are those of each text it runs (C35)
+const setsHome = (command) => /(?<![$\w{])HOME\b/.test(command);
+export const expansions = (command, homeSet = setsHome(command)) => {
   const values = new Map();
   for (const [, name, raw] of command.matchAll(ASSIGNED)) {
     const value = raw.replace(/^(['"])(.*)\1$/s, "$2");
@@ -357,6 +424,13 @@ export const expansions = (command) => {
   }
   let text = command;
   for (const [name, value] of values) if (value !== null) text = text.replace(reference(name), () => value);
+  // HOME, which the agent's shell and this hook share, is read as `~` is
+  // (critical review C31), unless the command names HOME other than as
+  // `$HOME` (`export HOME=…`, `read HOME`; C35)
+  // `~` and a bare `cd` alike, as `$HOME` this can't read (the review's
+  // polish to C35: `HOME=<dir>; cd ~ && rm -f b.txt`)
+  if (!homeSet) text = text.replace(reference("HOME"), () => homedir());
+  else text = text.replace(/(?<=^|[\s=:'"(])~(?=\/|[\s;&|)'"]|$)/gm, () => "$HOME").replace(/(?<![\w-])cd(?=[ \t]*(?:$|[;&|)]))/gm, () => "cd $HOME");
   let texts = [text];
   for (const [, name, words] of text.matchAll(FOR)) {
     const each = words.split(/[ \t]+/);
@@ -384,7 +458,7 @@ export const pathIn = (word, dir, unseen) => {
     .replace(/^(?:\w+|--?[\w-]+)=/, "")
     .replace(/^.*:(?!\/\/)/, "")
     .replace(/^~(?=\/|$)/, homedir());
-  if (!value || value.includes("$") || (unseen && value.includes(unseen))) return null;
+  if (!value || value.includes("$") || value.includes("{}") || (unseen && value.includes(unseen))) return null;
   return { path: resolve(dir, value), glob: /[*?[]/.test(value) };
 };
 
@@ -409,6 +483,10 @@ const tokens = (program) =>
 //   printOnly; AWK_WRITES); ex, vi, vim, nvim and ed: of any
 // null for any other command. What it can't read: a path a program builds
 // (a template, a join of variables), and a script file's own program.
+// A shell's or eval's program in a variable (`bash -c "$c"`, `eval "$c"`)
+// is run as its text, whose command this can't name (unreadOf's NAMELESS;
+// critical review C20, C23, C27). A shell's read from its input (`| sh`,
+// no -c, heredoc or script) is `unread` (why; C23)
 export const programWrites = (words, heredocs) => {
   const at = words.findIndex((word) => !/^\w+=/.test(word));
   const [name, ...args] = at < 0 ? [] : words.slice(at);
@@ -416,7 +494,10 @@ export const programWrites = (words, heredocs) => {
   if (CODE.test(name)) return codeWrites(name, program);
   if (SHELLS.test(name)) {
     const c = args.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
-    return { writes: [], runs: c >= 0 ? args.slice(c + 1, c + 2) : heredocs };
+    if (c >= 0) return { writes: [], runs: args.slice(c + 1, c + 2) };
+    if (heredocs.length) return { writes: [], runs: heredocs };
+    if (has(args, "-s") || !args.some((word) => !/^-/.test(word))) return { writes: [], runs: [], unread: `\`${name}\` runs the program it reads from its input, which this can't read` };
+    return { writes: [], runs: [] };
   }
   if (name === "eval") return { writes: [], runs: [args.join(" ")] };
   if (SEDS.test(name)) {
@@ -565,69 +646,390 @@ const LAST_WRITES = /^(?:cp|install|ln|rsync|scp)$/;
 //   name it (`git add a.js`, `node build.mjs`), so a caller that needs a
 //   real write reads `words` (`sed -i`)
 // - "program": a path an interpreter's program writes (programWrites)
+// - "unread": a write whose paths this can't read (`path` null, `why`
+//   says why): a command that writes files (writesFiles) whose paths
+//   pathsOf's `unread` says it can't read, a redirect into a variable or
+//   a substitution, any write after a `cd` this can't follow, and any
+//   command holding a backtick this can't read. Its `dir` is the folder
+//   it runs in, or where the command started (`home`) when a `cd` this
+//   can't follow went before it; `dirs`, the folders its words point at
+//   (pointsAt), judged as `dir` is (critical review C15). After such a
+//   `cd` only a relative path is unread: an absolute one is read where it
+//   lands (C12)
 // `name` is its command's name, `words` its words, and `via` the names
 // of the commands that ran it (a shell's -c, a program's exec), outer
-// first. The one reader of a command's writes: doc-gate turns down a
-// doc's, change-check nudges a script's rewrite of a tracked file. A
-// path in a variable, or one a program builds, isn't read (pathsOf)
-export function* writtenBy(command, cwd, via = []) {
+// first. It reads every text the command runs as (expansions: `S=<dir>;
+// cp a $S/b`). The one reader of a command's writes: survey-gate holds
+// them before the survey (editsBy), doc-gate turns down a doc's, and
+// change-check nudges a script's rewrite of a tracked file. A path a
+// program builds isn't read, nor a word another command only names
+export function* writtenBy(command, cwd, via = [], home = cwd, starts = null, homeSet = false) {
+  homeSet ||= setsHome(command);
+  for (const text of expansions(command, homeSet)) yield* writtenIn(text, cwd, via, home, [...new Set([...(starts ?? []), ...namedIn(text, cwd)])], homeSet);
+}
+// `starts`: every folder the whole command names (namedIn), and each
+// command it runs adds its own text's, as where each unread write in it
+// points too (C20, C24, C25, C30)
+function* writtenIn(command, cwd, via, home, starts, homeSet) {
+  const { subs } = walk(command);
+  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
   for (const one of pathsOf(command, cwd)) {
-    const name = one.words.find((word) => !/^\w+=/.test(word)) ?? "";
+    const at = one.words.findIndex((word) => !/^\w+=/.test(word));
+    const name = one.words[at] ?? "";
+    const lost = one.dir.includes("$") || Boolean(unseen && one.dir.includes(unseen));
     const of = { name, words: one.words, via };
-    for (const redirect of one.redirects) if (writes(redirect) && redirect.path) yield { path: redirect.path, glob: false, kind: "redirect", raw: redirect.raw, ...of };
+    // `dirs`: where its words point, then each other folder the command
+    // names, which it may only read (`named`; critical review C33)
+    const unread = (why, words = one.words) => {
+      const own = pointsAt(words, lost ? null : one.dir, unseen);
+      const named = starts.filter((dir) => !own.includes(dir));
+      return { path: null, glob: false, kind: "unread", why, dir: lost ? home : one.dir, dirs: [...new Set([...own, ...named])], named, ...of };
+    };
+    // after a `cd` this can't follow, a relative path names no file it can
+    // read (critical review C6, C12): it resolves under the folder as
+    // written, with its `$`; an absolute one is read where it lands
+    const read = (path) => !lost || !(path === one.dir || path.startsWith(`${one.dir}/`));
+    const lostCd = runsLost;
+    for (const redirect of one.redirects) {
+      if (!writes(redirect)) continue;
+      if (!redirect.path) yield unread(`\`${redirect.shown}\` writes a path this can't read`, [redirect.target]);
+      else if (!read(redirect.path)) yield unread(lostCd(name || redirect.raw));
+      else yield { path: redirect.path, glob: false, kind: "redirect", raw: redirect.raw, ...of };
+    }
+    // a shell is unread only when xargs hands it a token this can't read
+    // (C18); a command named by a variable or substitution always (C27)
+    if (one.unread && (walk(command).backtick || writesFiles(one.words) || runsCode(one.words) || SHELLS.test(name) || one.unread === NAMELESS)) yield unread(one.unread);
     if (!notReader(one.words)) continue;
-    for (const path of LAST_WRITES.test(name) ? one.paths.slice(-1) : one.paths) yield { ...path, kind: "words", ...of };
+    const named = LAST_WRITES.test(name) ? targets(name, one.words.slice(at + 1)).flatMap((word) => pathIn(word, one.dir, unseen) ?? []) : one.paths;
+    for (const path of named) if (read(path.path)) yield { ...path, kind: "words", ...of };
     const program = programWrites(one.words, one.heredocs);
+    if (program?.unread) yield unread(program.unread);
+    let told = false;
     for (const token of program?.writes ?? []) {
       const path = pathIn(token, one.dir);
-      if (path) yield { ...path, kind: "program", ...of };
+      if (!path) continue;
+      if (read(path.path)) yield { ...path, kind: "program", ...of };
+      else if (!told) (told = true), yield unread(lostCd(name));
     }
-    for (const run of program?.runs ?? []) yield* writtenBy(run, one.dir, [...via, name]);
+    // a substitution's mask in the text it runs stays one this can't read
+    for (const run of program?.runs ?? []) yield* writtenBy(unseen ? run.replaceAll(unseen, "$_") : run, one.dir, [...via, name], home, starts, homeSet);
   }
 }
 
+// whether a word holds a variable or a substitution (`$`, or the walk's
+// mask, `unseen`)
+const hiddenIn = (word, unseen) => word.includes("$") || Boolean(unseen && word.includes(unseen));
+
+// every folder a word of the command names, in its substitutions and a
+// `for` list too: a literal path's (the folder it's in, or is), and a
+// word's literal folder before its `$`, mask or `{}` (pointsAt). An
+// unread write points at each (critical review C24, C25: `cd
+// "$(dirname <repo>/b.txt)" && rm -f b.txt`, `rg -l b <repo> | xargs
+// sed -i …`), so where it lands can't hide behind where the agent started
+const namedIn = (command, cwd) => {
+  const { subs } = walk(command);
+  const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
+  const dirs = new Set();
+  for (const one of pathsOf(command, cwd)) {
+    const lost = hiddenIn(one.dir, unseen);
+    // a folder joined to its flag (`env -C"<dir>/$x"`, `--chdir=`; C34) too
+    const typed = one.typed.map((word) => (typeof word === "string" ? word.replace(/^(?:-[iv0]*C|--chdir=)(?=.)/, "") : word));
+    for (const dir of pointsAt(typed, lost ? null : one.dir, unseen)) dirs.add(dir);
+    for (const { path } of one.paths) {
+      if (hiddenIn(path, unseen)) continue;
+      let at = path;
+      while (!existsSync(at)) at = dirname(at);
+      dirs.add(statSync(at).isDirectory() ? at : dirname(at));
+    }
+  }
+  return [...dirs];
+};
+
 // commands that act only on the paths in their words, wherever they run
+// the two ways through for a write this can't read, said alike by each
+// gate that holds one (survey-gate, doc-gate)
+export const NAME_PATHS = "name each path it writes in the command itself, where this can read it";
+// a command run in a folder this can't follow (a `cd`, `pushd`, `popd` or
+// `env -C` to one in a variable or a substitution): its paths are named,
+// but not where they lead (ux review U10)
+const runsLost = (name) => `\`${name}\` runs in a folder this can't read`;
+export const namePaths = ({ why }) => (why.endsWith("runs in a folder this can't read") ? "name each path it writes from / (a full path), or go to the folder by a path written out in full" : NAME_PATHS);
+export const FROM_SCRATCH = "run it from your scratch folder if it writes only there";
+
 export const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
 // of these, the ones that make the path they write, which may not exist yet
 const MAKES = /^(?:mkdir|cp|mv|touch|ln|tee|truncate|install|rsync|scp)$/;
 
-// The paths a shell command surely writes, each as writtenBy gives it, in
-// every text it runs as (expansions: `S=<dir>; cp a $S/b`), for
-// survey-gate's hold (L249): a redirect's, a program's, `sed -i`'s and
+// The paths a shell command surely writes, each as writtenBy gives it,
+// for survey-gate's hold (L249): a redirect's, a program's, `sed -i`'s and
 // `perl -i`'s files (inPlace), and a file command's (FILE_COMMANDS, its
 // last word alone for LAST_WRITES), never a flag, and for one that makes
-// nothing (`rm`, `chmod`, `sed -i`) only a path that's there. A word
-// another command only names (`git add a.js`, `node build.mjs`, `pnpm
-// test`) isn't one: what that command does with it isn't read here, and
-// stays change-check's nudge
+// nothing (`rm`, `chmod`, `sed -i`) only a path that's there, a glob as what it matches;
+// and each write it can't read (kind "unread", #89). A word another
+// command only names (`git add a.js`, `node build.mjs`, `pnpm test`)
+// isn't one: what that command does with it isn't read here, and stays
+// change-check's nudge
 export function* editsBy(command, cwd) {
-  for (const text of expansions(command))
-    for (const one of writtenBy(text, cwd)) {
-      if (one.kind !== "words") {
-        yield one;
-        continue;
-      }
-      const file = FILE_COMMANDS.has(one.name) || LAST_WRITES.test(one.name);
-      if (!file && !inPlace(one.name, one.words)) continue;
-      if (/^-/.test(basename(one.path))) continue;
-      if (MAKES.test(one.name) || existsSync(one.path)) yield one;
+  for (const one of writtenBy(command, cwd)) {
+    if (one.kind !== "words") {
+      yield one;
+      continue;
     }
+    const file = FILE_COMMANDS.has(one.name) || LAST_WRITES.test(one.name);
+    if (!file && !inPlace(one.name, one.words)) continue;
+    if (/^-/.test(basename(one.path))) continue;
+    // a glob writes what it matches, as the shell expands it (critical
+    // review C11: `rm -f *.log` over ignored files writes none git keeps)
+    if (one.glob) for (const path of globSync(one.path)) yield { ...one, path, glob: false };
+    else if (MAKES.test(one.name) || existsSync(one.path)) yield one;
+  }
 }
+
+// each command find's -exec, -execdir, -ok or -okdir runs, or fd's -x or
+// -X (its words up to `;`, `\;` or `+`), as { words, elsewhere }: whether
+// it runs in each found file's folder (-execdir, -okdir), not find's
+// (critical review C20). Every one, not the first alone (C22)
+const ranBy = (name, args) => {
+  const flags = name === "find" ? ["-exec", "-execdir", "-ok", "-okdir"] : name === "fd" ? ["-x", "--exec", "-X", "--exec-batch"] : [];
+  const ran = [];
+  for (let at = 0; at < args.length; at++) {
+    if (!flags.includes(args[at])) continue;
+    const rest = args.slice(at + 1);
+    const end = rest.findIndex((word) => /^\\?[;+]$/.test(word));
+    ran.push({ words: end < 0 ? rest : rest.slice(0, end), elsewhere: /dir$/.test(args[at]) });
+    at += end < 0 ? rest.length : end + 1;
+  }
+  return ran.filter(({ words }) => words.length);
+};
+
+// the folders a write this can't read points at by its words (critical
+// review C15), resolved from `dir` (null after a `cd` this can't follow,
+// which leaves only absolute ones): find's and fd's start paths, and each
+// word's literal folder before the `$`, substitution mask (`unseen`) or
+// `{}` it holds (`<repo>/"$f"`, `<repo>/{}`)
+const pointsAt = (words, dir, unseen) => {
+  const [name, ...args] = words.slice(words.findIndex((word) => !/^\w+=/.test(word)));
+  const heads = [];
+  if (name === "find") {
+    // its options (-H, -L, -P, -D <debug>, -O<level>) come before them (C17)
+    let from = 0;
+    while (/^-(?:[HLP]|D|O\d*)$/.test(args[from] ?? "")) from += args[from] === "-D" ? 2 : 1;
+    const end = args.findIndex((word, at) => at >= from && /^[-(!]/.test(word));
+    heads.push(...args.slice(from, end < 0 ? args.length : end));
+  }
+  if (name === "fd") {
+    const exec = args.findIndex((word) => /^(?:-x|--exec|-X|--exec-batch)$/.test(word));
+    heads.push(...(exec < 0 ? args : args.slice(0, exec)).filter((word) => !/^-/.test(word)).slice(1));
+  }
+  for (const word of words ?? []) {
+    if (typeof word !== "string") continue;
+    const at = Math.min(...["$", "{}", unseen].filter(Boolean).map((mark) => word.indexOf(mark)).filter((at) => at >= 0));
+    if (!Number.isFinite(at)) continue;
+    const head = word.slice(0, at).replace(/["']/g, "");
+    if (head.includes("/")) heads.push(head.slice(0, head.lastIndexOf("/")) || "/");
+  }
+  const dirs = [];
+  for (const head of heads) {
+    if (/[$]/.test(head) || (unseen && head.includes(unseen))) continue;
+    const at = head.startsWith("~") ? homedir() + head.slice(1) : head.startsWith("/") ? head : dir && resolve(dir, head);
+    if (at && !dirs.includes(at)) dirs.push(at);
+  }
+  return dirs;
+};
+
+// whether one simple command runs code this can't read when xargs, find
+// or fd hands it its paths: an interpreter or eval (critical review C14).
+// A shell's -c text is read, as at the top level, with the paths it's
+// handed (`{}`, `$1`, `$@`) unread (C18)
+const runsCode = (words) => {
+  const name = words.find((word) => !/^\w+=/.test(word)) ?? "";
+  return name === "eval" || CODE.test(name);
+};
+
+// whether one simple command writes the files its words name, or that its
+// input hands it: a file command (FILE_COMMANDS, LAST_WRITES), an in-place
+// edit (inPlace), find's own write (-delete, -fprint, -fls), or a command
+// find or fd runs on what they find (ranBy) that's one of these or runs
+// code (runsCode)
+export const writesFiles = (words) => {
+  const [name, ...args] = words.slice(words.findIndex((word) => !/^\w+=/.test(word)));
+  if (FILE_COMMANDS.has(name) || LAST_WRITES.test(name) || inPlace(name, words)) return true;
+  if (name === "find" && has(args, "-delete", "-fprint", "-fprint0", "-fprintf", "-fls")) return true;
+  return ranBy(name, args).some(({ words }) => writesFiles(words) || runsCode(words));
+};
+
+// whether one simple command edits files in place (inPlace), itself or as
+// the command find or fd runs (ranBy)
+export const editsInPlace = (words) => {
+  const [name, ...args] = words.slice(words.findIndex((word) => !/^\w+=/.test(word)));
+  if (inPlace(name, words)) return true;
+  return ranBy(name, args).some(({ words }) => editsInPlace(words));
+};
+
+// the words of an in-place edit (inPlace) that name its files, each
+// command's flags read its own way (critical review C13): sed's program is
+// the value of -e, -f, --expression or --file, or else its first operand,
+// and its other flags take none but -l; perl's is the value of a cluster
+// ending in e or E (`-pe`, `-0777 -pe`), or else its first operand (a
+// script), and only -I, -M, -F, -i and -0 take one, attached or (-I, -M)
+// the next word
+const editedFiles = (name, args) => {
+  const sed = SEDS.test(name);
+  // flags whose value is the rest of the cluster, or the next word: the
+  // program's, and the others'
+  const program = sed ? "ef" : "eE";
+  const valued = sed ? "l" : "IM";
+  const attached = sed ? "i" : "iF0";
+  const operands = [];
+  let given = false;
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at];
+    if (word === "--") {
+      operands.push(...args.slice(at + 1));
+      break;
+    }
+    if (word.startsWith("--")) {
+      if (sed && /^--(?:expression|file)$/.test(word)) (given = true), at++;
+      else if (sed && /^--(?:expression|file)=/.test(word)) given = true;
+      continue;
+    }
+    if (!/^-./.test(word)) {
+      operands.push(word);
+      continue;
+    }
+    for (let i = 1; i < word.length; i++) {
+      const flag = word[i];
+      if (attached.includes(flag)) break;
+      if (program.includes(flag) || valued.includes(flag)) {
+        if (program.includes(flag)) given = true;
+        if (i === word.length - 1) at++;
+        break;
+      }
+    }
+  }
+  return given ? operands : operands.slice(1);
+};
 
 // why the paths one simple command writes can't be read from its words,
 // or null: a backtick left in the command (walk's), a command that doesn't
-// only read run by `xargs` (whose paths come from its input), and a file
-// command (FILE_COMMANDS) that names no path, or names one in a variable
-// or a substitution (`$`, or the walk's mask, `unseen`)
-const unreadOf = (words, wrappers, backtick, unseen) => {
+// only read run by `xargs` (whose paths come from its input); and for one
+// that writes files (writesFiles), a `cd` before it to a folder this
+// can't read, find's or fd's action on what they find, or a file command
+// (FILE_COMMANDS, LAST_WRITES) or in-place edit that names no path, or
+// names one in a variable or a substitution (`$`, or the walk's mask,
+// `unseen`). A glob is read, as its folder (pathIn)
+// a command whose name is in a variable or a substitution, or is a file
+// find hands it (`{}`), runs a program this can't name (critical review C27)
+const NAMELESS = "the command's name is in a variable or a substitution, which this can't read";
+const unreadOf = (words, wrappers, dir, backtick, unseen) => {
   if (backtick) return "a backtick this can't read";
   if (!notReader(words)) return null;
-  const [name, ...args] = words.slice(words.findIndex((word) => !/^\w+=/.test(word)));
-  if (wrappers.includes("xargs")) return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
-  if (!FILE_COMMANDS.has(name)) return null;
-  if (!args.some((word) => !/^-/.test(word))) return `\`${name}\` names no path this can read`;
-  const word = args.find((word) => !/^-[^=]*$/.test(word) && (word.includes("$") || Boolean(unseen && word.includes(unseen))));
-  return word === undefined ? null : `\`${word}\` names a path this can't read`;
+  const at = words.findIndex((word) => !/^\w+=/.test(word));
+  if (at < 0) return null;
+  const [name, ...args] = words.slice(at);
+  const hidden = (word) => word.includes("$") || word.includes("{}") || Boolean(unseen && word.includes(unseen));
+  if (hidden(name)) return NAMELESS;
+  // a shell xargs runs is read by its text, which reads `{}` as unread;
+  // another token (`-I %`) isn't one this knows (C18)
+  const token = wrappers.flatMap((word, at) => (wrappers[at - 1] === "-I" ? [word] : /^-I./.test(word) ? [word.slice(2)] : /^--replace=/.test(word) ? [word.slice(10)] : []));
+  if (wrappers.includes("xargs") && !(SHELLS.test(name) && token.every((one) => one === "{}")))
+    return `\`xargs ${name}\` gets its paths from its input, which this can't read`;
+  if (!writesFiles(words)) return null;
+  const lostCd = runsLost(name);
+  if (name === "find" || name === "fd") return hidden(dir) ? lostCd : `\`${name}\` acts on the files it finds, which this can't read`;
+  const file = FILE_COMMANDS.has(name) || LAST_WRITES.test(name);
+  const named = file ? targets(name, args) : editedFiles(name, args);
+  if (!named.length) return `\`${name}\` names no path this can read`;
+  // after a `cd` this can't follow, an absolute path is still read (C12)
+  if (hidden(dir) && named.some((word) => !/^["']?[/~]/.test(word))) return lostCd;
+  const word = named.find(hidden);
+  if (word === undefined) return null;
+  if (word.includes("$")) return `\`${word}\` names a path this can't read`;
+  if (word.includes("{}")) return `\`${name}\` writes the paths \`find\` or \`xargs\` hands it (\`{}\`), which this can't read`;
+  return `\`${name}\` names a path a command substitution builds, which this can't read`;
+};
+
+// the short flags of a copy (LAST_WRITES) that take a value, attached or
+// the next word
+const VALUED = { cp: "St", install: "gmoSt", ln: "St", rsync: "eBfT", scp: "cFiJlmoPS" };
+
+// the words a file command writes (FILE_COMMANDS, LAST_WRITES): each
+// non-flag word, but a copy's (LAST_WRITES) only its target, as its
+// sources are only read (critical review C16): the value of `-t` (alone,
+// at a short cluster's end, or attached: `-rt <dir>`, `-t<dir>`) or of
+// `--target-directory`, or else its last operand; and every operand of
+// `install -d`, which makes each, and of `rsync --remove-source-files`,
+// which deletes its sources (C21)
+const targets = (name, args) => {
+  if (!LAST_WRITES.test(name)) return args.filter((word) => !/^-[^=]*$/.test(word));
+  const operands = [];
+  let target;
+  let every = name === "rsync" && args.includes("--remove-source-files");
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at];
+    if (word === "--") {
+      operands.push(...args.slice(at + 1));
+      break;
+    }
+    if (word === "--target-directory") target = args[++at] ?? "";
+    else if (word.startsWith("--target-directory=")) target = word.slice(19);
+    else if (word === "--directory" && name === "install") every = true;
+    else if (/^-[^-]/.test(word))
+      for (let i = 1; i < word.length; i++) {
+        if (name === "install" && word[i] === "d") every = true;
+        if (!VALUED[name].includes(word[i])) continue;
+        const value = i < word.length - 1 ? word.slice(i + 1) : (args[++at] ?? "");
+        if (word[i] === "t" && /^(?:cp|install|ln)$/.test(name)) target = value;
+        break;
+      }
+    else if (!word.startsWith("--")) operands.push(word);
+  }
+  const given = target === undefined ? [] : [target].filter(Boolean);
+  if (every) return [...given, ...operands];
+  return target === undefined ? operands.slice(-1) : given;
+};
+
+// the folder a command runs in after its wrappers' words (`env -C <dir>`,
+// `-C<dir>`, `--chdir[=]<dir>`, after flags that take no value): from
+// `dir`, or one this can't read (lib's lostIn) when it's in a variable or
+// a substitution (critical review C26)
+const chdirOf = (words, dir, unseen) => {
+  // each env's own words, from `env` to its command, down the wrappers as
+  // unwrapped reads them (`timeout -s KILL 5 env …`, `env FOO=1 env -C …`,
+  // `time -p env …`; critical review C34)
+  const own = [];
+  for (;;) {
+    while (KEYWORD.test(words[0]) || (/^IFS=/.test(words[0]) && words.length > 1)) words = words.slice(1);
+    const [name, ...args] = words;
+    if (!WRAPPERS[name] || !args.length) break;
+    if (name !== "env") {
+      // sudo's -D/--chdir moves its command as env's -C does (the review's polish)
+      if (name === "sudo")
+        for (let at = 0; at < args.length && args[at].startsWith("-"); at++) {
+          if (/^(?:-D|--chdir)$/.test(args[at])) own.push("--chdir", args[++at] ?? "");
+          else if (/^-D.|^--chdir=/.test(args[at])) own.push(`--chdir=${args[at].replace(/^-D|^--chdir=/, "")}`);
+        }
+      words = WRAPPERS[name](args);
+      continue;
+    }
+    let at = 0;
+    for (; at < args.length; at++) {
+      const word = args[at];
+      if (/^(?:-u|--unset)$/.test(word)) at++;
+      else if (/^(?:-[iv0]*C|--chdir)$/.test(word)) own.push(word, args[++at] ?? "");
+      else if (/^(?:-S|--split-string)/.test(word) || !/^-|^\w+=/.test(word)) break;
+      else own.push(word);
+    }
+    if (/^(?:-S|--split-string)/.test(args[at] ?? "")) break;
+    words = args.slice(at);
+  }
+  return own.reduce((at, word, i) => {
+    const flag = /^(?:-[iv0]*C|--chdir)$/.test(word) ? own[i + 1] : /^-[iv0]*C./.test(word) ? word.slice(word.indexOf("C") + 1) : word.startsWith("--chdir=") ? word.slice(8) : undefined;
+    if (flag === undefined) return at;
+    const to = unquote(flag).replace(/^~(?=\/|$)/, homedir());
+    if (hiddenIn(at, unseen)) return to.startsWith("/") && !hiddenIn(to, unseen) ? resolve(to) : at;
+    return hiddenIn(to, unseen) ? lostIn(at, to) : resolve(at, to);
+  }, dir);
 };
 
 // The paths each simple command names, a substitution's commands first:
@@ -648,22 +1050,39 @@ export const pathsOf = (command, cwd) => {
   // a word holding the shortest substitution's mask was built by one
   const unseen = subs.length ? "_".repeat(Math.min(...subs.map(({ start, end }) => end - start))) : null;
   return [
-    ...subs.flatMap(({ inner, start }) => pathsOf(inner, dirOf(text, hidden, start, cwd))),
-    ...commands.map((one) => {
-      const dir = dirOf(text, hidden, one.start, cwd);
+    ...subs.flatMap(({ inner, start }) => pathsOf(inner, dirOf(text, hidden, start, cwd, unseen))),
+    ...commands.flatMap((one) => {
       const words = unwrapped(one.words);
+      const dir = chdirOf(one.words, dirOf(text, hidden, one.start, cwd, unseen), unseen);
       const name = words.findIndex((word) => !/^\w+=/.test(word));
       const bodies = heredocs.filter(within(one)).map(({ body }) => body);
-      return {
+      const read = {
         ...one,
+        // the words as typed, wrappers too (`env -C <dir>`: namedIn, C34)
+        typed: one.words,
         words,
         dir,
-        unread: unreadOf(words, one.words.slice(0, one.words.length - words.length), backtick, unseen),
+        unread: unreadOf(words, one.words.slice(0, one.words.length - words.length), dir, backtick, unseen),
         paths: words.flatMap((word, at) => (at === name ? [] : (pathIn(word, dir, unseen) ?? []))),
-        redirects: redirects.filter(within(one)).map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
+        redirects: [...redirects.filter(within(one)), ...locked(one.words, dir)].map((redirect) => ({ ...redirect, path: redirect.target && !redirect.target.includes("$") && !(unseen && redirect.target.includes(unseen)) ? resolve(dir, redirect.target.replace(/^~(?=\/|$)/, homedir())) : null })),
         heredocs: bodies,
         program: interprets(words[name] ?? "") ? programPaths([...words.slice(name + 1), ...bodies].join("\n"), dir) : [],
       };
+      // each command find or fd runs (ranBy) is read as one of its own, in
+      // the same folder, or (-execdir, -okdir) in one this can't read: a
+      // literal path it writes, and a shell's text, with the `{}` it's
+      // handed unread (critical review C17, C18, C20); one named by `{}`
+      // runs a program this can't name (C27). What it does to what it's
+      // handed is find's own `unread` (writesFiles)
+      if (!["find", "fd"].includes(words[name])) return [read];
+      return [
+        read,
+        ...ranBy(words[name], words.slice(name + 1)).map(({ words: ran, elsewhere }) => {
+          const at = elsewhere ? lostIn(dir, `$(${words[name]} -execdir)`) : dir;
+          const unread = backtick ? "a backtick this can't read" : ran[0].includes("{}") || hiddenIn(ran[0], unseen) ? NAMELESS : null;
+          return { ...read, words: ran, dir: at, unread, paths: ran.slice(1).flatMap((word) => pathIn(word, at, unseen) ?? []), redirects: [], heredocs: [], program: [] };
+        }),
+      ];
     }),
   ];
 };

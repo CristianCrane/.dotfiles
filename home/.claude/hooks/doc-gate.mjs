@@ -23,12 +23,17 @@
 //   issue comment goes through (2026-11-30, L194: seven false alarms). Its
 //   turn-down says a script this misreads runs under node's --permission,
 //   which goes through as a reader.
+// - a write whose paths it can't read (readers.mjs's writtenBy, kind
+//   "unread": `rg -l x | xargs sed -i …`, `rm "$x"`, a loop's, find's
+//   -exec or -delete, one after a `cd` it can't follow) run in a checkout
+//   with a docs map: it may write a doc, so it waits for its paths to be
+//   named (#89)
 // What it can't hold, which the PR's change review catches (a doc commit
 // without the curator's trailer: the change-reviewer's hunt 12): a command
-// that names no doc (`rg -l x | xargs sed -i …`, `git checkout main -- .`,
-// a script file that writes docs, a path in a variable or built by an
-// expansion or by a program's code, a formatter run on the repo), and any
-// command it can't read, which goes through (lib's hook()).
+// that names no doc and writes what it names (`git checkout main -- .`, a
+// script file that writes docs, a path a program's code builds, a
+// formatter run on the repo), and any command that fails here, which goes
+// through (lib's hook()).
 //
 // Cost: one node start per Bash, Monitor and edit call. With no docs map
 // in the call's checkout and no path outside it in the command, it ends
@@ -42,7 +47,7 @@ import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { docAt, docsIn, globRe, mapAt, MAP, topAt } from "./docs.mjs";
 import { cwdFor, deny, git, hook, stateFile, step, workOf } from "./lib.mjs";
-import { writtenBy } from "./readers.mjs";
+import { FROM_SCRATCH, namePaths, writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
 
@@ -103,25 +108,56 @@ const HOW = {
   program: (one) => `\`${one.name}\`'s program writes it`,
 };
 
-// the doc a shell command writes, as { top, rel, how, program }, or null
+// the doc a shell command writes, as { top, rel, how, program }; else
+// the first write it can't read (writtenBy's kind "unread") run in, or
+// pointing at, a checkout with a docs map, as { top, unread }; or null. A path this
+// fails to judge is no doc, as before
 const docWritten = (command, cwd) => {
+  const unread = [];
   for (const one of writtenBy(command, cwd)) {
-    const doc = docNamed(one);
+    if (one.kind === "unread") {
+      unread.push(one);
+      continue;
+    }
+    let doc;
+    try {
+      doc = docNamed(one);
+    } catch {
+      continue;
+    }
     if (!doc) continue;
     const how = one.via.reduceRight((inner, name) => `\`${name}\` runs a command that writes it: ${inner}`, HOW[one.kind](one));
     return { ...doc, how, program: one.kind === "program" || one.via.length > 0 };
   }
+  for (const one of unread)
+    for (const dir of new Set([one.dir, ...one.dirs])) {
+      const top = topAt(statDir(dir));
+      if (top && mapAt(top)) return { top, unread: { ...one, pointed: dir !== one.dir } };
+    }
   return null;
 };
 
-// a doc's turn-down: where the note goes instead
-const turnDown = (rel, how, top, input, program) => {
+// where a doc's note goes
+const notesFor = (top, input) => {
   const work = workOf(top, input);
-  const notes = work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
-  return deny(
-    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, in ${notes}, as ${step("Build")} says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft.`,
-  );
+  return work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
 };
+
+// where a doc's change goes instead, and what it holds
+const noteIn = (top, input) => `in ${notesFor(top, input)}, as ${step("Build")} says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft`;
+
+// a doc's turn-down: where the note goes instead
+const turnDown = (rel, how, top, input, program) =>
+  deny(
+    `${rel} is a doc (${how}): in this repo only the doc-curator agent writes docs, each fact in its one home (${MAP}).${program ? " A script misread here, one that only reads the doc, runs as `node --permission --allow-fs-read='*'`, which goes through; one that writes it:" : ""} Leave a note instead, ${noteIn(top, input)}.`,
+  );
+
+// a write this can't read, in a checkout with a docs map: it may write a
+// doc, so it waits for the paths to be named (#89)
+const unreadDown = (top, unread, input) =>
+  deny(
+    `This command is turned down: it may write files in ${top}, and this can't tell which: ${unread.why}. In this repo only the doc-curator agent writes docs (${MAP}), so ${namePaths(unread)}${unread.pointed ? "" : `, or ${FROM_SCRATCH}`}. A doc among them takes a note instead, ${noteIn(top, input)}.`,
+  );
 
 hook((input) => {
   if (input.agent_type === CURATOR) return;
@@ -133,8 +169,9 @@ hook((input) => {
   }
   if (typeof command !== "string") return;
   // the cheap way out: no map where it runs, and no path elsewhere
-  const top = topAt(cwdFor(input));
+  const top = topAt(statDir(cwdFor(input)));
   if (!(top && mapAt(top)) && !/(?:^|[\s=:'"(<>])(?:\/|~|\.\.)/.test(command)) return;
   const found = docWritten(command, input.cwd);
+  if (found?.unread) return unreadDown(found.top, found.unread, input);
   return found && turnDown(found.rel, found.how, found.top, input, found.program);
 });

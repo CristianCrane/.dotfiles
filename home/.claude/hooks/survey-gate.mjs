@@ -14,13 +14,16 @@
 // `sed -i` while its edits were held, 2026-12-04): each path readers'
 // editsBy reads it surely writes, in a checkout, outside its git dir and
 // not ignored, goes through beforeEdit. The scratch folder is in no
-// checkout. What editsBy can't read (a path in a variable it can't
-// resolve, one a program builds, a word another command only names) stays
-// change-check's nudge.
+// checkout. A write whose paths editsBy can't tell (a path in a variable
+// it can't resolve, a loop's, xargs', find's or fd's, one after a `cd` it
+// can't follow: kind "unread") waits too, in the checkout it runs in, as
+// an edit there with no path would (#89). A path a program builds, and a
+// word another command only names, stay change-check's nudge.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, reviewFiles, step, topOf, workOf } from "./lib.mjs";
-import { editsBy } from "./readers.mjs";
+import { docAt, mapAt, MAP } from "./docs.mjs";
+import { editsBy, FROM_SCRATCH, namePaths, NAME_PATHS } from "./readers.mjs";
 
 // the file's text once this edit is made: Write's content, or Edit's and
 // MultiEdit's replacements applied to the file as it is
@@ -32,11 +35,60 @@ const after = (path, { content, old_string, new_string, replace_all, edits }) =>
   return text;
 };
 
+// why a write this can't read (editsBy's kind "unread") is turned down, if
+// it is: one run in a checkout, not in its git dir or a folder it ignores,
+// waits as an edit there with no path would (#89: "if its too convoluted
+// to parse it shouldnt be let through", the user, 2026-12-07). Outside a
+// checkout it goes through; any error once in one holds it
+const unreadHeld = (one, input) => {
+  let at = one.dir;
+  while (!existsSync(at)) at = dirname(at);
+  let top;
+  try {
+    top = topOf(at);
+  } catch {
+    return null;
+  }
+  const where = `It may write files in ${top}, and this can't tell which: ${one.why}`;
+  // run from elsewhere already, it isn't helped by running from scratch
+  const scratch = one.pointed ? "" : FROM_SCRATCH;
+  // in a checkout with a docs map, doc-gate turns the command down even once
+  // the survey's done, so the way through there is to name its paths
+  const mapped = mapAt(top);
+  try {
+    if (inGitDir(at, at + "/") || ignored(at, at)) return null;
+    const work = workOf(at, input);
+    if (!work) return null;
+    const { missing, branchFirst, dictated } = beforeEdit(at, work, input, { path: null, why: one.why });
+    if (!missing) return null;
+    // held only because the command names the checkout, not where its
+    // write points (critical review C33): it may only read there, so naming its paths comes first, and
+    // the checkout's own hold is for a command that does change it
+    if (one.named) return deny(`This command is turned down: it names ${top}, and this can't tell what it writes: ${one.why}. If it doesn't change ${top}, ${NAME_PATHS}. If it does, ${missing}${mapped ? `, and a doc there takes a note even then, as only the doc-curator writes docs in this repo (${MAP})` : ""}.`);
+    // the hold that blocks whatever the command names comes first, then
+    // why this one is held, then the way through
+    if (branchFirst) return deny(`This command is turned down: ${missing}. ${where}${scratch && `; ${scratch}`}.`);
+    if (dictated) return deny(`Before this command, ${missing}.`);
+    if (mapped) return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and in this repo, where only the doc-curator writes docs (${MAP}), that's not enough: ${namePaths(one)}${scratch && `, or ${scratch}`}.`);
+    return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and goes through once that's done${scratch && `; or ${scratch}`}.`);
+  } catch (error) {
+    return deny(`This command is turned down: checking the checkout it runs in failed (${error.message.split("\n")[0]}). ${where}: ${NAME_PATHS}, or ${FROM_SCRATCH}.`);
+  }
+};
+
 // why a shell command is turned down, if it is: the first path it writes
-// that an edit there would wait on
+// that an edit there would wait on, or the first write it can't read
 const shellHeld = (command, input) => {
   const seen = new Set();
   for (const one of editsBy(command, input.cwd)) {
+    if (one.kind === "unread") {
+      // judged where it runs, and where its words point (critical review C15)
+      for (const dir of new Set([one.dir, ...one.dirs])) {
+        const held = unreadHeld({ ...one, dir, pointed: dir !== one.dir, named: dir !== one.dir && one.named.includes(dir) }, input);
+        if (held) return held;
+      }
+      continue;
+    }
     if (seen.has(one.path)) continue;
     seen.add(one.path);
     let at = one.path;
@@ -51,11 +103,15 @@ const shellHeld = (command, input) => {
       continue;
     }
     if (!work) continue;
-    const { missing, branchFirst } = beforeEdit(dir, work, input, { path: one.path });
+    const { missing, branchFirst, dictated } = beforeEdit(dir, work, input, { path: one.path });
     if (!missing) continue;
     const how = one.kind === "redirect" ? `\`${one.raw}\`` : one.kind === "program" ? `\`${one.name}\`'s program` : `\`${one.name}\``;
     const what = `writes ${relative(top, one.path)} (${how})`;
     if (branchFirst) return deny(`This command is turned down: it ${what}, and ${missing}.`);
+    if (dictated) return deny(`Before this command, which ${what}, ${missing}.`);
+    // a doc, in a checkout with a docs map, takes a note even once the
+    // survey's done: doc-gate's turn-down says how (ux review, third pass)
+    if (docAt(one.path)) return deny(`Before this command, which ${what}, ${missing}. It's a doc, which in this repo only the doc-curator agent writes (${MAP}), so the survey isn't enough: leave a note instead, as doc-gate's turn-down says.`);
     return deny(`Before this command, which ${what}, ${missing}. A shell write waits as an edit does; it goes through once that's written, and a command that writes nothing in the checkout (a test run, \`git add\`, your scratch folder) isn't held.`);
   }
 };
