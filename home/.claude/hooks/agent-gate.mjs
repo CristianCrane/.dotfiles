@@ -23,9 +23,7 @@
 // unreadSince): new work, a first look's (round 1 F29). The UX review
 // likewise sees a commit since its shots that changes what a person sees
 // and whose subject names no `U<n>` (lib's unseenScreens): a new screen state, a first look's
-// (signal 656c8229: empire-cleaning #561, #508). A process batch's change review
-// rechecks any commit after it, as its merge needs a review of HEAD
-// (review-gate's batchUnapproved). A design's UX review passes again while
+// (signal 656c8229: empire-cleaning #561, #508). A design's UX review passes again while
 // its own count is above 0: a design is fixed in place, with no commit.
 // The counts are the review files' own headers (lib's passOf), beside the
 // output path the prompt names, as an Agent call's cwd is the spawning
@@ -33,7 +31,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentTranscript, contextOf, counted, tokensOf } from "./steps.mjs";
-import { branchOf, checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, processBatch, REVIEW_KINDS, reviewFiles, RULING_FORM, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
+import { checkoutOf, deny, designOf, expectedOf, hook, passOf, polishIds, printed, REVIEW_KINDS, reviewFiles, RULING_FORM, step, stillHead, unreadSince, unseenScreens } from "./lib.mjs";
 
 // the reviews whose counts open each later pass: a reviewer's own, and
 // every review's for the critical-reviewer. A plan review's findings ride
@@ -102,15 +100,13 @@ const pastCap = (type, prompt) => {
   const owers = OWED_BY[out.kind].map((kind) => join(dirname(out.path), `${kind}-${key}`));
   const owed = owers.reduce((sum, path) => sum + (passOf(path)?.toRecheck ?? 0), 0);
   const checkout = checkoutOf(out.path);
-  let batch = false;
   try {
-    batch = out.kind === "review" && processBatch(branchOf(checkout));
     // a later pass's `[polish]` fixed is new work too (L244)
     const polish = ["review", "critical-review", "ux-review", "ux-review-design"].flatMap((kind) => polishIds(join(dirname(out.path), `${kind}-${key}`)));
     if (out.kind === "review" && pass.sha && unreadSince(checkout, pass.sha, undefined, polish).length) return;
     if (out.kind === "ux-review" && pass.sha && unseenScreens(checkout, pass.sha).length) return;
   } catch {}
-  if (!owed && !batch)
+  if (!owed)
     return `No fix the ${type} reads is owed a recheck (${owers.join(", ")}: each header reads 0 to recheck, or there's no file)${out.kind === "ux-review" ? ", and no commit since its shots changes what a person sees (a screen's file or its words, its subject naming no `U<n>`)" : ""}, and ${RULE}. Fix what's left with no pass: each commit's subject names the finding it fixes, and the PR body closes it; a case against one goes to the user, whose ruling closes it.`;
   if (pass.sha && stillHead(checkout, pass.sha))
     return `${out.path} already reads HEAD (${pass.sha}, or only comment lines since), and ${RULE}: commit the fixes first. A case against a finding with no fix to read goes to the user, whose ruling closes it (${RULING_FORM}).`;

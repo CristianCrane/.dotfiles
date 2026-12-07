@@ -342,13 +342,6 @@ export const branchOf = (cwd) => git(cwd, "rev-parse", "--abbrev-ref", "HEAD");
 // merge, so there only the rule's text holds it.
 export const prototypeBranch = (branch) => /^prototype-/.test(branch);
 
-// A process batch (the dotfiles' docs/process.md, Landing):
-// `process-batch-<date>-<slug>` applies the changes the user said yes to
-// in the curator's list, and the agent merges its PR (review-gate's
-// mergeGate, which keys it on the user's verdicts in its log, not on this
-// name alone).
-export const processBatch = (branch) => /^process-batch-/.test(branch);
-
 // what a default branch is called
 const DEFAULT_BRANCHES = ["main", "master"];
 

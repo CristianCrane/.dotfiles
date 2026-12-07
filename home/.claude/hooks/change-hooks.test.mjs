@@ -2222,75 +2222,6 @@ test("review-gate: a dotfiles PR merges only when the user asked to merge that n
   assert.match(merge(dotfiles, "gh pr merge 12") ?? "", NOT_ASKED(12));
 });
 
-// a process batch's PR (the dotfiles' docs/process.md, Landing) merges by
-// the agent, bare from its own checkout, when its log is the approval: the
-// first commit adds the verdicts, every later one names a yes or an edit,
-// and the review leaves nothing open. Its name alone isn't the key (the
-// old gate turned every bare merge down: red on it)
-test("review-gate: a process batch merges by the agent once its log approves every change", () => {
-  const BATCH = "process-batch-2026-11-19-history";
-  const transcript = join(scratchDir(), "t.jsonl");
-  writeFileSync(transcript, "");
-  const batch = ({ log = "- L1 yes · rule line → global CLAUDE.md · global · recommended yes\n- L2 no · hook → dotfiles · global · recommended yes\n", changes = ["Change: the vendor-guide line, L1"], header = "round 1, 0 to recheck" } = {}) => {
-    const repo = scratchDir();
-    git(repo, "init", "-qb", "main");
-    git(repo, "remote", "add", "origin", "git@github.com:CristianCrane/.dotfiles.git");
-    commit(repo, "a.txt", "a\n");
-    git(repo, "switch", "-qc", BATCH);
-    mkdirSync(join(repo, "docs"));
-    commit(repo, "docs/process-log.md", log);
-    changes.forEach((message, at) => {
-      writeFileSync(join(repo, `c${at}.txt`), message);
-      git(repo, "add", ".");
-      git(repo, "commit", "-qm", message);
-    });
-    const head = git(repo, "rev-parse", "--short", "HEAD");
-    writeFileSync(stateFile(repo, "review", BATCH), `# Change review: ${BATCH} @ ${head}, ${header}\n`);
-    return repo;
-  };
-  const merge = (cwd, command = "gh pr merge --squash --delete-branch") => {
-    const ran = runHook("review-gate", { tool_input: { command }, cwd, session_id: "s", transcript_path: transcript });
-    assert.equal(ran.status, 0, ran.stderr);
-    return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : null;
-  };
-  const NOT_APPROVED = (why) => new RegExp(String.raw`^A process batch merges by the agent only when the user's verdicts in its log approve every change .*: ${why}`);
-
-  assert.equal(merge(batch()), null);
-  assert.equal(merge(batch({ changes: ["Change: one, L1", "Cleanup: its stale line, L1"] })), null);
-  assert.match(merge(batch({ changes: ["Change: the hook, L2"] })) ?? "", NOT_APPROVED("commit [0-9a-f]{7} names L2, which the log doesn't add with a yes or edit"));
-  assert.match(merge(batch({ changes: ["Change: something else"] })) ?? "", NOT_APPROVED(String.raw`commit [0-9a-f]{7} names no log entry \(L<n>\)`));
-  // the log commit alone: a repo's batch, whose changes are in the repo
-  assert.equal(merge(batch({ changes: [] })), null);
-  assert.match(merge(batch({ header: "round 1, 2 to recheck" })) ?? "", NOT_APPROVED("its review has 2 to recheck"));
-  // a commit after the review: no reviewer has read what would merge
-  const later = batch();
-  commit(later, "d.txt", "Change: more, L1");
-  assert.match(merge(later) ?? "", NOT_APPROVED("its review is of [0-9a-f]+, and commits since change more than comment lines"));
-  // a first commit that does more than add the log's entries
-  const mixed = batch();
-  git(mixed, "reset", "-q", "--soft", "HEAD~2");
-  writeFileSync(join(mixed, "x.txt"), "x");
-  git(mixed, "add", ".");
-  git(mixed, "commit", "-qm", "log and a change, L1");
-  commit(mixed, "y.txt", "Change: L1");
-  writeFileSync(stateFile(mixed, "review", BATCH), `# Change review: ${BATCH} @ ${git(mixed, "rev-parse", "--short", "HEAD")}, round 1, 0 to recheck\n`);
-  assert.match(merge(mixed) ?? "", NOT_APPROVED("its first commit .* must add the run's entries to docs/process-log.md and nothing else"));
-  // a first commit that rewrites a past verdict, no to yes: only adds count
-  const rewrite = batch();
-  git(rewrite, "switch", "-q", "main");
-  git(rewrite, "branch", "-qD", BATCH);
-  mkdirSync(join(rewrite, "docs"), { recursive: true });
-  commit(rewrite, "docs/process-log.md", "- L3 no · hook → dotfiles · global · recommended yes\n");
-  git(rewrite, "switch", "-qc", BATCH);
-  commit(rewrite, "docs/process-log.md", "- L3 yes · hook → dotfiles · global · recommended yes\n");
-  commit(rewrite, "c.txt", "Change: the hook, L3");
-  writeFileSync(stateFile(rewrite, "review", BATCH), `# Change review: ${BATCH} @ ${git(rewrite, "rev-parse", "--short", "HEAD")}, round 1, 0 to recheck\n`);
-  assert.match(merge(rewrite) ?? "", NOT_APPROVED("its first commit .* must add the run's entries to docs/process-log.md and nothing else"));
-  // named any other way, it's the user's merge as before
-  for (const command of ["gh pr merge 12", "gh pr merge -R CristianCrane/.dotfiles", `gh pr merge ${BATCH}`])
-    assert.match(merge(batch(), command) ?? "", /^(?:Only the user merges|Run `gh pr merge <number>`)/, command);
-});
-
 // a Monitor runs a shell command as Bash does, so review-gate's rules hold
 // there too: settings.json registers it on a matcher that matches both,
 // and the gate reads a Monitor's command (review round 4 F11: it was
@@ -6308,8 +6239,9 @@ test("review-gate: a stacked branch's PR goes into the branch below it", () => {
   assert.match(run("gh pr merge 12"), STACKED);
   assert.equal(run("gh pr merge 12", "below"), null, "the user asked, into the branch below");
   git(repo, "checkout", "-qb", "process-batch-x");
-  assert.match(run("gh pr merge"), /^A process batch merges by the agent only when .* and process-batch-x's can't: process-batch-x is built on below, .*retarget it first, `gh pr edit --base below`/s, "a batch's bare merge");
-  assert.doesNotMatch(run("gh pr merge", "below") ?? "", STACKED, "a batch into the branch below goes on to its log's check");
+  // a process batch's PR is the user's to merge like any other: the old
+  // gate let a bare merge on its branch through on its log's verdicts
+  assert.match(run("gh pr merge"), /^Run `gh pr merge <number>` from a checkout of/, "a batch's bare merge");
   git(repo, "checkout", "-q", BRANCH);
   git(repo, "push", "-q", "origin", "below:main");
   git(repo, "fetch", "-q", "origin");

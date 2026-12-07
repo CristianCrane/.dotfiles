@@ -74,8 +74,8 @@ Each is a reason the user gave when they overrode a call, written here once they
 
 ```
 capture ──> inbox ──> curator ──> the user's verdicts ──> log ──> applied by PR
-(pass, command,       (batch, every                (yes / no / edit;   (one commit
- review)               rules file in view)          fast path or        per change)
+(pass, command,       (batch, every                (yes / no / edit;   (by PR, which
+ review)               rules file in view)          fast path or        the user merges)
                                                     weekly list)
 ```
 
@@ -104,7 +104,7 @@ The session is `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in every Bash co
 
 ### The curator
 
-The `curator` agent type (D9): a fresh view, never the session that made the mistake; it reads the guidance (below) and runs at high effort. It writes only its output, under `~/.claude/process/curator/`: the proposals, and once the verdicts are in, the log's entries. `hooks/reviewer-gate.mjs` holds it there, and to commands that read, as it holds the change reviewer. It never edits guidance or the log: an approved change is applied by an ordinary agent through the `change` skill, which commits the run's log entries as the batch's first commit. For each signal it decides, with the inbox, this policy and every guidance file in view (D8): the global files and the guidance of the repos its signals come from read whole, every other repo's searched for each lesson's words (principle 2):
+The `curator` agent type (D9): a fresh view, never the session that made the mistake; it reads the guidance (below) and runs at high effort. It writes only its output, under `~/.claude/process/curator/`: the proposals, and once the verdicts are in, the log's entries. `hooks/reviewer-gate.mjs` holds it there, and to commands that read, as it holds the change reviewer. It never edits guidance or the log: an approved change is applied by an ordinary agent through the `change` skill, which commits the run's log entries in its PR. For each signal it decides, with the inbox, this policy and every guidance file in view (D8): the global files and the guidance of the repos its signals come from read whole, every other repo's searched for each lesson's words (principle 2):
 
 - whether it teaches anything, and which signals are the same lesson (a **repeat**);
 - the rule that should have caught it, or "no rule" (D23);
@@ -124,12 +124,12 @@ A signal teaches a **lesson** only when all four hold:
 
 ### Verdicts
 
-- **The fast path** (D10, D17): a lesson the user explicitly agrees to make a rule is applied then. Whoever put it to the user, the curator or the main session, shows its place in one line ("→ global CLAUDE.md, Evidence") for their OK, and the change lands as a batch of one; the batch's agent writes its log entries, and the batch's change reviewer is its fresh view (One gate for every route).
+- **The fast path** (D10, D17): a lesson the user explicitly agrees to make a rule is applied then. Whoever put it to the user, the curator or the main session, shows its place in one line ("→ global CLAUDE.md, Evidence") for their OK, and the change lands as its own PR; the agent that builds it writes its log entries, and that PR's change reviewer is its fresh view (One gate for every route).
 - **The weekly list** (D18): everything else waits for the weekly review, one review with cost and PR quality (D6; [token-review.md](token-review.md) folds in at step 3). The list is short and numbered; each item says what was seen (a short quote), the proposal, a recommendation, and the rule that should have caught it or "no rule". The user answers in one line ("1 yes, 2 no: …, 3 edit: …"). A section "done without asking" lists the automatic changes (D19c).
 
 ### Landing
 
-One PR per repo per batch, on a branch `process-batch-<date>-<slug>` (a fast-path change is a batch of one), through the `change` skill, and each change is one commit naming the log entry it applies (`L<n>`) (D27). The entries live only here, in the dotfiles: the dotfiles' batch PR's first commit adds the run's entries to [process-log.md](process-log.md), even when the batch changes nothing else here (that PR is then the log commit alone), and a repo's batch PR names those same `L<n>`s. The dotfiles' PR merges first. The user's verdict is the approval: the agent merges once the change review reads HEAD and owes no recheck, and CI is green (`gh pr checks`; the dotfiles' CI runs the hook tests, `.github/workflows/hooks.yml`). In the dotfiles, review-gate lets that merge through as a bare `gh pr merge` from the batch's own checkout, when that holds and every commit after the first names an entry the branch's log adds with a `yes` or `edit` verdict (a PR of the log commit alone approves nothing later: each branch's approvals are read from its own first commit). Every other dotfiles PR, this layer's own included, the user merges.
+One PR per repo per batch, through the `change` skill (D27, amended by D48). The entries live only here, in the dotfiles: the dotfiles' PR adds the run's entries to [process-log.md](process-log.md), even when the run changes nothing else here, and an entry another repo's PR built says so (`built as <repo>#<n>`). No commit has to name its entry, and no PR waits for another. The user merges every one, as any other PR: the change review and green CI (`gh pr checks`; the dotfiles' CI runs the hook tests, `.github/workflows/hooks.yml`) make it ready for them. An agent merge keyed on the log's verdicts was built and dropped: it held two finished PRs 58 and 66 hours, both merged by hand in the end (D48).
 
 ### One gate for every route
 
@@ -146,7 +146,7 @@ The user's judgement becomes the curator's, without one wrong call cascading (D1
 - **Reasons, not a score** (D19a): each override's reason becomes a principle, above, once the user approves its words.
 - **Reach** limits it (Reach, above).
 - **The bar** (D19d): a kind of call (per form and per reach) goes automatic after 8 verdicts in a row that matched the curator's recommendation, over at least 4 weeks. One override sends it back to asking and restarts its count. Rare kinds stay "ask".
-- **Safety** (D19c): an automatic change gets the change reviewer's check against the principles first (a disagreement goes to the user), lands as one revertible commit with its reason, and shows under "done without asking". A veto reverts it and counts as an override.
+- **Safety** (D19c): an automatic change gets the change reviewer's check against the principles first (a disagreement goes to the user), lands as one revertible commit with its reason, in a PR the user merges (D48), and shows under "done without asking". A veto reverts it and counts as an override.
 
 ### Repeated work
 

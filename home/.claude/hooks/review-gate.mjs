@@ -34,13 +34,7 @@
 // Only the user merges a PR of the dotfiles (DOTFILES; their CLAUDE.md):
 // `gh pr merge` on one goes through only naming the PR by its number
 // alone, from a checkout of it, and only when a message the user typed in
-// this session asks to merge that number. The one exception is a process
-// batch (lib's processBatch; the dotfiles' docs/process.md, Landing),
-// whose approval is the user's verdicts in its log: run bare from its own
-// checkout, it merges once its review reads HEAD and owes no recheck (so a
-// reviewer has read every fix the agent would merge), its first commit
-// only adds log entries, and every later commit names one of them (`L<n>`)
-// with a yes or edit verdict (batchUnapproved). Another repo's merges go
+// this session asks to merge that number. Another repo's merges go
 // through. What it can't hold:
 // a message that negates the ask ("don't merge #12"), and a merge by any
 // other route (`gh api`, the web).
@@ -78,7 +72,6 @@ import {
   passOf,
   polishIds,
   positional,
-  processBatch,
   prArgs,
   prototypeBranch,
   prStep,
@@ -89,7 +82,6 @@ import {
   seenBy,
   stateFile,
   step,
-  stillHead,
   unquote,
   unreadSince,
   userMessages,
@@ -679,16 +671,6 @@ const mergeGate = (command, hidden, match, input) => {
   // (MERGE_VALUES) is no PR, which lib's positional can't tell
   const words = args.match(WORD) ?? [];
   const named = positional(words.filter((_, at) => !MERGE_VALUES.has(words[at - 1])));
-  // a process batch, run bare from its own checkout: its log is the
-  // approval (batchUnapproved)
-  if (here && !elsewhere && !has(words, "-R", "--repo=") && named.length === 0 && processBatch(branchOf(cwd))) {
-    const why = (stackedOn(cwd) && offStack(cwd, prField(cwd, null, "baseRefName"), (below) => `retarget it first, \`gh pr edit --base ${below}\``)) || batchUnapproved(cwd, input);
-    if (!why) return;
-    return turnDown(
-      `A process batch merges by the agent only when the user's verdicts in its log approve every change (the dotfiles' docs/process.md, Landing), and ${branchOf(cwd)}'s can't: ${why}. Fix that, or leave the PR for the user to merge.`,
-      "merge",
-    );
-  }
   if (!here || elsewhere || has(words, "-R", "--repo=") || named.length !== 1 || !/^\d+$/.test(named[0]))
     return turnDown(
       `Run \`gh pr merge <number>\` from a checkout of ${DOTFILES}, the PR named by its number alone (no branch, URL, -R, --repo or GH_REPO): only the user merges its PRs, and the gate checks that they asked to merge that number.`,
@@ -709,43 +691,6 @@ const mergeGate = (command, hidden, match, input) => {
   const where = prCheckout(cwd, number);
   const stacked = where.cwd && offStack(where.cwd, where.base, (below) => `retarget it first, \`gh pr edit ${number} --base ${below}\`, and tell the user why.`);
   if (stacked) return turnDown(stacked, "merge");
-};
-
-// the log a process batch adds its verdicts to
-const PROCESS_LOG = "docs/process-log.md";
-
-// why a process batch's PR can't merge without the user, if it can't: its
-// review doesn't read HEAD (or only comment lines since) or owes a fix its
-// recheck, so no reviewer has read what would merge, or its commits aren't
-// the verdicts its log adds (the
-// first commit adds them and nothing else; every later one names one, and
-// only ones the user said yes to or edited). The log commit alone merges:
-// a repo's batch has its entries here and its changes there, and a branch
-// reads approvals only from its own first commit, so it approves nothing
-// later
-const batchUnapproved = (cwd, input) => {
-  const work = workOf(cwd, input);
-  const found = review(cwd, work, input);
-  if (!found.ok) return `its review isn't ready (${found.reason})`;
-  // a dictated change passes review() with no review file
-  if (!existsSync(found.path)) return "it has no review of its own";
-  if (!stillHead(cwd, found.sha)) return `its review is of ${found.sha}, and commits since change more than comment lines: run the change-reviewer's recheck on HEAD`;
-  if (found.toRecheck) return `its review has ${found.toRecheck} to recheck: fix them, and run the change-reviewer's recheck`;
-  const commits = lines(git(cwd, "rev-list", "--reverse", "--no-merges", `${base(cwd)}..HEAD`));
-  if (!commits.length) return "it has no commits";
-  const [first, ...changes] = commits;
-  // numstat: added, deleted, path. Only adds: an edited or removed line
-  // would rewrite a verdict the user gave
-  const logged = lines(git(cwd, "diff-tree", "--no-commit-id", "--numstat", "-r", first)).map((line) => line.split("\t"));
-  if (logged.length !== 1 || logged[0][2] !== PROCESS_LOG || logged[0][1] !== "0") return `its first commit (${first.slice(0, 7)}) must add the run's entries to ${PROCESS_LOG} and nothing else`;
-  const added = git(cwd, "show", "--format=", first, "--", PROCESS_LOG);
-  const approved = new Set([...added.matchAll(/^\+- (L\d+) (?:yes|edit)\b/gm)].map((entry) => entry[1]));
-  for (const sha of changes) {
-    const named = [...git(cwd, "log", "-1", "--format=%B", sha).matchAll(/\bL\d+\b/g)].map((id) => id[0]);
-    const wrong = named.filter((id) => !approved.has(id));
-    if (!named.length || wrong.length)
-      return `commit ${sha.slice(0, 7)} names ${named.length ? `${wrong.join(", ")}, which the log doesn't add with a yes or edit` : "no log entry (L<n>)"}`;
-  }
 };
 
 const GATES = { create: createGate, ready: readyGate, merge: mergeGate };
