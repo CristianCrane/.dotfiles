@@ -45,8 +45,8 @@
 // any hook's start.
 import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { docAt, docsIn, globRe, mapAt, MAP, topAt } from "./docs.mjs";
-import { cwdFor, deny, git, hook, stateFile, step, workOf } from "./lib.mjs";
+import { docAt, docsIn, globRe, mapAt, MAP, noteIn, topAt } from "./docs.mjs";
+import { cwdFor, deny, git, hook } from "./lib.mjs";
 import { FROM_SCRATCH, namePaths, writtenBy } from "./readers.mjs";
 
 const CURATOR = "doc-curator";
@@ -136,15 +136,6 @@ const docWritten = (command, cwd) => {
     }
   return null;
 };
-
-// where a doc's note goes
-const notesFor = (top, input) => {
-  const work = workOf(top, input);
-  return work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
-};
-
-// where a doc's change goes instead, and what it holds
-const noteIn = (top, input) => `in ${notesFor(top, input)}, as ${step("Build")} says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft`;
 
 // a doc's turn-down: where the note goes instead
 const turnDown = (rel, how, top, input, program) =>

@@ -21,9 +21,17 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 // lib imports this module too; neither uses the other while it loads
-import { git, topOf } from "./lib.mjs";
+import { git, stateFile, step, topOf, workOf } from "./lib.mjs";
 
 export const MAP = "docs/map.md";
+
+// where a doc's change goes instead, and what it holds: said alike by
+// each gate that turns a doc's write down (doc-gate, survey-gate)
+export const noteIn = (top, input) => {
+  const work = workOf(top, input);
+  const notes = work ? stateFile(top, "doc-notes", work.key) : `the branch's claude/doc-notes-<branch>.md in the git dir`;
+  return `in ${notes}, as ${step("Build")} says (the fact in one sentence, its evidence, its kind and its doc); the doc-curator writes it before the PR leaves draft`;
+};
 export const KINDS = ["rule", "decision", "screen", "term", "how-to"];
 
 // a glob as a regex on a path from the checkout's top: `*` within a

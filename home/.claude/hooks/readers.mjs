@@ -745,10 +745,9 @@ const namedIn = (command, cwd) => {
   return [...dirs];
 };
 
-// commands that act only on the paths in their words, wherever they run
 // the two ways through for a write this can't read, said alike by each
 // gate that holds one (survey-gate, doc-gate)
-export const NAME_PATHS = "name each path it writes in the command itself, where this can read it";
+const NAME_PATHS = "name each path it writes in the command itself, where this can read it";
 // a command run in a folder this can't follow (a `cd`, `pushd`, `popd` or
 // `env -C` to one in a variable or a substitution): its paths are named,
 // but not where they lead (ux review U10)
@@ -756,6 +755,7 @@ const runsLost = (name) => `\`${name}\` runs in a folder this can't read`;
 export const namePaths = ({ why }) => (why.endsWith("runs in a folder this can't read") ? "name each path it writes from / (a full path), or go to the folder by a path written out in full" : NAME_PATHS);
 export const FROM_SCRATCH = "run it from your scratch folder if it writes only there";
 
+// commands that act only on the paths in their words, wherever they run
 export const FILE_COMMANDS = new Set(["rm", "rmdir", "mkdir", "cp", "mv", "touch", "ln", "chmod", "tee", "truncate"]);
 // of these, the ones that make the path they write, which may not exist yet
 const MAKES = /^(?:mkdir|cp|mv|touch|ln|tee|truncate|install|rsync|scp)$/;

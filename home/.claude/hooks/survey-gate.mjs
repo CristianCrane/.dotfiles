@@ -22,8 +22,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { beforeEdit, cwdFor, deny, hook, ignored, inGitDir, reviewFiles, step, topOf, workOf } from "./lib.mjs";
-import { docAt, mapAt, MAP } from "./docs.mjs";
-import { editsBy, FROM_SCRATCH, namePaths, NAME_PATHS } from "./readers.mjs";
+import { docAt, mapAt, MAP, noteIn } from "./docs.mjs";
+import { editsBy, FROM_SCRATCH, namePaths } from "./readers.mjs";
 
 // the file's text once this edit is made: Write's content, or Edit's and
 // MultiEdit's replacements applied to the file as it is
@@ -50,8 +50,10 @@ const unreadHeld = (one, input) => {
     return null;
   }
   const where = `It may write files in ${top}, and this can't tell which: ${one.why}`;
-  // run from elsewhere already, it isn't helped by running from scratch
-  const scratch = one.pointed ? "" : FROM_SCRATCH;
+  // run from elsewhere already, or pointed into this checkout by a path of
+  // its own, it isn't helped by running from scratch (ux review U13)
+  const into = (dir) => dir === top || dir.startsWith(`${top}/`);
+  const scratch = one.pointed || one.own.some(into) ? "" : FROM_SCRATCH;
   // in a checkout with a docs map, doc-gate turns the command down even once
   // the survey's done, so the way through there is to name its paths
   const mapped = mapAt(top);
@@ -64,7 +66,7 @@ const unreadHeld = (one, input) => {
     // held only because the command names the checkout, not where its
     // write points (critical review C33): it may only read there, so naming its paths comes first, and
     // the checkout's own hold is for a command that does change it
-    if (one.named) return deny(`This command is turned down: it names ${top}, and this can't tell what it writes: ${one.why}. If it doesn't change ${top}, ${NAME_PATHS}. If it does, ${missing}${mapped ? `, and a doc there takes a note even then, as only the doc-curator writes docs in this repo (${MAP})` : ""}.`);
+    if (one.named) return deny(`This command is turned down: it names ${top}, and this can't tell what it writes: ${one.why}. If it doesn't change ${top}, ${namePaths(one)}. If it does, ${missing}${mapped ? `; and a doc there takes a note even then, as only the doc-curator writes docs in this repo (${MAP}): leave it ${noteIn(top, input)}` : ""}.`);
     // the hold that blocks whatever the command names comes first, then
     // why this one is held, then the way through
     if (branchFirst) return deny(`This command is turned down: ${missing}. ${where}${scratch && `; ${scratch}`}.`);
@@ -72,7 +74,7 @@ const unreadHeld = (one, input) => {
     if (mapped) return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and in this repo, where only the doc-curator writes docs (${MAP}), that's not enough: ${namePaths(one)}${scratch && `, or ${scratch}`}.`);
     return deny(`Before this command, ${missing}. ${where}, so it waits as an edit does, and goes through once that's done${scratch && `; or ${scratch}`}.`);
   } catch (error) {
-    return deny(`This command is turned down: checking the checkout it runs in failed (${error.message.split("\n")[0]}). ${where}: ${NAME_PATHS}, or ${FROM_SCRATCH}.`);
+    return deny(`This command is turned down: checking the checkout it runs in failed (${error.message.split("\n")[0]}). ${where}: ${namePaths(one)}, or ${FROM_SCRATCH}.`);
   }
 };
 
@@ -84,7 +86,7 @@ const shellHeld = (command, input) => {
     if (one.kind === "unread") {
       // judged where it runs, and where its words point (critical review C15)
       for (const dir of new Set([one.dir, ...one.dirs])) {
-        const held = unreadHeld({ ...one, dir, pointed: dir !== one.dir, named: dir !== one.dir && one.named.includes(dir) }, input);
+        const held = unreadHeld({ ...one, dir, pointed: dir !== one.dir, named: dir !== one.dir && one.named.includes(dir), own: one.dirs.filter((at) => !one.named.includes(at)) }, input);
         if (held) return held;
       }
       continue;
@@ -110,8 +112,8 @@ const shellHeld = (command, input) => {
     if (branchFirst) return deny(`This command is turned down: it ${what}, and ${missing}.`);
     if (dictated) return deny(`Before this command, which ${what}, ${missing}.`);
     // a doc, in a checkout with a docs map, takes a note even once the
-    // survey's done: doc-gate's turn-down says how (ux review, third pass)
-    if (docAt(one.path)) return deny(`Before this command, which ${what}, ${missing}. It's a doc, which in this repo only the doc-curator agent writes (${MAP}), so the survey isn't enough: leave a note instead, as doc-gate's turn-down says.`);
+    // survey's done, so the note is what this says (ux review U14)
+    if (docAt(one.path)) return deny(`This command is turned down: it ${what}, a doc, which in this repo only the doc-curator agent writes (${MAP}). Leave a note instead, ${noteIn(top, input)}.`);
     return deny(`Before this command, which ${what}, ${missing}. A shell write waits as an edit does; it goes through once that's written, and a command that writes nothing in the checkout (a test run, \`git add\`, your scratch folder) isn't held.`);
   }
 };

@@ -2545,11 +2545,12 @@ test("survey-gate: a write it can't read waits before the survey (#89)", () => {
     /^Before this command, there is no survey for \S+: .*\. It may write files in \S+, and this can't tell which: `xargs rm` gets its paths from its input, which this can't read, so it waits as an edit does, and in this repo, where only the doc-curator writes docs \(docs\/map\.md\), that's not enough: name each path it writes in the command itself, where this can read it, or run it from your scratch folder if it writes only there\.$/,
   );
   // a doc the command names isn't promised the survey either (ux review,
-  // third pass): doc-gate turns it down once the survey's done
+  // third pass): doc-gate turns it down once the survey's done, so this
+  // leads with the note and says where it goes (U14)
   writeFileSync(join(repo, "docs/ux.md"), "- a rule\n");
   assert.match(
     run("sed -i s/a/b/ docs/ux.md"),
-    /^Before this command, which writes docs\/ux\.md \(`sed`\), there is no survey for \S+: .*\. It's a doc, which in this repo only the doc-curator agent writes \(docs\/map\.md\), so the survey isn't enough: leave a note instead, as doc-gate's turn-down says\.$/,
+    /^This command is turned down: it writes docs\/ux\.md \(`sed`\), a doc, which in this repo only the doc-curator agent writes \(docs\/map\.md\)\. Leave a note instead, in \S+\/claude\/doc-notes-\S+\.md, as .* says \(the fact in one sentence, its evidence, its kind and its doc\); the doc-curator writes it before the PR leaves draft\.$/,
   );
 });
 
@@ -6810,12 +6811,20 @@ test("survey-gate: pushd -n stays put, and env -C moves what -S runs (#89)", () 
 test("survey-gate: a write held where the command only names a checkout says to name its path (#89)", () => {
   const { repo } = scratchRepo();
   const scratch = scratchDir();
-  const hold = (command) => {
-    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd: scratch, session_id: "s" });
+  const hold = (command, cwd = scratch) => {
+    const ran = runHook("survey-gate", { tool_name: "Bash", tool_input: { command }, cwd, session_id: "s" });
     assert.equal(ran.status, 0, ran.stderr);
     return ran.stdout.trim() ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason : "";
   };
   assert.match(hold(`cp ${repo}/b.txt "$(mktemp)"`), /name each path it writes/, "before the survey");
+  // ux review U11: after a lost `cd`, naming the paths means from / or a
+  // folder written out in full
+  assert.match(hold(`cd "$wt" && rm -f b.txt; cat ${repo}/a.txt`), /If it doesn't change \S+, name each path it writes from \/ \(a full path\), or go to the folder by a path written out in full\. If it does/);
+  // ux review U13: a write whose own path points into the checkout isn't
+  // helped by running from scratch, which the hold doesn't offer
+  const pointed = hold(`cd "$wt" && rm -f ${repo}/"$f"`, repo);
+  assert.match(pointed, /^Before this command, /);
+  assert.doesNotMatch(pointed, /scratch folder/);
   withOrigin(repo);
   git(repo, "switch", "-q", "main");
   assert.match(hold(`git -C ${repo} show HEAD:a.txt > "$(mktemp)"`), /name each path it writes/, "on main");
