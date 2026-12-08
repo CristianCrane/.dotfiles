@@ -2,7 +2,7 @@
 // needs, to its context; it is sent again after a clear or a compaction.
 // An agent's compaction fires SessionStart too (its input has `agent_id`:
 // on 2.1.332, 2026-12-04), and the agent gets the damage warning alone, as
-// main-session.md is ~1,100 tokens of rules for someone else.
+// main-session.md is ~700 tokens of rules for someone else.
 //
 // First it checks ~/.dotfiles, whose home/.claude is ~/.claude, for what a
 // machine stop leaves (catch-up.mjs's header): a tracked file empty or
@@ -41,7 +41,7 @@ try {
 const restart = (lead, what) => `\n${lead} quit Claude Code and start it again, so it reads ${what}.`;
 const FSCK = "\n  git -C ~/.dotfiles fsck";
 // what this session ran without, when git can't say what's damaged
-const UNCHECKED = "this session's rules, hooks and skills under ~/.claude weren't checked for damage";
+const UNCHECKED = "this session's rules and hooks under ~/.claude weren't checked for damage";
 
 // git's output in `dir` (a Buffer when `encoding` is "buffer"), or a throw
 // with git's last error line, its `fatal:` one (a bad index's first is

@@ -2,11 +2,6 @@
 
 let
   dotfiles = "${config.home.homeDirectory}/.dotfiles";
-  # the skill folders the flake holds (git-tracked), read at build time, so
-  # a skill added or removed changes the build and claudeSettings runs again
-  # on the next `rebuild`; a glob over ${dotfiles} left the build the same
-  skills = builtins.attrNames
-    (lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./home/.claude/skills));
 in
 
 {
@@ -60,8 +55,7 @@ in
     settings.user.name = "Cris Crane";
     settings.user.email = "12250662+CristianCrane@users.noreply.github.com";
     settings.init.defaultBranch = "main";
-    # a checkout's own Claude settings reach no commit or PR, so branch-first
-    # (home/.claude/hooks/lib.mjs, beforeEdit) leaves their edits alone on main
+    # a checkout's own Claude settings reach no commit or PR
     ignores = [ ".claude/settings.local.json" ];
   };
   
@@ -162,21 +156,18 @@ in
   # breaks /effort, /config and friends. The rest of ~/.claude is linked
   # the same way.
   home.activation.claudeSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    run mkdir -p "$HOME/.claude/skills"
+    run mkdir -p "$HOME/.claude"
     run ln -sfn "${dotfiles}/home/.claude/settings.json" "$HOME/.claude/settings.json"
     run ln -sfn "${dotfiles}/home/.claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
     run ln -sfn "${dotfiles}/home/.claude/hooks" "$HOME/.claude/hooks"
-    run ln -sfn "${dotfiles}/home/.claude/agents" "$HOME/.claude/agents"
-    # each skill on its own, so ~/.claude/skills keeps Claude Code's own;
-    # a skill's link goes when its folder does
-    for link in "$HOME"/.claude/skills/*; do
-      if [ -L "$link" ] && [ ! -e "$link" ] && [[ "$(readlink "$link")" == "${dotfiles}/home/.claude/skills/"* ]]; then
+    # the agents and skills these dotfiles linked until 2026-12-08 (the old
+    # process layer, now gone): their links, which dangle once ~/.dotfiles
+    # catches up, go; Claude Code's own files in ~/.claude/skills stay
+    for link in "$HOME/.claude/agents" "$HOME"/.claude/skills/*; do
+      if [ -L "$link" ] && [[ "$(readlink "$link")" == "${dotfiles}/home/.claude/"* ]]; then
         run rm "$link"
       fi
     done
-    ${lib.concatMapStrings (skill: ''
-      run ln -sfn ${lib.escapeShellArg "${dotfiles}/home/.claude/skills/${skill}"} "$HOME/.claude/skills/"${lib.escapeShellArg skill}
-    '') skills}
     # the repo's own git hooks, in .githooks (each one's header says what it
     # does); relative, so each worktree runs its own
     run ${pkgs.git}/bin/git -C "${dotfiles}" config core.hooksPath .githooks

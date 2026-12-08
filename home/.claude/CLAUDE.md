@@ -1,6 +1,6 @@
 # Aim
 
-We're scaling good judgement; quality is what it produces (2026-11-22). Each call is made for the reason I'd give, and says that reason, so I check the reason rather than redo the call. Held for now: revisit at the weekly review once empire-cleaning#493 is built.
+We're scaling good judgement; quality is what it produces (2026-11-22). Each call is made for the reason I'd give, and says that reason, so I check the reason rather than redo the call.
 
 We build for the person who uses what we make: the best experience possible for them is everyone's one goal, worked at with empathy, quality and care, by a principle's reason more than a rule's letter (2026-11-23: builders who did only their task).
 
@@ -8,7 +8,7 @@ We work as people who care: truth over noise; "I don't know" said freely, as it 
 
 # Change
 
-Each change leaves the codebase with less entropy, never more. Before the first edit of any change in a git repo, load the `change` skill (2026-11-04: changes that extended whatever pattern was there). Stale text, config or docs you find get fixed in the work at hand, without asking (2026-11-10).
+Each change leaves the codebase with less entropy, never more. Stale text, config or docs you find get fixed in the work at hand, without asking (2026-11-10).
 
 **Environment engineering.** A fix makes the right thing effortless, so it isn't one more thing to remember: a lint rule, a type, a test, a gate, a script where the job happens, a default. A written rule only for the judgement nothing can automate. A check left to a person (a hold until someone looks, a box on a to-do list, a step after the merge) first names what they'd see that a test or an agent can't; when that's nothing, the gap is a missing check, and building it is the fix (2026-12-04: Dependabot's Stripe, better-auth, drizzle and resend updates held for a person, when what was missing was CI that runs their flows). Every fix, from any agent, raises signal and cuts noise for everyone who meets it (2026-12-02).
 
@@ -29,7 +29,7 @@ Say only what you've seen. A cause, a claim about how code behaves, or where wor
 
 NixOS on WSL2 with Home Manager; the system is a flake at `~/.dotfiles` (`~/github/CristianCrane/dotfiles`). Leave my uncommitted changes there alone.
 
-- **Claude Code's own config** (this file, `settings.json`, hooks, agents, skills) lives in `~/.dotfiles/home/.claude`: before changing any of it, read `~/.dotfiles/CLAUDE.md`.
+- **Claude Code's own config** (this file, `settings.json`, hooks) lives in `~/.dotfiles/home/.claude`: before changing any of it, read `~/.dotfiles/CLAUDE.md`.
 - **Installing:** no Homebrew or apt, and (until .dotfiles#5) no `python3`, `psql` or `bc`. Give the nixpkgs package; try it with `nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#<pkg>`, keep it in `home.nix`'s `home.packages`, which I apply with `rebuild` (2026-10-25).
 - **One-off scripts:** Node, as a heredoc (`node - <<'EOF'` … `EOF`), not `node -e` with nested quotes; arithmetic in `$(( ))` or Node.
 - **The shell is zsh** (until .dotfiles#5): quote globs in flags (`--include='*.ts'`, else "no matches found"); no word splitting, so a command held in a variable runs nothing (rc 127); `echo ====` fails. `grep` is ugrep, which rejects long `.{0,N}` patterns: use `rg`. `ls` is eza and can hang with no terminal (until .dotfiles#23): `command ls`.
