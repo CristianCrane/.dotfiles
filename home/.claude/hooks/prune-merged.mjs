@@ -84,13 +84,11 @@ const processesIn = (dir) =>
     });
 
 // when a worktree was last used: its git dir's HEAD and reflog (a switch,
-// commit or reset) and the files in its claude/ folder; never its index,
-// which a `git status` (this script's own) rewrites
+// commit or reset); never its index, which a `git status` (this script's
+// own) rewrites
 const lastUsed = (wt) => {
   const dir = git(wt.path, "rev-parse", "--absolute-git-dir");
-  const claude = join(dir, "claude");
   const files = [join(dir, "HEAD"), join(dir, "logs/HEAD")];
-  if (existsSync(claude)) files.push(...readdirSync(claude).map((name) => join(claude, name)));
   return Math.max(...files.filter((file) => existsSync(file)).map((file) => statSync(file).mtimeMs));
 };
 

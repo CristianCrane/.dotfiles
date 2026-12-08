@@ -221,15 +221,6 @@ describe("prune-merged", () => {
       cwd,
       env: { ...process.env, HOME: join(cwd, "../home"), PATH: `${bin}:${process.env.PATH}` },
     });
-  // a file in a worktree's git dir entry's claude/ folder, last written 7
-  // hours ago (a newer one keeps the worktree as live)
-  const changeFile = (main, tree, text) => {
-    const file = join(main, `.git/worktrees/${tree}/claude/survey-${tree}.md`);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
-    const then = new Date(Date.now() - 7 * 60 * 60 * 1000);
-    utimesSync(file, then, then);
-  };
   const worktreeNames = (main) =>
     lines(git(main, "worktree", "list", "--porcelain"))
       .filter((line) => line.startsWith("worktree "))
@@ -239,8 +230,6 @@ describe("prune-merged", () => {
 
   test("by hand: removes merged work, and lists what it keeps and why", () => {
     const { main, bin } = scratch();
-    changeFile(main, "done", "Change: done\n");
-    changeFile(main, "live", "Change: live\n");
     const ran = prune(bin, main);
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout, /^Removed 2 worktrees:\n {2}\.\.\/done \(done, PR #1 merged\)\n {2}\.\.\/in-main \(detached, in origin\/main\)$/m);
@@ -418,7 +407,6 @@ describe("prune-merged", () => {
   test("a killed run's leftover, checked now: it goes with its entry", () => {
     const { dir, main, bin } = scratch(["done"]);
     age(main);
-    changeFile(main, "done", "Change: done\n");
     const trash = join(main, ".git/claude/pruned");
     mkdirSync(trash, { recursive: true });
     renameSync(join(dir, "done"), join(trash, "done-2"));
