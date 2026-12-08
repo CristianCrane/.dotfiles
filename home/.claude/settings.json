@@ -1,185 +1,6 @@
 {
-  "permissions": {
-    "deny": [
-      "Skill(mattpocock-skills:pr)"
-    ]
-  },
   "model": "opus",
   "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/survey-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/review-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/pr-conflict.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|SendMessage",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/agent-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/process-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/scratch-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/doc-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/reviewer-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/change-check.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Grep|Glob|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/reads.mjs\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --due >/dev/null",
-            "timeout": 120,
-            "async": true
-          }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/scratch-gate.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "^ux-reviewer$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/user-words.mjs\"",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "hooks": [
@@ -197,33 +18,7 @@
           },
           {
             "type": "command",
-            "command": "node \"$HOME/.claude/hooks/usage.mjs\" --hook",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "node \"$HOME/.claude/hooks/main-session.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "startup|resume|clear",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/red-checks.mjs\" --hook",
-            "timeout": 120,
-            "async": true
-          }
-        ]
-      },
-      {
-        "matcher": "compact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$HOME/.claude/hooks/skills-back.mjs\"",
             "timeout": 10
           }
         ]
@@ -232,7 +27,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "node \"$HOME/.claude/hooks/usage.mjs\" --status"
+    "command": "node \"$HOME/.claude/hooks/status-line.mjs\""
   },
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
