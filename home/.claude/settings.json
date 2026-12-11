@@ -65,8 +65,10 @@
         "github.com",
         "api.github.com",
         "*.githubusercontent.com",
-        "registry.npmjs.org"
+        "registry.npmjs.org",
+        "127.0.0.1:5433"
       ],
+      "strictAllowlist": true,
       "tlsTerminate": {}
     },
     "filesystem": {

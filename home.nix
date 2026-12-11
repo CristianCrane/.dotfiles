@@ -20,6 +20,9 @@ in
     gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
     bubblewrap  # Claude Code's sandbox on Linux (settings.json's sandbox; sdlc#65)
     socat       # the sandbox's bridge to its network proxy, which masks the agent's token
+    # `host-port 5433 -- <cmd>`: a sandboxed command reaching a localhost port, such
+    # as a test Postgres, through the sandbox's proxy (hooks/host-port.sh says how)
+    (writeShellScriptBin "host-port" ''exec ${dotfiles}/home/.claude/hooks/host-port.sh "$@"'')
     zip
     unzip
     zstd        # .zst compression

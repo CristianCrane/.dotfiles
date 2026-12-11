@@ -1,5 +1,6 @@
 // The hooks' cases: prune-merged (the SessionStart hook that removes
 // merged work), claude-as-agent (what starts Claude Code as the agent),
+// host-port (a sandboxed command's way to a localhost port),
 // catch-up (the SessionStart hook that fast-forwards
 // ~/.dotfiles), main-session (the main session's SessionStart message),
 // status-line (settings.json's statusLine), settings-format, and the repo's .githooks (pre-commit, which runs
@@ -28,6 +29,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -456,20 +458,32 @@ describe("prune-merged", () => {
 });
 
 // claude-as-agent.sh, in a scratch HOME, with a PATH of its own: a fake
-// `claude` that prints what it was given, fake bwrap and socat (each left
-// out on request), and the real git and the few tools it runs
+// `claude` that prints what it was given, fake bwrap and socat and the real
+// jq (each left out on request), and the real git and the few tools it runs
 describe("claude-as-agent", () => {
   const AGENT = "cristiancrane-agent";
   const which = (name) => execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
   const bash = which("bash");
-  const tools = ["git", "stat", "base64", "sed", "mkdir"].map((name) => [name, which(name)]);
+  const tools = ["git", "stat", "base64", "sed", "mkdir", "jq"].map((name) => [name, which(name)]);
+  const settingsFile = join(HOOKS, "../settings.json");
+  // what the launcher must hand claude as --settings: settings.json's sandbox
+  // and deny list
+  const policyOf = (settings) => ({ sandbox: settings.sandbox, permissions: { deny: settings.permissions.deny } });
 
   // claude-as-agent.sh's run in a HOME whose env file holds `text` (none
-  // when null), in `mode`, with `gitconfig` as its git config and `missing`
-  // tools left off PATH; what the fake claude printed, and its arguments
-  // (false when it didn't run)
-  const start = (text, { mode = 0o600, missing = [], gitconfig = "", args = [] } = {}) => {
+  // when null), in `mode`, with `gitconfig` as its git config, `missing`
+  // tools left off PATH, and (when given) a copy of the script beside a
+  // settings.json of `settings`; what the fake claude printed, and its
+  // arguments (false when it didn't run)
+  const start = (text, { mode = 0o600, missing = [], gitconfig = "", args = [], settings } = {}) => {
     const home = scratchDir();
+    let script = join(HOOKS, "claude-as-agent.sh");
+    if (settings) {
+      const copy = scratchDir();
+      mkdirSync(join(copy, "hooks"));
+      copyFileSync(script, (script = join(copy, "hooks/claude-as-agent.sh")));
+      writeFileSync(join(copy, "settings.json"), JSON.stringify(settings));
+    }
     if (text !== null) {
       mkdirSync(join(home, ".config/claude-github"), { recursive: true });
       writeFileSync(join(home, ".config/claude-github/env"), text, { mode });
@@ -478,6 +492,8 @@ describe("claude-as-agent", () => {
     const { bin, log } = fakeCommand(
       "claude",
       [
+        // its arguments one by one, as JSON can hold spaces
+        'printf "%s\\0" "$@" > "$0-argv"',
         'printf "GH_TOKEN=%s\\n" "$GH_TOKEN"',
         'printf "GIT_HTTP_BASIC=%s\\n" "$GIT_HTTP_BASIC"',
         'printf "CLAUDE_GITHUB_TOKEN=%s\\n" "${CLAUDE_GITHUB_TOKEN-unset}"',
@@ -491,19 +507,21 @@ describe("claude-as-agent", () => {
       ].join("\n"),
     );
     for (const tool of ["bwrap", "socat"]) if (!missing.includes(tool)) fakeCommand(tool, "", bin);
-    for (const [name, path] of tools) symlinkSync(path, join(bin, name));
-    const ran = spawnSync(bash, [join(HOOKS, "claude-as-agent.sh"), ...args], {
+    for (const [name, path] of tools) if (!missing.includes(name)) symlinkSync(path, join(bin, name));
+    const ran = spawnSync(bash, [script, ...args], {
       encoding: "utf8",
       env: { HOME: home, PATH: bin, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
     });
-    return { ...ran, home, claudeRan: existsSync(log) && readFileSync(log, "utf8") };
+    const argv = join(bin, "claude-argv");
+    return { ...ran, home, claudeRan: existsSync(log) && readFileSync(argv, "utf8").split("\0").slice(0, -1) };
   };
   const basic = (token) => Buffer.from(`x-access-token:${token}`).toString("base64");
 
   test("starts claude with the agent's token for gh and git, the agent as author, and its arguments", () => {
     const ran = start(`CLAUDE_GITHUB_LOGIN='${AGENT}'\nCLAUDE_GITHUB_TOKEN='fake-token-1'\n`, { args: ["--resume", "a b"] });
     assert.equal(ran.status, 0, ran.stderr);
-    assert.equal(ran.claudeRan, "--resume a b\n");
+    assert.deepEqual(ran.claudeRan.slice(2), ["--resume", "a b"]);
+    assert.equal(ran.claudeRan[0], "--settings");
     const email = `367964951+${AGENT}@users.noreply.github.com`;
     assert.deepEqual(lines(ran.stdout), [
       "GH_TOKEN=fake-token-1",
@@ -538,7 +556,7 @@ describe("claude-as-agent", () => {
   });
 
   // never the asker's login: a fault stops it, saying what to do
-  test("no env file, one others can read, no token, another login, no bubblewrap or socat: stops, saying what to do", () => {
+  test("no env file, one others can read, no token, another login, no bubblewrap, socat or jq, no sandbox: stops, saying what to do", () => {
     const cases = [
       [null, {}, /its token file, ~\/\.config\/claude-github\/env, is missing\.\n.*\n {2}mkdir -p ~\/\.config\/claude-github && install -m 600 \/dev\/null/],
       ["CLAUDE_GITHUB_TOKEN=x\n", { mode: 0o640 }, /is mode 640, so others can read it\.\n {2}chmod 600 ~\/\.config\/claude-github\/env/],
@@ -546,6 +564,11 @@ describe("claude-as-agent", () => {
       ["CLAUDE_GITHUB_LOGIN=CristianCrane\nCLAUDE_GITHUB_TOKEN=x\n", {}, /is for CristianCrane, and Claude Code runs as cristiancrane-agent\./],
       ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["bwrap"] }, /bwrap isn't installed, and Claude Code's sandbox needs it\.\nRun rebuild/],
       ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["socat"] }, /socat isn't installed, and Claude Code's sandbox needs it\.\nRun rebuild/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["jq"] }, /jq isn't installed/],
+      // a settings.json with no sandbox, or one turned off, or no deny list
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { permissions: { deny: ["Read(~/.ssh/**)"] } } }, /settings\.json has no sandbox or deny list for it to hold\./],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { sandbox: { enabled: false }, permissions: { deny: ["Read(~/.ssh/**)"] } } }, /has no sandbox or deny list/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { sandbox: { enabled: true } } }, /has no sandbox or deny list/],
     ];
     for (const [text, options, said] of cases) {
       const ran = start(text, options);
@@ -554,6 +577,26 @@ describe("claude-as-agent", () => {
       assert.match(ran.stderr, said);
       assert.equal(ran.claudeRan, false);
     }
+  });
+
+  // a project's .claude/settings.json can't loosen the sandbox: given with
+  // --settings, with allowUnsandboxedCommands false, Claude Code ignores a
+  // project's excludedCommands, domains, sockets, write paths and weaker
+  // flags (sandbox-admin-config, "Limit how a repository can loosen Bash
+  // sandboxing"), and strictAllowlist keeps auto mode from adding hosts
+  test("hands claude settings.json's sandbox and deny list as --settings, which hold against a project", () => {
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    const ran = start("CLAUDE_GITHUB_TOKEN=x\n");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.claudeRan[0], "--settings");
+    assert.deepEqual(JSON.parse(ran.claudeRan[1]), policyOf(settings));
+    assert.equal(settings.sandbox.enabled, true);
+    assert.equal(settings.sandbox.failIfUnavailable, true);
+    assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+    assert.equal(settings.sandbox.network.strictAllowlist, true);
+    // and from whichever settings.json sits beside it
+    const other = { sandbox: { enabled: true, network: { allowedDomains: ["example.com"] } }, permissions: { deny: ["Read(x)"], allow: ["Bash(*)"] } };
+    assert.deepEqual(JSON.parse(start("CLAUDE_GITHUB_TOKEN=x\n", { settings: other }).claudeRan[1]), policyOf(other));
   });
 
   // the sandbox's only write in home is the store the launcher hands pnpm,
@@ -573,6 +616,97 @@ describe("claude-as-agent", () => {
     const agent = script.match(/^agent=(.+)$/m)[1];
     assert.ok(USER_LOGINS.includes(agent), agent);
     assert.match(script, new RegExp(`^email=\\d+\\+${agent}@users\\.noreply\\.github\\.com$`, "m"));
+  });
+});
+
+// host-port.sh: a command reaching this computer's localhost ports from
+// the sandbox, through its proxy. Needs socat on PATH (home.nix, and CI's
+// nix shell).
+describe("host-port", () => {
+  const listen = (onSocket) =>
+    new Promise((resolve) => {
+      const server = createServer(onSocket).listen(0, "127.0.0.1", () => resolve(server));
+    });
+  // a port nothing listens on
+  const freePort = async () => {
+    const server = await listen(() => {});
+    const { port } = server.address();
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  };
+  // host-port.sh run with `args` and `env` (async, so this process's own
+  // servers answer it); its status and output, and TMPDIR's files after
+  const run = (args, env = {}) =>
+    new Promise((resolve) => {
+      const tmp = scratchDir();
+      const child = spawn("bash", [join(HOOKS, "host-port.sh"), ...args], { env: { PATH: process.env.PATH, TMPDIR: tmp, ...env } });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stdout, stderr, left: readdirSync(tmp) }));
+    });
+  // a bash command that sends "ping" to 127.0.0.1:port and prints the reply
+  const ping = (port) => ["bash", "-c", `exec 3<>/dev/tcp/127.0.0.1/${port}; printf ping >&3; read -r -N4 -t5 r <&3; echo "$r"`];
+
+  test("no ports, no --, or no command: usage, exit 2", async () => {
+    for (const args of [[], ["5433"], ["5433", "--"], ["x", "--", "true"], ["--", "true"]]) {
+      const ran = await run(args);
+      assert.equal(ran.status, 2, JSON.stringify(args));
+      assert.match(ran.stderr, /^usage: host-port PORT\.\.\. -- COMMAND\.\.\.$/m);
+    }
+  });
+
+  test("runs the command as it is, with its status, where the port answers or there's no proxy", async () => {
+    const server = await listen((socket) => socket.end());
+    const { port } = server.address();
+    try {
+      // the port answers: the proxy isn't even read
+      let ran = await run([String(port), "--", "sh", "-c", "echo here; exit 7"], { HTTPS_PROXY: "not a url" });
+      assert.deepEqual([ran.status, ran.stdout, ran.stderr], [7, "here\n", ""]);
+      // nothing answers and no proxy: the command, to fail as it would
+      ran = await run([String(await freePort()), "--", "sh", "-c", "exit 3"]);
+      assert.equal(ran.status, 3, ran.stderr);
+    } finally {
+      server.close();
+    }
+  });
+
+  // the login is percent-decoded from the URL, as the proxy wants it
+  test("carries a missing port through the proxy, with the proxy's login, and leaves no file", async () => {
+    const seen = [];
+    // an HTTP CONNECT proxy that asks for a login, then echoes the tunnel
+    const proxy = await listen((socket) => {
+      let head = "";
+      const onData = (d) => {
+        head += d;
+        const end = head.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        socket.off("data", onData);
+        seen.push(head.slice(0, end));
+        const ok = /^Proxy-Authorization: Basic (\S+)$/im.exec(head)?.[1] === Buffer.from("u:p@ss").toString("base64");
+        socket.write(ok ? "HTTP/1.1 200 Connection established\r\n\r\n" : "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        if (!ok) return socket.end();
+        const rest = head.slice(end + 4);
+        if (rest) socket.write(rest);
+        socket.pipe(socket);
+      };
+      socket.on("data", onData);
+      socket.on("error", () => {});
+    });
+    const port = await freePort();
+    try {
+      const ran = await run([String(port), "--", ...ping(port)], { HTTPS_PROXY: `http://u:p%40ss@127.0.0.1:${proxy.address().port}` });
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.equal(ran.stdout, "ping\n");
+      assert.ok(seen.length > 0);
+      for (const head of seen) assert.match(head, new RegExp(`^CONNECT 127\\.0\\.0\\.1:${port} HTTP/1\\.[01]\r\n`));
+      // the login file is gone, and so is the listener
+      assert.deepEqual(ran.left, []);
+      const after = await run([String(port), "--", "sh", "-c", "exit 5"]);
+      assert.equal(after.status, 5);
+    } finally {
+      proxy.close();
+    }
   });
 });
 

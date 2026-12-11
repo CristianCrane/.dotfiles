@@ -25,8 +25,9 @@
 # the asker's (accepted on sdlc#65).
 #
 # Anything wrong (no file, a file others can read, no token, another
-# login, no bubblewrap or socat) stops it with what to do, exit 1, and
-# Claude Code doesn't start: never as the asker.
+# login, no bubblewrap, socat or jq, no sandbox in settings.json) stops it
+# with what to do, exit 1, and Claude Code doesn't start: never as the
+# asker.
 set -euo pipefail
 
 agent=cristiancrane-agent
@@ -70,9 +71,9 @@ if [[ -n $login && ${login,,} != "$agent" ]]; then
     "Put $agent's token in it, with CLAUDE_GITHUB_LOGIN=$agent, then run claude again."
 fi
 
-# settings.json's sandbox needs both (failIfUnavailable): said here with
-# the fix, before Claude Code's own error
-for tool in bwrap socat; do
+# settings.json's sandbox needs bwrap and socat (failIfUnavailable), and
+# jq reads it below: said here with the fix, before Claude Code's own error
+for tool in bwrap socat jq; do
   command -v "$tool" > /dev/null ||
     stop "$tool isn't installed, and Claude Code's sandbox needs it." "Run rebuild, open a new terminal, then run claude again."
 done
@@ -100,4 +101,12 @@ export GIT_CONFIG_KEY_4=fetch.recurseSubmodules GIT_CONFIG_VALUE_4=false
 mkdir -p ~/.cache/claude-sandbox/pnpm-store ~/.cache/claude-sandbox/pnpm-cache
 export pnpm_config_store_dir=~/.cache/claude-sandbox/pnpm-store
 export pnpm_config_cache_dir=~/.cache/claude-sandbox/pnpm-cache
-exec claude "$@"
+# the sandbox and the deny list, from the settings.json beside this file,
+# given again as --settings: that ranks them above a project's .claude
+# settings, and makes Claude Code ignore a project's entries that would
+# loosen the sandbox (sandbox-admin-config: "Limit how a repository can
+# loosen Bash sandboxing")
+settings=${BASH_SOURCE[0]%/*}/../settings.json
+policy=$(jq -ce '{sandbox, permissions: {deny: .permissions.deny}} | select(.sandbox.enabled and .permissions.deny)' "$settings") ||
+  stop "$settings has no sandbox or deny list for it to hold." "Fix it, then run claude again."
+exec claude --settings "$policy" "$@"
