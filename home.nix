@@ -16,6 +16,7 @@ in
     wget 
     fzf         # fuzzy finder
     jq          # json on the command line
+    gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
     zip
     unzip
     zstd        # .zst compression
