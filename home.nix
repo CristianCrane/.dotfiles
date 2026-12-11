@@ -16,6 +16,7 @@ in
     wget 
     fzf         # fuzzy finder
     jq          # json on the command line
+    gh          # GitHub CLI, so your own shell has it, not only Claude's sessions
     gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
     zip
     unzip
