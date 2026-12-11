@@ -22,14 +22,16 @@
 //   it's live.
 // - a branch whose merged PR holds its tip, when no open PR has its name,
 //   and a local branch in origin's default branch; never the default branch
-//   nor one checked out. On origin only your own PR's branch, and only if
-//   it is still where it was fetched (a lease).
+//   nor one checked out. On origin only your own PR's branch (a PR by
+//   the login gh is signed in as, or, for the user or his agent, by either:
+//   lib.mjs's USER_LOGINS), and only if it is still where it was fetched
+//   (a lease).
 // A branch with no PR, a PR closed unmerged, commits its merged PR lacks,
 // or (on origin) another author's PR is listed and kept: the user decides.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { flagsOf, git, githubRepo, hook, lines, lock, run, topOf, worktrees } from "./lib.mjs";
+import { flagsOf, git, githubRepo, hook, lines, lock, loginsOf, run, topOf, worktrees } from "./lib.mjs";
 
 // how long a worktree stays after its last use: empire-cleaning's live ones
 // had been used 0–6 minutes before, its stale ones 11–20 hours (2026-11-09)
@@ -253,6 +255,7 @@ const prune = (cwd, dry) => {
 // removed (`removeTree` for a worktree)
 const judge = (main, base, viewer, prs, dry, removeTree) => {
   run(main, "git", "fetch", "--prune", "--quiet", "origin");
+  const yours = loginsOf(viewer.login);
   const inBase = (tip) => holds(main, `refs/remotes/origin/${base}`, tip);
 
   // what a branch's PRs say of its tip: { open }, { merged }, or { keep:
@@ -337,7 +340,7 @@ const judge = (main, base, viewer, prs, dry, removeTree) => {
     }
     if (remote.has(branch)) {
       const said = verdict(branch, remote.get(branch));
-      if (said.merged?.author?.login === viewer.login) done.remote.push(branch);
+      if (said.merged && yours.has(said.merged.author?.login?.toLowerCase())) done.remote.push(branch);
       else if (said.merged) keepBranch(`merged, not your PR (on origin)`, branch);
       else if (said.keep) keepBranch(said.keep, branch);
     }

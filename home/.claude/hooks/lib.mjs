@@ -1,5 +1,5 @@
 // What the hooks share: git, a command's run, a lock for one run at a
-// time, a script's flags, how a hook reads its input and prints, and a
+// time, the user's GitHub logins, a script's flags, how a hook reads its input and prints, and a
 // file's lines added since a read.
 import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -84,6 +84,17 @@ export const lock = (dir) => {
 export const githubRepo = (url) => {
   const [, owner, name] = url.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/) ?? [];
   return owner ? { owner, name } : null;
+};
+
+// the user's GitHub logins: his own, the asker's, and the one his Claude
+// Code sessions act as (claude-as-agent.sh, sdlc#65); work by either is his
+export const USER_LOGINS = ["CristianCrane", "cristiancrane-agent"];
+
+// the logins whose work is `login`'s own: the user's two when it's one of
+// them, else itself (GitHub's logins ignore case)
+export const loginsOf = (login) => {
+  const own = USER_LOGINS.map((name) => name.toLowerCase());
+  return new Set(own.includes(login.toLowerCase()) ? own : [login.toLowerCase()]);
 };
 
 // the flags a script run by hand was given (node's parseArgs, strict): a
