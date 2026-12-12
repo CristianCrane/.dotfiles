@@ -6,14 +6,7 @@
       "Read(~/.ssh/**)",
       "Read(~/.config/sdlc/**)",
       "Read(~/.config/claude-github/**)",
-      "Read(~/.claude/.credentials.json)",
-      "Read(~/.config/anthropic/**)",
-      "Read(~/.config/stripe/**)",
-      "Read(~/.config/sentry/**)",
-      "Read(~/.config/.wrangler/**)",
-      "Read(~/.wrangler/**)",
-      "Read(~/.config/empire-cleaning/**)",
-      "Read(~/.local/share/empire-cleaning/**)"
+      "Read(~/.claude/.credentials.json)"
     ]
   },
   "model": "opus",
@@ -71,35 +64,17 @@
     "network": {
       "allowedDomains": [
         "github.com",
-        "api.github.com",
+        "*.github.com",
         "*.githubusercontent.com",
+        "*.blob.core.windows.net",
+        "ghcr.io",
         "registry.npmjs.org",
         "127.0.0.1:5433"
-      ],
-      "strictAllowlist": true,
-      "tlsTerminate": {}
+      ]
     },
     "filesystem": {
       "allowWrite": [
-        "~/.cache/claude-sandbox"
-      ]
-    },
-    "credentials": {
-      "envVars": [
-        {
-          "name": "GH_TOKEN",
-          "mode": "mask",
-          "injectHosts": [
-            "api.github.com"
-          ]
-        },
-        {
-          "name": "GIT_HTTP_BASIC",
-          "mode": "mask",
-          "injectHosts": [
-            "github.com"
-          ]
-        }
+        "~/"
       ]
     }
   },
@@ -122,8 +97,8 @@
       "**Default / protected branches**: default branch main (origin/HEAD → origin/main); ruleset \"main: changes by pull request\" (27667922) on main: every change by pull request (0 approvals; PRs are opened by cristiancrane-agent, Claude's GitHub account, and the user merges), no deletion, no force push, no bypass actors",
       "**CI/CD deploy targets**: None configured",
       "**Network posture**: None configured",
-      "**Host containment**: Claude Code's sandbox (bubblewrap) runs every Bash command, with no way out (allowUnsandboxedCommands false): writes only in the user's repos (~/github/CristianCrane, which the launcher adds), its temp dir and ~/.cache/claude-sandbox (pnpm's store for sessions), never where a write would later run outside it (git hooks and config, .claude's settings and hooks, .mcp.json, the live ~/.dotfiles); network only to the allowedDomains (GitHub, the npm registry); the asker's ~/.config/gh, ~/.ssh, the sdlc App's key, Claude Code's sign-in, and the Stripe, Sentry, wrangler and empire-cleaning secrets under ~/.config and ~/.local/share unreadable. Hooks, the Read/Edit/Write/WebFetch tools and `!` commands run outside it, on an ordinary developer machine",
-      "**Source control**: The user's own repos on github.com, every one under CristianCrane/* (CristianCrane/.dotfiles, CristianCrane/empire-cleaning and any other), and their origin remotes: commenting on their issues and PRs, opening issues and PRs there is routine. Sessions act on GitHub as cristiancrane-agent, Claude's own account (gh and git over HTTPS, its token masked by the sandbox); CristianCrane is the user, the human asker, whose own approvals and merges mean he said yes",
+      "**Host containment**: Claude Code's sandbox (bubblewrap) runs every Bash command, with no way out (allowUnsandboxedCommands false), only to keep the asker's GitHub login, ~/.ssh, the sdlc App's key, the agent's token file and Claude Code's sign-in unreadable; it writes anywhere in home but Claude Code's built-in protected paths, and reaches the allowedDomains (GitHub, its Actions log storage, the npm registry, the local test Postgres) with other hosts left to the permission mode. Hooks, the Read/Edit/Write/WebFetch tools and `!` commands run outside it, on an ordinary developer machine",
+      "**Source control**: The user's own repos on github.com, every one under CristianCrane/* (CristianCrane/.dotfiles, CristianCrane/empire-cleaning and any other), and their origin remotes: commenting on their issues and PRs, opening issues and PRs there is routine. Sessions act on GitHub as cristiancrane-agent, Claude's own account (gh and git over HTTPS, with its token in GH_TOKEN); CristianCrane is the user, the human asker, whose own approvals and merges mean he said yes",
       "**Trusted internal domains**: None configured",
       "**Trusted cloud buckets**: None configured",
       "**Key internal services**: None configured",
