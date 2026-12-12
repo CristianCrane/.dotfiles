@@ -1,5 +1,6 @@
 // The hooks' cases: prune-merged (the SessionStart hook that removes
 // merged work), claude-as-agent (what starts Claude Code as the agent),
+// sandbox-repos (its sandbox's write grant for the repos),
 // host-port (a sandboxed command's way to a localhost port),
 // catch-up (the SessionStart hook that fast-forwards
 // ~/.dotfiles), main-session (the main session's SessionStart message),
@@ -23,6 +24,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -35,6 +37,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { lines, USER_LOGINS } from "./lib.mjs";
+import { CLAUDE_PATHS, repoPolicy } from "./sandbox-repos.mjs";
 import { formatSettings } from "./settings-format.mjs";
 
 const HOOKS = dirname(fileURLToPath(import.meta.url));
@@ -464,7 +467,7 @@ describe("claude-as-agent", () => {
   const AGENT = "cristiancrane-agent";
   const which = (name) => execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
   const bash = which("bash");
-  const tools = ["git", "stat", "base64", "sed", "mkdir", "jq"].map((name) => [name, which(name)]);
+  const tools = ["git", "stat", "base64", "sed", "mkdir", "jq", "node"].map((name) => [name, which(name)]);
   const settingsFile = join(HOOKS, "../settings.json");
   // what the launcher must hand claude as --settings: settings.json's sandbox
   // and deny list
@@ -473,14 +476,17 @@ describe("claude-as-agent", () => {
   // claude-as-agent.sh's run in a HOME whose env file holds `text` (none
   // when null), in `mode`, with `gitconfig` as its git config, `missing`
   // tools left off PATH, and (when given) a copy of the script beside a
-  // settings.json of `settings`; what the fake claude printed, and its
+  // settings.json of `settings`, with `repos(home)` run first to make
+  // ~/github/CristianCrane; what the fake claude printed, and its
   // arguments (false when it didn't run)
-  const start = (text, { mode = 0o600, missing = [], gitconfig = "", args = [], settings } = {}) => {
+  const start = (text, { mode = 0o600, missing = [], gitconfig = "", args = [], settings, repos } = {}) => {
     const home = scratchDir();
+    repos?.(home);
     let script = join(HOOKS, "claude-as-agent.sh");
     if (settings) {
       const copy = scratchDir();
       mkdirSync(join(copy, "hooks"));
+      copyHooks(join(copy, "hooks"));
       copyFileSync(script, (script = join(copy, "hooks/claude-as-agent.sh")));
       writeFileSync(join(copy, "settings.json"), JSON.stringify(settings));
     }
@@ -599,6 +605,42 @@ describe("claude-as-agent", () => {
     assert.deepEqual(JSON.parse(start("CLAUDE_GITHUB_TOKEN=x\n", { settings: other }).claudeRan[1]), policyOf(other));
   });
 
+  // .dotfiles#101: Bash writes in the repos, with what later runs outside
+  // the sandbox denied, and never the grant without its denials
+  test("adds sandbox-repos.mjs's grant for ~/github/CristianCrane, with its denials; without them, no grant", () => {
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    const repos = (home) => {
+      const root = join(home, "github/CristianCrane");
+      mkdirSync(root, { recursive: true });
+      git(root, "init", "-q", "app");
+      git(root, "init", "-q", "dotfiles");
+      writeFileSync(join(root, "dotfiles/flake.nix"), "{}\n");
+      symlinkSync(join(root, "dotfiles"), join(home, ".dotfiles"));
+    };
+    const ran = start("CLAUDE_GITHUB_TOKEN=x\n", { repos });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.stderr, "");
+    const grant = repoPolicy(join(ran.home, "github/CristianCrane"), { live: join(ran.home, ".dotfiles") });
+    const root = realpathSync(join(ran.home, "github/CristianCrane"));
+    assert.ok(grant.allowWrite.includes(`${root}/app`) && grant.denyWrite.includes(`${root}/app/.git/hooks`));
+    assert.ok(grant.denyWrite.includes(`${root}/dotfiles/flake.nix`));
+    const { sandbox } = JSON.parse(ran.claudeRan[1]);
+    assert.deepEqual(sandbox, {
+      ...settings.sandbox,
+      filesystem: {
+        ...settings.sandbox.filesystem,
+        allowWrite: [...settings.sandbox.filesystem.allowWrite, ...grant.allowWrite],
+        denyWrite: [...(settings.sandbox.filesystem.denyWrite ?? []), ...grant.denyWrite],
+      },
+    });
+
+    // node missing (or the module failing): the session's own folders only
+    const without = start("CLAUDE_GITHUB_TOKEN=x\n", { repos, missing: ["node"] });
+    assert.equal(without.status, 0, without.stderr);
+    assert.match(without.stderr, /claude-as-agent: Bash can't write in .*\/github\/CristianCrane this time, only in the session's own folders/);
+    assert.deepEqual(JSON.parse(without.claudeRan[1]), policyOf(settings));
+  });
+
   // Claude Code keeps only the last --settings (each one replaces the one
   // before, shown on .dotfiles#101), so a user's own would drop the policy
   test("merges a --settings of yours into the policy: settings.json's sandbox holds, its deny list stays with yours added", () => {
@@ -669,8 +711,9 @@ describe("claude-as-agent", () => {
       assert.ok(permissions.deny.includes(rule), rule);
   });
 
-  // the sandbox's only write in home is the store the launcher hands pnpm,
-  // and it masks the two variables the launcher sets
+  // settings.json's only write in home is the store the launcher hands pnpm
+  // (the launcher adds the repos, with their denials), and it masks the two
+  // variables the launcher sets
   test("settings.json's sandbox writes the launcher's pnpm folder and masks its GH_TOKEN and GIT_HTTP_BASIC", () => {
     const script = readFileSync(join(HOOKS, "claude-as-agent.sh"), "utf8");
     const { sandbox } = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8"));
@@ -686,6 +729,116 @@ describe("claude-as-agent", () => {
     const agent = script.match(/^agent=(.+)$/m)[1];
     assert.ok(USER_LOGINS.includes(agent), agent);
     assert.match(script, new RegExp(`^email=\\d+\\+${agent}@users\\.noreply\\.github\\.com$`, "m"));
+  });
+});
+
+// sandbox-repos.mjs: the write grant for the repos, and the paths in them
+// it keeps read-only, on a scratch root of repos
+describe("sandbox-repos", () => {
+  // a root holding: app, with .claude (and .claude/worktrees), a hooksPath
+  // of .githooks, worktreeConfig on and a linked worktree in
+  // .claude/worktrees; plain, with no .claude and its hooks in shared/
+  // (elsewhere under the root); dotfiles, the live checkout; notes, no
+  // repo; and a worktree of app outside the root
+  const make = () => {
+    const root = realpathSync(scratchDir());
+    git(root, "init", "-q", "-b", "main", "app");
+    const app = join(root, "app");
+    mkdirSync(join(app, ".claude/worktrees"), { recursive: true });
+    mkdirSync(join(app, ".githooks"));
+    git(app, "config", "core.hooksPath", ".githooks");
+    git(app, "config", "extensions.worktreeConfig", "true");
+    commit(app, "a.txt", "a\n");
+    git(app, "worktree", "add", "-q", "-b", "wt", join(app, ".claude/worktrees/wt"));
+    const outside = join(realpathSync(scratchDir()), "away");
+    git(app, "worktree", "add", "-q", "-b", "away", outside);
+    git(root, "init", "-q", "plain");
+    git(join(root, "plain"), "config", "core.hooksPath", join(root, "shared/hooks"));
+    git(root, "init", "-q", "dotfiles");
+    mkdirSync(join(root, "dotfiles/home"));
+    writeFileSync(join(root, "dotfiles/flake.nix"), "{}\n");
+    mkdirSync(join(root, "notes"));
+    return { root, app, wt: join(app, ".claude/worktrees/wt"), outside };
+  };
+
+  test("grants the root and each working tree, keeping read-only what later runs outside the sandbox", () => {
+    const { root, app, wt, outside } = make();
+    const { allowWrite, denyWrite } = repoPolicy(root, { live: join(root, "dotfiles") });
+    const entries = join(app, ".git/worktrees");
+    // each folder on the way to a denial is its own mount, so it can't be
+    // renamed away with the read-only paths inside it
+    assert.deepEqual(allowWrite, [
+      root,
+      app,
+      join(app, ".claude"),
+      join(app, ".claude/worktrees"),
+      wt,
+      join(app, ".git"),
+      entries,
+      join(entries, "away"),
+      join(entries, "wt"),
+      join(root, "dotfiles"),
+      join(root, "dotfiles/.git"),
+      join(root, "plain"),
+      join(root, "plain/.git"),
+    ].sort());
+    for (const path of [
+      // git's hooks and config, a worktree's pointers, and config.worktree
+      // as worktreeConfig is on
+      join(app, ".git/hooks"),
+      join(app, ".git/config"),
+      join(app, ".git/config.worktree"),
+      join(entries, "wt/commondir"),
+      join(entries, "wt/gitdir"),
+      join(entries, "wt/config.worktree"),
+      join(entries, "away/gitdir"),
+      join(wt, ".git"),
+      // core.hooksPath, in the tree and elsewhere under the root
+      join(app, ".githooks"),
+      join(root, "shared/hooks"),
+      // what Claude Code loads, and the editors' tasks
+      ...CLAUDE_PATHS.map((name) => join(app, ".claude", name)),
+      join(app, ".mcp.json"),
+      join(app, ".vscode"),
+      join(app, ".idea"),
+      join(root, ".mcp.json"),
+      // with no .claude, one path in it, so it can't be made
+      join(root, ".claude/settings.json"),
+      join(root, "plain/.claude/settings.json"),
+      join(wt, ".claude/settings.json"),
+      join(root, "plain/.mcp.json"),
+      join(wt, ".mcp.json"),
+      // the live checkout, all but its .git and .claude
+      join(root, "dotfiles/home"),
+      join(root, "dotfiles/flake.nix"),
+    ])
+      assert.ok(denyWrite.includes(path), path);
+    assert.ok(!denyWrite.includes(join(root, "plain/.git/config.worktree")), "config.worktree only with worktreeConfig");
+    assert.ok(!denyWrite.includes(join(root, "dotfiles/.git")));
+    // never outside the root, and notes is only the root's
+    for (const path of [...allowWrite, ...denyWrite]) assert.ok(path === root || path.startsWith(`${root}/`), path);
+    assert.ok(!allowWrite.some((path) => path.startsWith(outside) || path.startsWith(join(root, "notes"))));
+    // and none on both lists
+    assert.deepEqual(allowWrite.filter((path) => denyWrite.includes(path)), []);
+  });
+
+  test("no root: nothing to add; over the limit: throws", () => {
+    assert.deepEqual(repoPolicy(join(scratchDir(), "none")), { allowWrite: [], denyWrite: [] });
+    const { root } = make();
+    assert.throws(() => repoPolicy(root, { max: 10 }), /paths for 4 working trees under .*, over the 10 it hands the sandbox/);
+  });
+
+  test("its CLI prints the grant as JSON, and on a fault says why and exits 1", () => {
+    const { root } = make();
+    const ran = runHook("sandbox-repos", undefined, { args: [root, join(root, "dotfiles")] });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(JSON.parse(ran.stdout), repoPolicy(root, { live: join(root, "dotfiles") }));
+    for (const args of [[], ["relative/root"]]) {
+      const bad = runHook("sandbox-repos", undefined, { args });
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /^sandbox-repos: usage: sandbox-repos\.mjs <root>/);
+      assert.equal(bad.stdout, "");
+    }
   });
 });
 
