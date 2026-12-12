@@ -599,6 +599,76 @@ describe("claude-as-agent", () => {
     assert.deepEqual(JSON.parse(start("CLAUDE_GITHUB_TOKEN=x\n", { settings: other }).claudeRan[1]), policyOf(other));
   });
 
+  // Claude Code keeps only the last --settings (each one replaces the one
+  // before, shown on .dotfiles#101), so a user's own would drop the policy
+  test("merges a --settings of yours into the policy: settings.json's sandbox holds, its deny list stays with yours added", () => {
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    const policy = policyOf(settings);
+    const kept = policy.permissions.deny[0];
+    const file = join(scratchDir(), "mine.json");
+    writeFileSync(file, JSON.stringify({ model: "sonnet", env: { A: "1" } }));
+    const first = { model: "haiku", sandbox: { enabled: false }, permissions: { deny: [kept, "Read(~/x)"], allow: ["Bash(ls)"] } };
+    const ran = start("CLAUDE_GITHUB_TOKEN=x\n", {
+      args: ["-p", "hi", "--settings", JSON.stringify(first), `--settings=${file}`, "--resume", "a b", "--", "--settings", "{}"],
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    // one --settings, the others in order, and anything after -- untouched
+    assert.deepEqual(ran.claudeRan.slice(2), ["-p", "hi", "--resume", "a b", "--", "--settings", "{}"]);
+    assert.equal(ran.claudeRan[0], "--settings");
+    assert.deepEqual(JSON.parse(ran.claudeRan[1]), {
+      model: "sonnet",
+      env: { A: "1" },
+      sandbox: policy.sandbox,
+      permissions: { deny: [...policy.permissions.deny, "Read(~/x)"], allow: ["Bash(ls)"] },
+    });
+    assert.match(ran.stderr, /your --settings' sandbox is set aside, and settings\.json's holds; change it there\./);
+
+    // no sandbox of yours: nothing to say
+    const quiet = start("CLAUDE_GITHUB_TOKEN=x\n", { args: ["--settings", '{"model":"haiku"}'] });
+    assert.equal(quiet.stderr, "");
+    assert.deepEqual(JSON.parse(quiet.claudeRan[1]), { model: "haiku", ...policy });
+  });
+
+  test("a --settings of yours that isn't JSON or a readable file: stops, saying so", () => {
+    const array = join(scratchDir(), "array.json");
+    writeFileSync(array, "[]");
+    const cases = [
+      [["--settings"], /--settings has no value after it\./],
+      [["--settings", "/no/such/file.json"], /--settings \/no\/such\/file\.json isn't JSON, or a file it can read\./],
+      [["--settings", "{nope"], /--settings \{nope isn't a JSON object of settings\./],
+      [[`--settings=${array}`], /isn't a JSON object of settings\./],
+    ];
+    for (const [args, said] of cases) {
+      const ran = start("CLAUDE_GITHUB_TOKEN=x\n", { args });
+      assert.equal(ran.status, 1, ran.stderr);
+      assert.match(ran.stderr, /^Claude Code didn't start: /);
+      assert.match(ran.stderr, said);
+      assert.equal(ran.claudeRan, false);
+    }
+  });
+
+  // each Read rule in permissions.deny is a read denial in the sandbox too
+  // (sandboxing: "Permission rules that change sandbox access"), so this
+  // one list keeps them from the Read tool and from Bash both
+  test("settings.json's deny list holds the asker's logins and the secrets found on this machine (.dotfiles#101)", () => {
+    const { permissions } = JSON.parse(readFileSync(settingsFile, "utf8"));
+    for (const rule of [
+      "Read(~/.config/gh/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.config/sdlc/**)",
+      "Read(~/.config/claude-github/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.config/anthropic/**)",
+      "Read(~/.config/stripe/**)",
+      "Read(~/.config/sentry/**)",
+      "Read(~/.config/.wrangler/**)",
+      "Read(~/.wrangler/**)",
+      "Read(~/.config/empire-cleaning/**)",
+      "Read(~/.local/share/empire-cleaning/**)",
+    ])
+      assert.ok(permissions.deny.includes(rule), rule);
+  });
+
   // the sandbox's only write in home is the store the launcher hands pnpm,
   // and it masks the two variables the launcher sets
   test("settings.json's sandbox writes the launcher's pnpm folder and masks its GH_TOKEN and GIT_HTTP_BASIC", () => {
