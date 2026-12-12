@@ -110,6 +110,7 @@
   },
   "autoCompactWindow": 185000,
   "theme": "dark",
+  "agentPushNotifEnabled": true,
   "autoMode": {
     "environment": [
       "### Org-wide",
