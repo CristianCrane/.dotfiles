@@ -18,6 +18,11 @@ in
     jq          # json on the command line
     gh          # GitHub CLI, so your own shell has it, not only Claude's sessions
     gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
+    bubblewrap  # Claude Code's sandbox on Linux (settings.json's sandbox; sdlc#65)
+    socat       # the sandbox's bridge to its network proxy, which masks the agent's token
+    # `host-port 5433 -- <cmd>`: a sandboxed command reaching a localhost port, such
+    # as a test Postgres, through the sandbox's proxy (hooks/host-port.sh says how)
+    (writeShellScriptBin "host-port" ''exec ${dotfiles}/home/.claude/hooks/host-port.sh "$@"'')
     zip
     unzip
     zstd        # .zst compression
@@ -57,8 +62,10 @@ in
     settings.user.name = "Cris Crane";
     settings.user.email = "12250662+CristianCrane@users.noreply.github.com";
     settings.init.defaultBranch = "main";
-    # a checkout's own Claude settings reach no commit or PR
-    ignores = [ ".claude/settings.local.json" ];
+    # a checkout's own Claude settings reach no commit or PR, nor do the
+    # worktrees Claude Code makes inside it (claude -w), the way a sandboxed
+    # session makes one (sdlc#65)
+    ignores = [ ".claude/settings.local.json" ".claude/worktrees/" ];
   };
   
   programs.eza = {
@@ -93,8 +100,11 @@ in
       # rule hooks/main-session.mjs's damage() keeps), gone or unlinked, and
       # a damaged hooks/main-session.mjs can't warn of itself, so this checks
       # both first. It won't start Claude Code then, as its full screen would
-      # hide a warning; `command claude` starts it anyway. Not for nvim's
-      # claudecode, which runs claude with no shell.
+      # hide a warning; hooks/claude-as-agent.sh starts it anyway. Not for
+      # nvim's claudecode, which runs claude with no shell.
+      #
+      # It starts Claude Code through hooks/claude-as-agent.sh, so a session
+      # acts on GitHub as cristiancrane-agent, never as you (sdlc#65).
       claude() {
         local f link file empty=() nul=() kept=() deleted=() unlinked=() restore=() cost
         for f in settings.json hooks/main-session.mjs; do
@@ -115,7 +125,7 @@ in
           fi
           [[ $f == settings.json || ! -L $link ]] && cost="any of your hooks"
         done
-        (( $#restore + $#unlinked )) || { command claude "$@"; return }
+        (( $#restore + $#unlinked )) || { ~/.dotfiles/home/.claude/hooks/claude-as-agent.sh "$@"; return }
         # each a list of paths: "a is" or "a and b are"; with one path in
         # all, "it" once the first line has named it
         local -a fix=($empty $nul $deleted)
@@ -131,7 +141,7 @@ in
         (( $#kept )) && print -u2 -r "Copy out any edits of yours first: ''${it:-''${(j: and :)kept}} still ''${''${kept[2]:+hold}:-holds} some text."
         (( $#restore )) && print -u2 -r "Restore ''${it:-''${''${fix[2]:+them}:-$fix}} from the last commit''${deleted:+ (unless you deleted ''${it:-''${(j: and :)deleted}} on purpose)}:"$'\n'"  git -C ~/.dotfiles checkout HEAD -- $restore"
         (( $#unlinked )) && print -u2 -r "Run rebuild to link ''${it:-''${(j: and :)unlinked}} again."
-        print -u2 -r "Then run claude again, or start it anyway with:" command claude ''${(q)@}
+        print -u2 -r "Then run claude again, or start it anyway with:" "~/.dotfiles/home/.claude/hooks/claude-as-agent.sh" ''${(q)@}
         return 1
       }
     '';

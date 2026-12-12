@@ -1,5 +1,7 @@
 // The hooks' cases: prune-merged (the SessionStart hook that removes
-// merged work), catch-up (the SessionStart hook that fast-forwards
+// merged work), claude-as-agent (what starts Claude Code as the agent),
+// host-port (a sandboxed command's way to a localhost port),
+// catch-up (the SessionStart hook that fast-forwards
 // ~/.dotfiles), main-session (the main session's SessionStart message),
 // status-line (settings.json's statusLine), settings-format, and the repo's .githooks (pre-commit, which runs
 // settings-format, and post-commit). Run from the repo root:
@@ -27,11 +29,12 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { lines } from "./lib.mjs";
+import { lines, USER_LOGINS } from "./lib.mjs";
 import { formatSettings } from "./settings-format.mjs";
 
 const HOOKS = dirname(fileURLToPath(import.meta.url));
@@ -139,12 +142,12 @@ describe("prune-merged", () => {
   const sleepers = [];
   after(() => sleepers.forEach((sleeper) => sleeper.kill()));
 
-  // a fake gh's folder: it answers with the repo and its PRs, or, `down`,
-  // the error gh gives offline
-  const prsGh = (prs, down = false) => {
+  // a fake gh's folder: it answers with the repo and its PRs, signed in as
+  // `viewer`, or, `down`, the error gh gives offline
+  const prsGh = (prs, down = false, viewer = "me") => {
     const bin = scratchDir();
     writeFileSync(join(bin, "prs.json"), JSON.stringify(prs));
-    const repo = JSON.stringify({ data: { viewer: { login: "me" }, repository: { defaultBranchRef: { name: "main" } } } });
+    const repo = JSON.stringify({ data: { viewer: { login: viewer }, repository: { defaultBranchRef: { name: "main" } } } });
     return fakeCommand(
       "gh",
       down ? `echo "error connecting to api.github.com" >&2; exit 1` : `if [ "$1" = api ]; then echo '${repo}'; else cat "${join(bin, "prs.json")}"; fi`,
@@ -153,8 +156,10 @@ describe("prune-merged", () => {
   };
 
   // a main checkout and its origin, with a branch for each way a worktree
-  // or branch goes or stays; `only` builds just the branches it names
-  const scratch = (only) => {
+  // or branch goes or stays; `only` builds just the branches it names, gh
+  // is signed in as `viewer`, and `authors` gives a branch's PR another
+  // author
+  const scratch = (only, viewer = "me", authors = {}) => {
     const dir = scratchDir();
     const main = join(dir, "main");
     git(dir, "init", "-q", "-b", "main", main);
@@ -171,7 +176,8 @@ describe("prune-merged", () => {
       commit(path, `${name}.txt`, `${name}\n`);
       if (!local) git(path, "push", "-q", "origin", name);
       const headRefOid = git(path, "rev-parse", "HEAD");
-      if (state) prs.push({ number: prs.length + 1, state, headRefName: name, headRefOid, isCrossRepository: false, author: { login: author } });
+      if (state)
+        prs.push({ number: prs.length + 1, state, headRefName: name, headRefOid, isCrossRepository: false, author: { login: authors[name] ?? author } });
       if (!worktree) git(main, "worktree", "remove", path);
       return path;
     };
@@ -200,7 +206,7 @@ describe("prune-merged", () => {
     }
     age(main);
     branch("fresh", "MERGED");
-    return { dir, main, bin: prsGh(prs) };
+    return { dir, main, bin: prsGh(prs, false, viewer) };
   };
 
   // every worktree there is last used 7 hours ago
@@ -248,6 +254,21 @@ describe("prune-merged", () => {
     assert.deepEqual(branches(main, "refs/heads/"), ["busy", "closed", "dirty", "fresh", "later", "live", "main", "mine", "proto"]);
     assert.deepEqual(remote(main), ["busy", "closed", "dirty", "fresh", "live", "main", "proto", "theirs"]);
     assert.ok(!existsSync(join(main, ".git/claude/pruned")) || !readdirSync(join(main, ".git/claude/pruned")).length);
+  });
+
+  // the user's own login and his agent's are one person (sdlc#65): either
+  // one's merged PR goes from origin, whichever gh is signed in as
+  test("signed in as the user or his agent: a merged PR by either is his on origin, another's isn't", () => {
+    for (const [viewer, other] of [
+      ["cristiancrane-agent", "CristianCrane"],
+      ["CristianCrane", "Cristiancrane-Agent"],
+    ]) {
+      const { main, bin } = scratch(["done", "theirs"], viewer, { done: other });
+      const ran = prune(bin, main);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.match(ran.stdout, /^ {2}merged, not your PR \(on origin\) \(1\): theirs$/m);
+      assert.deepEqual(remote(main), ["main", "theirs"], viewer);
+    }
   });
 
   test("--dry-run: says what would go, and removes nothing", () => {
@@ -433,6 +454,259 @@ describe("prune-merged", () => {
     assert.deepEqual(readdirSync(trash), []);
     assert.match(ran.stdout, /^ {2}\.\.\/base \(detached\): locked$/m);
     assert.equal(git(base, "status", "--porcelain"), "");
+  });
+});
+
+// claude-as-agent.sh, in a scratch HOME, with a PATH of its own: a fake
+// `claude` that prints what it was given, fake bwrap and socat and the real
+// jq (each left out on request), and the real git and the few tools it runs
+describe("claude-as-agent", () => {
+  const AGENT = "cristiancrane-agent";
+  const which = (name) => execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
+  const bash = which("bash");
+  const tools = ["git", "stat", "base64", "sed", "mkdir", "jq"].map((name) => [name, which(name)]);
+  const settingsFile = join(HOOKS, "../settings.json");
+  // what the launcher must hand claude as --settings: settings.json's sandbox
+  // and deny list
+  const policyOf = (settings) => ({ sandbox: settings.sandbox, permissions: { deny: settings.permissions.deny } });
+
+  // claude-as-agent.sh's run in a HOME whose env file holds `text` (none
+  // when null), in `mode`, with `gitconfig` as its git config, `missing`
+  // tools left off PATH, and (when given) a copy of the script beside a
+  // settings.json of `settings`; what the fake claude printed, and its
+  // arguments (false when it didn't run)
+  const start = (text, { mode = 0o600, missing = [], gitconfig = "", args = [], settings } = {}) => {
+    const home = scratchDir();
+    let script = join(HOOKS, "claude-as-agent.sh");
+    if (settings) {
+      const copy = scratchDir();
+      mkdirSync(join(copy, "hooks"));
+      copyFileSync(script, (script = join(copy, "hooks/claude-as-agent.sh")));
+      writeFileSync(join(copy, "settings.json"), JSON.stringify(settings));
+    }
+    if (text !== null) {
+      mkdirSync(join(home, ".config/claude-github"), { recursive: true });
+      writeFileSync(join(home, ".config/claude-github/env"), text, { mode });
+    }
+    writeFileSync(join(home, ".gitconfig"), gitconfig);
+    const { bin, log } = fakeCommand(
+      "claude",
+      [
+        // its arguments one by one, as JSON can hold spaces
+        'printf "%s\\0" "$@" > "$0-argv"',
+        'printf "GH_TOKEN=%s\\n" "$GH_TOKEN"',
+        'printf "GIT_HTTP_BASIC=%s\\n" "$GIT_HTTP_BASIC"',
+        'printf "CLAUDE_GITHUB_TOKEN=%s\\n" "${CLAUDE_GITHUB_TOKEN-unset}"',
+        'printf "author=%s <%s>\\n" "$GIT_AUTHOR_NAME" "$GIT_AUTHOR_EMAIL"',
+        'printf "committer=%s <%s>\\n" "$GIT_COMMITTER_NAME" "$GIT_COMMITTER_EMAIL"',
+        'printf "url=%s %s\\n" "$(git ls-remote --get-url git@github.com:o/r.git)" "$(git ls-remote --get-url ssh://git@github.com/o/r.git)"',
+        'printf "fetch.recurseSubmodules=%s\\n" "$(git config fetch.recurseSubmodules)"',
+        'printf "pnpm=%s %s\\n" "$pnpm_config_store_dir" "$pnpm_config_cache_dir"',
+        // as git asks over HTTPS (2.46+), taking a ready header
+        'printf "capability[]=authtype\\nprotocol=https\\nhost=github.com\\n\\n" | git credential fill | sed "s/^/fill: /"',
+      ].join("\n"),
+    );
+    for (const tool of ["bwrap", "socat"]) if (!missing.includes(tool)) fakeCommand(tool, "", bin);
+    for (const [name, path] of tools) if (!missing.includes(name)) symlinkSync(path, join(bin, name));
+    const ran = spawnSync(bash, [script, ...args], {
+      encoding: "utf8",
+      env: { HOME: home, PATH: bin, GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    const argv = join(bin, "claude-argv");
+    return { ...ran, home, claudeRan: existsSync(log) && readFileSync(argv, "utf8").split("\0").slice(0, -1) };
+  };
+  const basic = (token) => Buffer.from(`x-access-token:${token}`).toString("base64");
+
+  test("starts claude with the agent's token for gh and git, the agent as author, and its arguments", () => {
+    const ran = start(`CLAUDE_GITHUB_LOGIN='${AGENT}'\nCLAUDE_GITHUB_TOKEN='fake-token-1'\n`, { args: ["--resume", "a b"] });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.claudeRan.slice(2), ["--resume", "a b"]);
+    assert.equal(ran.claudeRan[0], "--settings");
+    const email = `367964951+${AGENT}@users.noreply.github.com`;
+    assert.deepEqual(lines(ran.stdout), [
+      "GH_TOKEN=fake-token-1",
+      `GIT_HTTP_BASIC=${basic("fake-token-1")}`,
+      // read, never exported
+      "CLAUDE_GITHUB_TOKEN=unset",
+      `author=${AGENT} <${email}>`,
+      `committer=${AGENT} <${email}>`,
+      // SSH remotes go over HTTPS, as ~/.ssh is the asker's
+      "url=https://github.com/o/r.git https://github.com/o/r.git",
+      // the sandbox's unreadable .gitmodules stops warning on fetch
+      "fetch.recurseSubmodules=false",
+      // pnpm's store and cache for sessions, made ready, as the sandbox
+      // writes nowhere else in home
+      `pnpm=${ran.home}/.cache/claude-sandbox/pnpm-store ${ran.home}/.cache/claude-sandbox/pnpm-cache`,
+      "fill: capability[]=authtype",
+      "fill: authtype=Basic",
+      `fill: credential=${basic("fake-token-1")}`,
+      "fill: protocol=https",
+      "fill: host=github.com",
+    ]);
+    for (const dir of ["pnpm-store", "pnpm-cache"]) assert.ok(existsSync(join(ran.home, ".cache/claude-sandbox", dir)), dir);
+  });
+
+  test("another credential helper (the asker's gh, a store) is never asked", () => {
+    const asker = "!f() { echo username=asker; echo password=asker-secret; }; f";
+    const gitconfig = `[credential]\n\thelper = "${asker}"\n[credential "https://github.com"]\n\thelper = "${asker}"\n`;
+    const ran = start("export CLAUDE_GITHUB_TOKEN=fake-token-2  \n", { gitconfig });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(lines(ran.stdout).includes(`fill: credential=${basic("fake-token-2")}`), ran.stdout);
+    assert.doesNotMatch(ran.stdout, /asker/);
+  });
+
+  // never the asker's login: a fault stops it, saying what to do
+  test("no env file, one others can read, no token, another login, no bubblewrap, socat or jq, no sandbox: stops, saying what to do", () => {
+    const cases = [
+      [null, {}, /its token file, ~\/\.config\/claude-github\/env, is missing\.\n.*\n {2}mkdir -p ~\/\.config\/claude-github && install -m 600 \/dev\/null/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { mode: 0o640 }, /is mode 640, so others can read it\.\n {2}chmod 600 ~\/\.config\/claude-github\/env/],
+      [`CLAUDE_GITHUB_LOGIN=${AGENT}\nCLAUDE_GITHUB_TOKEN=''\n`, {}, /holds no CLAUDE_GITHUB_TOKEN\./],
+      ["CLAUDE_GITHUB_LOGIN=CristianCrane\nCLAUDE_GITHUB_TOKEN=x\n", {}, /is for CristianCrane, and Claude Code runs as cristiancrane-agent\./],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["bwrap"] }, /bwrap isn't installed, and Claude Code's sandbox needs it\.\nRun rebuild/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["socat"] }, /socat isn't installed, and Claude Code's sandbox needs it\.\nRun rebuild/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { missing: ["jq"] }, /jq isn't installed/],
+      // a settings.json with no sandbox, or one turned off, or no deny list
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { permissions: { deny: ["Read(~/.ssh/**)"] } } }, /settings\.json has no sandbox or deny list for it to hold\./],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { sandbox: { enabled: false }, permissions: { deny: ["Read(~/.ssh/**)"] } } }, /has no sandbox or deny list/],
+      ["CLAUDE_GITHUB_TOKEN=x\n", { settings: { sandbox: { enabled: true } } }, /has no sandbox or deny list/],
+    ];
+    for (const [text, options, said] of cases) {
+      const ran = start(text, options);
+      assert.equal(ran.status, 1, ran.stderr);
+      assert.match(ran.stderr, /^Claude Code didn't start: /);
+      assert.match(ran.stderr, said);
+      assert.equal(ran.claudeRan, false);
+    }
+  });
+
+  // a project's .claude/settings.json can't loosen the sandbox: given with
+  // --settings, with allowUnsandboxedCommands false, Claude Code ignores a
+  // project's excludedCommands, domains, sockets, write paths and weaker
+  // flags (sandbox-admin-config, "Limit how a repository can loosen Bash
+  // sandboxing"), and strictAllowlist keeps auto mode from adding hosts
+  test("hands claude settings.json's sandbox and deny list as --settings, which hold against a project", () => {
+    const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    const ran = start("CLAUDE_GITHUB_TOKEN=x\n");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.claudeRan[0], "--settings");
+    assert.deepEqual(JSON.parse(ran.claudeRan[1]), policyOf(settings));
+    assert.equal(settings.sandbox.enabled, true);
+    assert.equal(settings.sandbox.failIfUnavailable, true);
+    assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+    assert.equal(settings.sandbox.network.strictAllowlist, true);
+    // and from whichever settings.json sits beside it
+    const other = { sandbox: { enabled: true, network: { allowedDomains: ["example.com"] } }, permissions: { deny: ["Read(x)"], allow: ["Bash(*)"] } };
+    assert.deepEqual(JSON.parse(start("CLAUDE_GITHUB_TOKEN=x\n", { settings: other }).claudeRan[1]), policyOf(other));
+  });
+
+  // the sandbox's only write in home is the store the launcher hands pnpm,
+  // and it masks the two variables the launcher sets
+  test("settings.json's sandbox writes the launcher's pnpm folder and masks its GH_TOKEN and GIT_HTTP_BASIC", () => {
+    const script = readFileSync(join(HOOKS, "claude-as-agent.sh"), "utf8");
+    const { sandbox } = JSON.parse(readFileSync(join(HOOKS, "../settings.json"), "utf8"));
+    assert.deepEqual(sandbox.filesystem.allowWrite, ["~/.cache/claude-sandbox"]);
+    assert.match(script, /^export pnpm_config_store_dir=~\/\.cache\/claude-sandbox\//m);
+    assert.deepEqual(sandbox.credentials.envVars.map((v) => [v.name, v.mode]).sort(), [["GH_TOKEN", "mask"], ["GIT_HTTP_BASIC", "mask"]]);
+    assert.equal(sandbox.allowUnsandboxedCommands, false);
+  });
+
+  // prune-merged counts the agent's PRs as the user's by USER_LOGINS
+  test("its agent is one of lib.mjs's USER_LOGINS, with that account's noreply email", () => {
+    const script = readFileSync(join(HOOKS, "claude-as-agent.sh"), "utf8");
+    const agent = script.match(/^agent=(.+)$/m)[1];
+    assert.ok(USER_LOGINS.includes(agent), agent);
+    assert.match(script, new RegExp(`^email=\\d+\\+${agent}@users\\.noreply\\.github\\.com$`, "m"));
+  });
+});
+
+// host-port.sh: a command reaching this computer's localhost ports from
+// the sandbox, through its proxy. Needs socat on PATH (home.nix, and CI's
+// nix shell).
+describe("host-port", () => {
+  const listen = (onSocket) =>
+    new Promise((resolve) => {
+      const server = createServer(onSocket).listen(0, "127.0.0.1", () => resolve(server));
+    });
+  // a port nothing listens on
+  const freePort = async () => {
+    const server = await listen(() => {});
+    const { port } = server.address();
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  };
+  // host-port.sh run with `args` and `env` (async, so this process's own
+  // servers answer it); its status and output, and TMPDIR's files after
+  const run = (args, env = {}) =>
+    new Promise((resolve) => {
+      const tmp = scratchDir();
+      const child = spawn("bash", [join(HOOKS, "host-port.sh"), ...args], { env: { PATH: process.env.PATH, TMPDIR: tmp, ...env } });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stdout, stderr, left: readdirSync(tmp) }));
+    });
+  // a bash command that sends "ping" to 127.0.0.1:port and prints the reply
+  const ping = (port) => ["bash", "-c", `exec 3<>/dev/tcp/127.0.0.1/${port}; printf ping >&3; read -r -N4 -t5 r <&3; echo "$r"`];
+
+  test("no ports, no --, or no command: usage, exit 2", async () => {
+    for (const args of [[], ["5433"], ["5433", "--"], ["x", "--", "true"], ["--", "true"]]) {
+      const ran = await run(args);
+      assert.equal(ran.status, 2, JSON.stringify(args));
+      assert.match(ran.stderr, /^usage: host-port PORT\.\.\. -- COMMAND\.\.\.$/m);
+    }
+  });
+
+  test("runs the command as it is, with its status, where the port answers or there's no proxy", async () => {
+    const server = await listen((socket) => socket.end());
+    const { port } = server.address();
+    try {
+      // the port answers: the proxy isn't even read
+      let ran = await run([String(port), "--", "sh", "-c", "echo here; exit 7"], { HTTPS_PROXY: "not a url" });
+      assert.deepEqual([ran.status, ran.stdout, ran.stderr], [7, "here\n", ""]);
+      // nothing answers and no proxy: the command, to fail as it would
+      ran = await run([String(await freePort()), "--", "sh", "-c", "exit 3"]);
+      assert.equal(ran.status, 3, ran.stderr);
+    } finally {
+      server.close();
+    }
+  });
+
+  // the login is percent-decoded from the URL, as the proxy wants it
+  test("carries a missing port through the proxy, with the proxy's login, and leaves no file", async () => {
+    const seen = [];
+    // an HTTP CONNECT proxy that asks for a login, then echoes the tunnel
+    const proxy = await listen((socket) => {
+      let head = "";
+      const onData = (d) => {
+        head += d;
+        const end = head.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        socket.off("data", onData);
+        seen.push(head.slice(0, end));
+        const ok = /^Proxy-Authorization: Basic (\S+)$/im.exec(head)?.[1] === Buffer.from("u:p@ss").toString("base64");
+        socket.write(ok ? "HTTP/1.1 200 Connection established\r\n\r\n" : "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        if (!ok) return socket.end();
+        const rest = head.slice(end + 4);
+        if (rest) socket.write(rest);
+        socket.pipe(socket);
+      };
+      socket.on("data", onData);
+      socket.on("error", () => {});
+    });
+    const port = await freePort();
+    try {
+      const ran = await run([String(port), "--", ...ping(port)], { HTTPS_PROXY: `http://u:p%40ss@127.0.0.1:${proxy.address().port}` });
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.equal(ran.stdout, "ping\n");
+      assert.ok(seen.length > 0);
+      for (const head of seen) assert.match(head, new RegExp(`^CONNECT 127\\.0\\.0\\.1:${port} HTTP/1\\.[01]\r\n`));
+      // the login file is gone, and so is the listener
+      assert.deepEqual(ran.left, []);
+      const after = await run([String(port), "--", "sh", "-c", "exit 5"]);
+      assert.equal(after.status, 5);
+    } finally {
+      proxy.close();
+    }
   });
 });
 
