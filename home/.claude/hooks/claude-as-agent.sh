@@ -25,7 +25,8 @@
 # the asker's (accepted on sdlc#65).
 #
 # Anything wrong (no file, a file others can read, no token, another
-# login, no bubblewrap, socat or jq, no sandbox in settings.json) stops it
+# login, no bubblewrap, socat or jq, no sandbox in settings.json, a
+# --settings of yours that isn't JSON or a readable file) stops it
 # with what to do, exit 1, and Claude Code doesn't start: never as the
 # asker.
 set -euo pipefail
@@ -109,4 +110,41 @@ export pnpm_config_cache_dir=~/.cache/claude-sandbox/pnpm-cache
 settings=${BASH_SOURCE[0]%/*}/../settings.json
 policy=$(jq -ce '{sandbox, permissions: {deny: .permissions.deny}} | select(.sandbox.enabled and .permissions.deny)' "$settings") ||
   stop "$settings has no sandbox or deny list for it to hold." "Fix it, then run claude again."
-exec claude --settings "$policy" "$@"
+
+# Claude Code keeps only the last --settings it's given, so a --settings of
+# your own would drop the one above whole (shown on .dotfiles#101). Yours
+# are merged into it instead (JSON or a file, as Claude Code takes them;
+# later ones win, key by key): settings.json's sandbox holds over yours, and
+# its deny list stays, with yours added
+args=() mine=()
+while (( $# )); do
+  case $1 in
+    --) args+=("$@"); break ;;
+    --settings)
+      (( $# > 1 )) || stop "--settings has no value after it." "Give it JSON or a settings file, then run claude again."
+      mine+=("$2"); shift 2 ;;
+    --settings=*) mine+=("${1#--settings=}"); shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+docs=()
+for value in "${mine[@]}"; do
+  if [[ $value =~ ^[[:space:]]*\{ ]]; then
+    doc=$value
+  else
+    [[ -f $value && -r $value ]] || stop "--settings $value isn't JSON, or a file it can read." "Fix it, then run claude again."
+    doc=$(< "$value")
+  fi
+  jq -e 'type == "object"' <<< "$doc" > /dev/null 2>&1 ||
+    stop "--settings $value isn't a JSON object of settings." "Fix it, then run claude again."
+  docs+=("$doc")
+done
+if (( ${#docs[@]} )); then
+  yours=$(printf '%s\n' "${docs[@]}" | jq -cs 'reduce .[] as $s ({}; . * $s)')
+  if jq -e --argjson p "$policy" 'has("sandbox") and .sandbox != $p.sandbox' <<< "$yours" > /dev/null; then
+    printf '%s\n' "claude-as-agent: your --settings' sandbox is set aside, and settings.json's holds; change it there." >&2
+  fi
+  policy=$(jq -c --argjson p "$policy" '.sandbox = $p.sandbox
+    | .permissions.deny = ($p.permissions.deny + [(.permissions.deny // [])[] | select(IN($p.permissions.deny[]) | not)])' <<< "$yours")
+fi
+exec claude --settings "$policy" "${args[@]}"
