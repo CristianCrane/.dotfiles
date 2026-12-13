@@ -1,7 +1,5 @@
 // Removes a repo's worktrees and branches whose PR merged, so nobody has to
-// remember to (CristianCrane/empire-cleaning#263: 4 worktrees and 34
-// branches on GitHub had piled up). By hand, from any checkout of a GitHub
-// repo:
+// remember to. By hand, from any checkout of a GitHub repo:
 //
 //   node ~/.claude/hooks/prune-merged.mjs [--dry-run]
 //
@@ -34,7 +32,7 @@ import { basename, join, relative } from "node:path";
 import { flagsOf, git, githubRepo, hook, lines, lock, loginsOf, run, topOf, worktrees } from "./lib.mjs";
 
 // how long a worktree stays after its last use: empire-cleaning's live ones
-// had been used 0–6 minutes before, its stale ones 11–20 hours (2026-11-09)
+// had been used 0–6 minutes before, its stale ones 11–20 hours
 const RECENT = 6 * 60 * 60 * 1000;
 
 // whether `commit` holds `tip` (is it, or comes after it)
@@ -49,8 +47,8 @@ const holds = (cwd, commit, tip) => {
 
 // whether a branch has made no commit of its own: its reflog has no commit,
 // cherry-pick, revert, am or merge commit. Its tip is then where it started,
-// in the default branch like merged work, but it's work not yet begun
-// (2026-11-24, 25: an agent's fresh worktree went). No reflog, or none to
+// in the default branch like merged work, but it's work not yet begun. No
+// reflog, or none to
 // read, counts as unstarted, so nothing is taken for done unseen.
 const unstarted = (cwd, branch) => {
   try {

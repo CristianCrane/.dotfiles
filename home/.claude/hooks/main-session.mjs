@@ -1,7 +1,7 @@
 // At session start, adds main-session.md, the rules only the main session
 // needs, to its context; it is sent again after a clear or a compaction.
-// An agent's compaction fires SessionStart too (its input has `agent_id`:
-// on 2.1.332, 2026-12-04), and the agent gets the damage warning alone, as
+// An agent's compaction fires SessionStart too (its input has `agent_id`,
+// seen in 2.1.332), and the agent gets the damage warning alone, as
 // main-session.md is ~700 tokens of rules for someone else.
 //
 // First it checks ~/.dotfiles, whose home/.claude is ~/.claude, for what a
@@ -10,9 +10,8 @@
 // unreadable, or git unable to read the last commit or a stored copy. Any
 // of these is a WARNING, shown to the user under the prompt box
 // (systemMessage) and put ahead of main-session.md for Claude
-// (additionalContext), each with the commands that put it right; on
-// 2026-11-23 a stop emptied ~/.claude/CLAUDE.md and every session after
-// ran without it, saying nothing. An edit of the user's (any other
+// (additionalContext), each with the commands that put it right: without
+// it, every session runs without the damaged file, saying nothing. An edit of the user's (any other
 // content, a file removed) is never damage, nor is a file empty or binary
 // in the last commit. ~13 ms on the real ~/.dotfiles.
 //
