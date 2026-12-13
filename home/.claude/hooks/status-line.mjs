@@ -6,10 +6,6 @@
 // in 2.1.308). Each reading of the windows that differs from the last is
 // appended to ~/.claude/usage/windows.jsonl, so a session before its first
 // reply can show the latest one.
-//
-// It was usage.mjs's --status, kept on its own when the rest of usage.mjs
-// went with the old process layer (the user, 2026-12-08: "remove all
-// except the token status line").
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -18,9 +14,8 @@ import { lines, unread } from "./lib.mjs";
 
 const USAGE = join(homedir(), ".claude/usage");
 const READINGS = join(USAGE, "windows.jsonl");
-// the user's time zone, for times they read: the machine's clock is UTC, and
-// "for the reset time, i want to see it in my current time zone (new york)"
-// (the user, 2026-12-04)
+// the user's time zone, New York, for times they read: the machine's clock
+// is UTC
 const ZONE = "America/New_York";
 // the plan's windows as the status line's input names them, in the order
 // windows.jsonl's rows keep them (the line shows them shortest first): each
@@ -84,7 +79,7 @@ const tinted = (text, used, dim = false) => {
 // brings a fresh one, as a fresh session is when the user picks what to start
 // and that reading may be out of date; a window with neither (or reset since)
 // is left off, with no placeholder. Input that can't be read still prints the
-// line's frame and exits 1, as the jq one-liner this replaced did. The line
+// line's frame and exits 1. The line
 // is printed before the reading is saved, and a save that fails costs only
 // the reading.
 let input = null;

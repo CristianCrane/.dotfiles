@@ -1,8 +1,8 @@
 // Fast-forwards ~/.dotfiles to origin's main at every session start,
 // whatever folder the session is in. Its working tree is linked into
 // ~/.claude, live for every session, and a dotfiles PR merges on GitHub,
-// where no local hook sees it: without this, every session ran the old
-// hooks and rules until someone pulled by hand (7 times on 2026-11-19).
+// where no local hook sees it: without this, every session runs the old
+// hooks and rules until someone pulls by hand.
 // Run as an async SessionStart hook; it says something only when it moved
 // ~/.dotfiles or is stuck, and nothing when there is no ~/.dotfiles
 // (another machine, a cloud session) or nothing to do. What it brings under
@@ -30,19 +30,17 @@
 // A machine stop (the WSL VM shut down hard) is worse than a kill: Linux
 // holds written data in memory for about 30 s before it writes it back,
 // and git flushes no working file, so a stop then can leave the merged
-// files empty or full of null bytes, with HEAD moved and no index.lock
-// (2026-11-23: the global CLAUDE.md came back empty, and every session
-// after ran without it). So once the merge is done, `sync -f` writes the
+// files empty or full of null bytes, with HEAD moved and no index.lock.
+// So once the merge is done, `sync -f` writes the
 // filesystem's data back, ~10 ms most runs; what a stop still damages
 // (one before the sync, or another writer's file), main-session.mjs warns
 // of at the next session start.
 //
-// `rebuild` (rebuild.sh) runs it too, bare, before it builds (L217: a
-// merged PR's Nix change waited for a hand pull, as rebuild built what
-// ~/.dotfiles held). That run waits up to 20 s for a session's run to let
-// go, says every outcome (up to date, caught up, stuck, a failed fetch, an
-// error) in words for a rebuild, and always exits 0: building what's here
-// is what rebuild did before. The SessionStart hook runs it with --hook.
+// `rebuild` (rebuild.sh) runs it too, bare, before it builds, so a merged
+// PR's Nix change is built without a hand pull. That run waits up to 20 s
+// for a session's run to let go, says every outcome (up to date, caught up,
+// stuck, a failed fetch, an error) in words for a rebuild, and always exits
+// 0, so rebuild goes on to build what's here. The SessionStart hook runs it with --hook.
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

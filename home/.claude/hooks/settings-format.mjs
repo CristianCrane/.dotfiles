@@ -1,7 +1,7 @@
 // Puts a settings.json in the exact bytes Claude Code writes, so a commit of
 // home/.claude/settings.json can't hold a form Claude Code rewrites on its
-// next save (an agent's hand edit did: the rewrite blocked a fast-forward
-// pull on 2026-11-18). Claude Code is the only source of its key order and
+// next save (that rewrite, a change in ~/.dotfiles, blocks catch-up's
+// fast-forward). Claude Code is the only source of its key order and
 // layout: the file goes through a `claude plugin disable`/`enable` round
 // trip of one enabledPlugins entry, back to that entry's own value, in a
 // throwaway config dir. Claude Code runs its migrations on a config it

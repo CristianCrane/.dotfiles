@@ -172,9 +172,9 @@ in
     run ln -sfn "${dotfiles}/home/.claude/settings.json" "$HOME/.claude/settings.json"
     run ln -sfn "${dotfiles}/home/.claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
     run ln -sfn "${dotfiles}/home/.claude/hooks" "$HOME/.claude/hooks"
-    # the agents and skills these dotfiles linked until 2026-12-08 (the old
-    # process layer, now gone): their links, which dangle once ~/.dotfiles
-    # catches up, go; Claude Code's own files in ~/.claude/skills stay
+    # a link from ~/.claude/agents or ~/.claude/skills into home/.claude
+    # dangles, as these dotfiles hold no agents or skills: it goes; Claude
+    # Code's own files in ~/.claude/skills stay
     for link in "$HOME/.claude/agents" "$HOME"/.claude/skills/*; do
       if [ -L "$link" ] && [[ "$(readlink "$link")" == "${dotfiles}/home/.claude/"* ]]; then
         run rm "$link"

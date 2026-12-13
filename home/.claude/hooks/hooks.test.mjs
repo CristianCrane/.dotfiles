@@ -281,7 +281,7 @@ describe("prune-merged", () => {
     assert.deepEqual([worktreeNames(main), branches(main, "refs/heads/"), remote(main)], before);
   });
 
-  // a mistyped flag once ran a real prune: it was ignored, not refused
+  // a mistyped flag is refused, not ignored: an ignored --dryrun runs a real prune
   test("a flag it doesn't know: says how it runs, and removes nothing", () => {
     const { main, bin } = scratch();
     const before = [worktreeNames(main), branches(main, "refs/heads/"), remote(main)];
@@ -363,7 +363,7 @@ describe("prune-merged", () => {
   });
 
   // a branch made and not yet committed to sits at main, like merged work,
-  // but is work not begun: an agent's fresh worktree went (2026-11-24, 25)
+  // but is work not begun
   const unstartedTree = (dirty) => {
     const { dir, main, bin } = scratch(["live"]);
     const fresh = join(dir, "new-work");
@@ -801,8 +801,8 @@ describe("catch-up", () => {
     assert.equal(start(state), "", "nothing more to do");
   });
 
-  // a machine stop soon after a merge left its files empty (2026-11-23),
-  // as git flushes no working file: the merge's filesystem is synced once
+  // a machine stop soon after a merge can leave its files empty, as git
+  // flushes no working file: the merge's filesystem is synced once
   // it's done, and a sync that fails changes nothing else
   test("a merge is synced to disk (`sync -f` on ~/.dotfiles); nothing to do: no sync; a failing sync: still caught up", () => {
     const state = live();
@@ -1086,7 +1086,7 @@ describe("main-session", () => {
     assert.deepEqual(start(home), { warning: null, context: RULES });
   });
 
-  test("a live file empty and another all null bytes (2026-11-23): one warning, to both readers, whose commands restore them", () => {
+  test("a live file empty and another all null bytes: one warning, to both readers, whose commands restore them", () => {
     const { repo, home } = dotfiles();
     writeFileSync(join(repo, "home/.claude/CLAUDE.md"), "");
     writeFileSync(join(repo, "docs/log.md"), "\0".repeat(4096));
@@ -1197,7 +1197,7 @@ describe("main-session", () => {
         `that file (git says: ${rulesLost}), ${help}${once}`,
     );
     // the rules file restorable, listed before a skill whose copy is lost
-    // (2026-11-23's shape, as a stop writes files back one at a time)
+    // (as a stop writes files back one at a time)
     const both = dotfiles();
     const skillLost = lose(both, "home/.claude/skills/change/SKILL.md");
     writeFileSync(join(both.repo, "home/.claude/CLAUDE.md"), "");
@@ -1284,9 +1284,8 @@ describe("status-line", () => {
     return { home, run, readings };
   };
 
-  // run under bash before usage.mjs's --status replaced it (2026-11-11), but for the
-  // colour a context nearly full has since and the tokens dropped from it
-  // (2026-12-04: "remove", the user)
+  // each expected line is the jq one-liner's output for that input, but for
+  // the colour a context nearly full has and no token counts
   test("the status line the jq one-liner printed, input by input", () => {
     const { run } = scratch();
     const context = (used_percentage, total_input_tokens, total_output_tokens) => ({
@@ -1355,7 +1354,7 @@ describe("status-line", () => {
   });
 
   // each reset time is New York's, as `TZ=America/New_York date -d @<resets_at>`
-  // gives it, on a machine whose clock is UTC (2026-12-04)
+  // gives it, on a machine whose clock is UTC
   test("the plan's windows, the 5-hour one first, each with its used % and when it resets in New York", () => {
     const { run } = scratch();
     const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 42%";
@@ -1396,10 +1395,10 @@ describe("status-line", () => {
   });
 
   // 4102462800 is Fri 2100-01-01 12:00 AM in New York and 4102300800 Wed
-  // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come
-  // dimmed, as it may be out of date: "keep the last saved reading, but dimmed
-  // until the session's first reply brings a fresh one" ("thats fine", the
-  // user, 2026-12-04); a window nearly full keeps its colour, dimmed too
+  // 2099-12-30 3:00 AM (`TZ=America/New_York date -d @…`): resets still to come.
+  // The last saved reading shows dimmed, as it may be out of date, until the
+  // session's first reply brings a fresh one; a window nearly full keeps its
+  // colour, dimmed too
   test("before a session's first reply, the windows show dimmed as the last reading saved, until they reset", () => {
     const { home, run } = scratch();
     const frame = "\x1b[36mOpus 5.5\x1b[0m | ctx: 0%";
