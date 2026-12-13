@@ -14,21 +14,9 @@
 #   github.com helper, and sends SSH remotes to HTTPS, since ~/.ssh is
 #   the asker's, and keeps fetch off submodules);
 # - the agent as git's author and committer.
-# settings.json masks both variables inside the sandbox: a command there
-# sees a stand-in, and the sandbox proxy puts the token back only on
-# requests to api.github.com and github.com.
-#
-# Two known costs: a `!` command typed in a session runs outside the
-# sandbox, as the agent with its real token; and since the proxy puts the
-# token back anywhere in a request, a session can send the stand-in to
-# GitHub, read it echoed back, and so hold the agent's own token, never
-# the asker's (accepted on sdlc#65).
-#
-# The sandbox it hands Claude Code also lets Bash write in your repos,
-# ~/github/CristianCrane, except where a write would later run outside it
-# (git hooks and config, .claude, .mcp.json, editor tasks, and all of the
-# live ~/.dotfiles but its .git and .claude): sandbox-repos.mjs lists them
-# at each start (.dotfiles#101).
+# A session's commands see the agent's token as it is: what the sandbox
+# keeps from them is the asker's logins (settings.json's deny list), not
+# the agent's own (.dotfiles#105).
 #
 # Anything wrong (no file, a file others can read, no token, another
 # login, no bubblewrap, socat or jq, no sandbox in settings.json, a
@@ -102,13 +90,6 @@ export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh
 # the sandbox makes a missing .gitmodules unreadable, and fetch warns of it
 # twice on each run; none of these repos has submodules
 export GIT_CONFIG_KEY_4=fetch.recurseSubmodules GIT_CONFIG_VALUE_4=false
-# pnpm's store and cache, for the sandbox's commands only: settings.json
-# lets them write ~/.cache/claude-sandbox and nowhere else in home but
-# your repos, so
-# they can't change the store your own pnpm links from
-mkdir -p ~/.cache/claude-sandbox/pnpm-store ~/.cache/claude-sandbox/pnpm-cache
-export pnpm_config_store_dir=~/.cache/claude-sandbox/pnpm-store
-export pnpm_config_cache_dir=~/.cache/claude-sandbox/pnpm-cache
 # the sandbox and the deny list, from the settings.json beside this file,
 # given again as --settings: that ranks them above a project's .claude
 # settings, and makes Claude Code ignore a project's entries that would
@@ -117,19 +98,6 @@ export pnpm_config_cache_dir=~/.cache/claude-sandbox/pnpm-cache
 settings=${BASH_SOURCE[0]%/*}/../settings.json
 policy=$(jq -ce '{sandbox, permissions: {deny: .permissions.deny}} | select(.sandbox.enabled and .permissions.deny)' "$settings") ||
   stop "$settings has no sandbox or deny list for it to hold." "Fix it, then run claude again."
-# Bash writes in your repos too (~/github/CristianCrane, .dotfiles#101),
-# with the paths in them that later run outside the sandbox kept
-# read-only: sandbox-repos.mjs lists both from the repos as they are now,
-# and the grant goes in only with its denials. If it can't, the session
-# starts without the grant, writing only in its own folders
-repos=~/github/CristianCrane
-if grant=$(node "${BASH_SOURCE[0]%/*}/sandbox-repos.mjs" "$repos" ~/.dotfiles); then
-  policy=$(jq -c --argjson g "$grant" 'if ($g.allowWrite | length) == 0 then . else
-    .sandbox.filesystem.allowWrite = ((.sandbox.filesystem.allowWrite // []) + $g.allowWrite)
-    | .sandbox.filesystem.denyWrite = ((.sandbox.filesystem.denyWrite // []) + $g.denyWrite) end' <<< "$policy")
-else
-  printf '%s\n' "claude-as-agent: Bash can't write in $repos this time, only in the session's own folders (above)." >&2
-fi
 
 # Claude Code keeps only the last --settings it's given, so a --settings of
 # your own would drop the one above whole (shown on .dotfiles#101). Yours
