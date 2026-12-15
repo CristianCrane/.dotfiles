@@ -51,7 +51,7 @@
     "cristiancrane": {
       "source": {
         "source": "git",
-        "url": "git@github.com:CristianCrane/sdlc.git",
+        "url": "https://github.com/CristianCrane/sdlc.git",
         "ref": "release"
       },
       "autoUpdate": true
