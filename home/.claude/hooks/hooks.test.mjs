@@ -502,7 +502,6 @@ describe("claude-as-agent", () => {
         'printf "committer=%s <%s>\\n" "$GIT_COMMITTER_NAME" "$GIT_COMMITTER_EMAIL"',
         'printf "url=%s %s\\n" "$(git ls-remote --get-url git@github.com:o/r.git)" "$(git ls-remote --get-url ssh://git@github.com/o/r.git)"',
         'printf "fetch.recurseSubmodules=%s\\n" "$(git config fetch.recurseSubmodules)"',
-        'printf "FORCE_AUTOUPDATE_PLUGINS=%s\\n" "${FORCE_AUTOUPDATE_PLUGINS-unset}"',
         // as git asks over HTTPS (2.46+), taking a ready header
         'printf "capability[]=authtype\\nprotocol=https\\nhost=github.com\\n\\n" | git credential fill | sed "s/^/fill: /"',
       ].join("\n"),
@@ -535,9 +534,6 @@ describe("claude-as-agent", () => {
       "url=https://github.com/o/r.git https://github.com/o/r.git",
       // the sandbox's unreadable .gitmodules stops warning on fetch
       "fetch.recurseSubmodules=false",
-      // plugins update at start despite the Nix wrapper's DISABLE_AUTOUPDATER,
-      // so each sdlc release reaches new sessions (sdlc#55)
-      "FORCE_AUTOUPDATE_PLUGINS=1",
       "fill: capability[]=authtype",
       "fill: authtype=Basic",
       `fill: credential=${basic("fake-token-1")}`,
@@ -674,17 +670,6 @@ describe("claude-as-agent", () => {
     for (const host of ["github.com", "*.github.com", "*.githubusercontent.com", "*.blob.core.windows.net", "registry.npmjs.org", "127.0.0.1:5433"])
       assert.ok(sandbox.network.allowedDomains.includes(host), host);
     assert.equal(sandbox.allowUnsandboxedCommands, false);
-  });
-
-  // the sdlc plugin installs over HTTPS from its release branch: the repo
-  // is public, and the sandbox hides ~/.ssh (sdlc#55)
-  test("settings.json installs the enabled sdlc plugin over HTTPS from release, kept up to date", () => {
-    const { enabledPlugins, extraKnownMarketplaces } = JSON.parse(readFileSync(settingsFile, "utf8"));
-    assert.equal(enabledPlugins["sdlc@cristiancrane"], true);
-    assert.deepEqual(extraKnownMarketplaces.cristiancrane, {
-      source: { source: "git", url: "https://github.com/CristianCrane/sdlc.git", ref: "release" },
-      autoUpdate: true,
-    });
   });
 
   // prune-merged counts the agent's PRs as the user's by USER_LOGINS

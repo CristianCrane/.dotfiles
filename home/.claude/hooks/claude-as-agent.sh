@@ -14,8 +14,6 @@
 #   github.com helper, and sends SSH remotes to HTTPS, since ~/.ssh is
 #   the asker's, and keeps fetch off submodules);
 # - the agent as git's author and committer.
-# It also sets FORCE_AUTOUPDATE_PLUGINS, so plugins (the sdlc one) update
-# at start.
 # A session's commands see the agent's token as it is: what the sandbox
 # keeps from them is the asker's logins (settings.json's deny list), not
 # the agent's own (.dotfiles#105).
@@ -92,9 +90,6 @@ export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh
 # the sandbox makes a missing .gitmodules unreadable, and fetch warns of it
 # twice on each run; none of these repos has submodules
 export GIT_CONFIG_KEY_4=fetch.recurseSubmodules GIT_CONFIG_VALUE_4=false
-# plugins update at start even under the Nix wrapper's DISABLE_AUTOUPDATER,
-# so a new session runs the sdlc plugin's current release (sdlc#55)
-export FORCE_AUTOUPDATE_PLUGINS=1
 # the sandbox and the deny list, from the settings.json beside this file,
 # given again as --settings: that ranks them above a project's .claude
 # settings, and makes Claude Code ignore a project's entries that would
