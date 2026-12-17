@@ -672,6 +672,18 @@ describe("claude-as-agent", () => {
     assert.equal(sandbox.allowUnsandboxedCommands, false);
   });
 
+  // pstack installs over HTTPS, as the sandbox hides ~/.ssh, and its
+  // marketplace is pinned to a reviewed commit's full SHA, which refreshes
+  // and auto-updates don't move (marketplace-reference, "Fields by type")
+  test("settings.json installs the enabled pstack plugin over HTTPS, pinned to a reviewed commit", () => {
+    const { enabledPlugins, extraKnownMarketplaces } = JSON.parse(readFileSync(settingsFile, "utf8"));
+    assert.equal(enabledPlugins["pstack@pstack-claude"], true);
+    const { source } = extraKnownMarketplaces["pstack-claude"];
+    assert.equal(source.source, "git");
+    assert.equal(source.url, "https://github.com/michael-denyer/pstack-claude.git");
+    assert.match(source.ref, /^[0-9a-f]{40}$/);
+  });
+
   // prune-merged counts the agent's PRs as the user's by USER_LOGINS
   test("its agent is one of lib.mjs's USER_LOGINS, with that account's noreply email", () => {
     const script = readFileSync(join(HOOKS, "claude-as-agent.sh"), "utf8");

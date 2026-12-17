@@ -43,7 +43,17 @@
     "stripe@claude-plugins-official": false,
     "frontend-design@claude-plugins-official": false,
     "lua-lsp@claude-plugins-official": true,
-    "sentry@claude-plugins-official": false
+    "sentry@claude-plugins-official": false,
+    "pstack@pstack-claude": true
+  },
+  "extraKnownMarketplaces": {
+    "pstack-claude": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/michael-denyer/pstack-claude.git",
+        "ref": "0a79310ec96875cba43e870789e3709a64f81ce1"
+      }
+    }
   },
   "sandbox": {
     "enabled": true,
