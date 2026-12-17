@@ -87,7 +87,7 @@ export const githubRepo = (url) => {
 };
 
 // the user's GitHub logins: his own, the asker's, and the one his Claude
-// Code sessions act as (claude-as-agent.sh, sdlc#65); work by either is his
+// Code sessions act as (claude-as-agent.sh); work by either is his
 export const USER_LOGINS = ["CristianCrane", "cristiancrane-agent"];
 
 // the logins whose work is `login`'s own: the user's two when it's one of

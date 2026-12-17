@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts Claude Code as cristiancrane-agent, the GitHub account Claude
-# acts as, so CristianCrane is only the asker (sdlc#65). home.nix's zsh
+# acts as, so CristianCrane is only the asker. home.nix's zsh
 # `claude()` and nvim's claudecode (terminal_cmd) start Claude Code through
 # it; any arguments go on to `claude`.
 #
@@ -39,7 +39,7 @@ stop() {
 
 if [[ ! -f $file ]]; then
   stop "it runs as $agent on GitHub, and its token file, $shown, is missing." \
-    "Sign in to GitHub as $agent, make it a token (as on CristianCrane/sdlc#65), and save it:" \
+    "Sign in to GitHub as $agent, make it a personal access token, and save it:" \
     "  mkdir -p ~/.config/claude-github && install -m 600 /dev/null $shown" \
     "  then put CLAUDE_GITHUB_TOKEN='<the token>' in it, and run claude again."
 fi

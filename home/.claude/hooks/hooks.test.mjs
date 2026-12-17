@@ -256,7 +256,7 @@ describe("prune-merged", () => {
     assert.ok(!existsSync(join(main, ".git/claude/pruned")) || !readdirSync(join(main, ".git/claude/pruned")).length);
   });
 
-  // the user's own login and his agent's are one person (sdlc#65): either
+  // the user's own login and his agent's are one person: either
   // one's merged PR goes from origin, whichever gh is signed in as
   test("signed in as the user or his agent: a merged PR by either is his on origin, another's isn't", () => {
     for (const [viewer, other] of [
@@ -647,12 +647,11 @@ describe("claude-as-agent", () => {
   // one list keeps them from the Read tool and from Bash both. It holds the
   // logins a session could act as the asker with, and only those: the
   // sandbox is there to stop that, and nothing else (.dotfiles#101)
-  test("settings.json's deny list is the asker's logins: GitHub, SSH, the sdlc App, the agent's token file, Claude Code's sign-in", () => {
+  test("settings.json's deny list is the asker's logins: GitHub, SSH, the agent's token file, Claude Code's sign-in", () => {
     const { permissions } = JSON.parse(readFileSync(settingsFile, "utf8"));
     assert.deepEqual(permissions.deny, [
       "Read(~/.config/gh/**)",
       "Read(~/.ssh/**)",
-      "Read(~/.config/sdlc/**)",
       "Read(~/.config/claude-github/**)",
       "Read(~/.claude/.credentials.json)",
     ]);
