@@ -17,7 +17,6 @@ in
     fzf         # fuzzy finder
     jq          # json on the command line
     gh          # GitHub CLI, so your own shell has it, not only Claude's sessions
-    gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
     bubblewrap  # Claude Code's sandbox on Linux (settings.json's sandbox; sdlc#65)
     socat       # the sandbox's bridge to its network proxy, and host-port's
     # `host-port 5433 -- <cmd>`: a sandboxed command reaching a localhost port, such
