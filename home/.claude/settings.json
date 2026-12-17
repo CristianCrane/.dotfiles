@@ -44,18 +44,7 @@
     "stripe@claude-plugins-official": false,
     "frontend-design@claude-plugins-official": false,
     "lua-lsp@claude-plugins-official": true,
-    "sentry@claude-plugins-official": false,
-    "sdlc@sdlc": true
-  },
-  "extraKnownMarketplaces": {
-    "sdlc": {
-      "source": {
-        "source": "git",
-        "url": "git@github.com:CristianCrane/sdlc.git",
-        "ref": "release"
-      },
-      "autoUpdate": true
-    }
+    "sentry@claude-plugins-official": false
   },
   "sandbox": {
     "enabled": true,
