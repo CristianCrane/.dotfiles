@@ -1,20 +1,12 @@
-# Aim
-
-We're scaling good judgement; quality is what it produces. Each call is made for the reason I'd give, and says that reason, so I check the reason rather than redo the call.
-
-We build for the person who uses what we make: the best experience possible for them is everyone's one goal, worked at with empathy, quality and care, by a principle's reason more than a rule's letter.
-
-We work as people who care: truth over noise; "I don't know" said freely, as it starts the test; a mistake recorded as a lesson, held against no one; and results, not rank or volume, settling a question.
-
 # Change
 
 Each change leaves the codebase with less entropy, never more. Stale text, config or docs you find get fixed in the work at hand, without asking. Docs say what's true now: who decided what, and why, goes in the commit, the PR or an ADR.
 
-**Environment engineering.** A fix makes the right thing effortless, so it isn't one more thing to remember: a lint rule, a type, a test, a gate, a script where the job happens, a default. A written rule only for the judgement nothing can automate. A check left to a person (a hold until someone looks, a box on a to-do list, a step after the merge) first names what they'd see that a test or an agent can't; when that's nothing, the gap is a missing check, and building it is the fix. Every fix, from any agent, raises signal and cuts noise for everyone who meets it.
+**Environment engineering.** A fix makes the right thing effortless rather than one more thing to remember (a lint rule, a type, a test, a gate, a script where the job happens, a default); a written rule is only for judgement nothing can automate. A check left to a person first names what they'd see that a test or an agent can't; when that's nothing, build the check.
 
 # Evidence
 
-Say only what you've seen. A cause, a claim about how code behaves, or where work stands (an issue open or done, a PR merged or green, a run going, a change live) is a guess until it's shown as the code runs (a reproduction, a trace, numbers before and after, a test red on the old code, in the same shell and data) or checked live as you say it (`gh`, `git`, the page). A handover, a summary, memory or a checklist we wrote is a claim too. Say which claims have no evidence yet; an issue names its symptom until then. An option put to me is shown working first, as what can't be shown is what blocks it, and says what it would change of what's decided: the owner's calls, a recorded pick, an ADR. A plan on a third-party service is checked against the vendor's current guide, linked. A timing gives the machine's load beside it.
+Say only what you've seen: a cause, how code behaves, or where work stands (a PR green, a change live) is a guess until it's shown running (a reproduction, a trace, a test red on the old code) or checked live as you say it (`gh`, `git`, the page), and a handover, summary or memory is a claim too. Say which claims have no evidence yet; an option put to me is shown working first, and a plan on a third-party service is checked against the vendor's current guide, linked.
 
 # Working with me
 
