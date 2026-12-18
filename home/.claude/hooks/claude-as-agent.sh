@@ -6,23 +6,17 @@
 #
 # It reads the agent's token from ~/.config/claude-github/env (mode 600:
 # CLAUDE_GITHUB_TOKEN='…', and CLAUDE_GITHUB_LOGIN, which must be the
-# agent's when given) here, outside the sandbox, and hands it to this one
-# Claude Code process only:
+# agent's when given) and hands it to this one Claude Code process only:
 # - GH_TOKEN, for gh;
 # - GIT_HTTP_BASIC, the same token as git's HTTPS credential, given by a
 #   credential helper set in GIT_CONFIG_* (which also drops any other
 #   github.com helper, and sends SSH remotes to HTTPS, since ~/.ssh is
-#   the asker's, and keeps fetch off submodules);
+#   the asker's);
 # - the agent as git's author and committer.
-# A session's commands see the agent's token as it is: what the sandbox
-# keeps from them is the asker's logins (settings.json's deny list), not
-# the agent's own (.dotfiles#105).
 #
 # Anything wrong (no file, a file others can read, no token, another
-# login, no bubblewrap, socat or jq, no sandbox in settings.json, a
-# --settings of yours that isn't JSON or a readable file) stops it
-# with what to do, exit 1, and Claude Code doesn't start: never as the
-# asker.
+# login) stops it with what to do, exit 1, and Claude Code doesn't start:
+# never as the asker.
 set -euo pipefail
 
 agent=cristiancrane-agent
@@ -66,13 +60,6 @@ if [[ -n $login && ${login,,} != "$agent" ]]; then
     "Put $agent's token in it, with CLAUDE_GITHUB_LOGIN=$agent, then run claude again."
 fi
 
-# settings.json's sandbox needs bwrap and socat (failIfUnavailable), and
-# jq reads it below: said here with the fix, before Claude Code's own error
-for tool in bwrap socat jq; do
-  command -v "$tool" > /dev/null ||
-    stop "$tool isn't installed, and Claude Code's sandbox needs it." "Run rebuild, open a new terminal, then run claude again."
-done
-
 export GH_TOKEN=$token
 GIT_HTTP_BASIC=$(printf 'x-access-token:%s' "$token" | base64 -w0)
 export GIT_HTTP_BASIC
@@ -81,58 +68,13 @@ export GIT_AUTHOR_NAME=$agent GIT_COMMITTER_NAME=$agent
 export GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_EMAIL=$email
 # an empty helper first drops any set before (gh's, the asker's); git 2.46+
 # takes a ready Authorization header (authtype) from a helper
-export GIT_CONFIG_COUNT=5
+export GIT_CONFIG_COUNT=4
 export GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0=
 export GIT_CONFIG_KEY_1=credential.https://github.com.helper
 export GIT_CONFIG_VALUE_1='!f() { test "$1" = get || exit 0; while IFS= read -r l && [ -n "$l" ]; do :; done; printf "capability[]=authtype\nauthtype=Basic\ncredential=%s\n" "$GIT_HTTP_BASIC"; }; f'
 export GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_2=git@github.com:
 export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh://git@github.com/
-# the sandbox makes a missing .gitmodules unreadable, and fetch warns of it
-# twice on each run; none of these repos has submodules
-export GIT_CONFIG_KEY_4=fetch.recurseSubmodules GIT_CONFIG_VALUE_4=false
-# the sandbox and the deny list, from the settings.json beside this file,
-# given again as --settings: that ranks them above a project's .claude
-# settings, and makes Claude Code ignore a project's entries that would
-# loosen the sandbox (sandbox-admin-config: "Limit how a repository can
-# loosen Bash sandboxing")
-settings=${BASH_SOURCE[0]%/*}/../settings.json
-policy=$(jq -ce '{sandbox, permissions: {deny: .permissions.deny}} | select(.sandbox.enabled and .permissions.deny)' "$settings") ||
-  stop "$settings has no sandbox or deny list for it to hold." "Fix it, then run claude again."
-
-# Claude Code keeps only the last --settings it's given, so a --settings of
-# your own would drop the one above whole (shown on .dotfiles#101). Yours
-# are merged into it instead (JSON or a file, as Claude Code takes them;
-# later ones win, key by key): settings.json's sandbox holds over yours, and
-# its deny list stays, with yours added
-args=() mine=()
-while (( $# )); do
-  case $1 in
-    --) args+=("$@"); break ;;
-    --settings)
-      (( $# > 1 )) || stop "--settings has no value after it." "Give it JSON or a settings file, then run claude again."
-      mine+=("$2"); shift 2 ;;
-    --settings=*) mine+=("${1#--settings=}"); shift ;;
-    *) args+=("$1"); shift ;;
-  esac
-done
-docs=()
-for value in "${mine[@]}"; do
-  if [[ $value =~ ^[[:space:]]*\{ ]]; then
-    doc=$value
-  else
-    [[ -f $value && -r $value ]] || stop "--settings $value isn't JSON, or a file it can read." "Fix it, then run claude again."
-    doc=$(< "$value")
-  fi
-  jq -e 'type == "object"' <<< "$doc" > /dev/null 2>&1 ||
-    stop "--settings $value isn't a JSON object of settings." "Fix it, then run claude again."
-  docs+=("$doc")
-done
-if (( ${#docs[@]} )); then
-  yours=$(printf '%s\n' "${docs[@]}" | jq -cs 'reduce .[] as $s ({}; . * $s)')
-  if jq -e --argjson p "$policy" 'has("sandbox") and .sandbox != $p.sandbox' <<< "$yours" > /dev/null; then
-    printf '%s\n' "claude-as-agent: your --settings' sandbox is set aside, and settings.json's holds; change it there." >&2
-  fi
-  policy=$(jq -c --argjson p "$policy" '.sandbox = $p.sandbox
-    | .permissions.deny = ($p.permissions.deny + [(.permissions.deny // [])[] | select(IN($p.permissions.deny[]) | not)])' <<< "$yours")
-fi
-exec claude --settings "$policy" "${args[@]}"
+# settings.json's deny list needs no --settings to hold: deny rules from
+# every scope combine, and a deny blocks an allow from any other scope
+# (https://code.claude.com/docs/en/permissions, "Settings precedence")
+exec claude "$@"
