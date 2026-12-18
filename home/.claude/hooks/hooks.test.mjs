@@ -256,7 +256,7 @@ describe("prune-merged", () => {
     assert.ok(!existsSync(join(main, ".git/claude/pruned")) || !readdirSync(join(main, ".git/claude/pruned")).length);
   });
 
-  // the user's own login and his agent's are one person (sdlc#65): either
+  // the user's own login and his agent's are one person: either
   // one's merged PR goes from origin, whichever gh is signed in as
   test("signed in as the user or his agent: a merged PR by either is his on origin, another's isn't", () => {
     for (const [viewer, other] of [
@@ -502,7 +502,6 @@ describe("claude-as-agent", () => {
         'printf "committer=%s <%s>\\n" "$GIT_COMMITTER_NAME" "$GIT_COMMITTER_EMAIL"',
         'printf "url=%s %s\\n" "$(git ls-remote --get-url git@github.com:o/r.git)" "$(git ls-remote --get-url ssh://git@github.com/o/r.git)"',
         'printf "fetch.recurseSubmodules=%s\\n" "$(git config fetch.recurseSubmodules)"',
-        'printf "FORCE_AUTOUPDATE_PLUGINS=%s\\n" "${FORCE_AUTOUPDATE_PLUGINS-unset}"',
         // as git asks over HTTPS (2.46+), taking a ready header
         'printf "capability[]=authtype\\nprotocol=https\\nhost=github.com\\n\\n" | git credential fill | sed "s/^/fill: /"',
       ].join("\n"),
@@ -535,9 +534,6 @@ describe("claude-as-agent", () => {
       "url=https://github.com/o/r.git https://github.com/o/r.git",
       // the sandbox's unreadable .gitmodules stops warning on fetch
       "fetch.recurseSubmodules=false",
-      // plugins update at start despite the Nix wrapper's DISABLE_AUTOUPDATER,
-      // so each sdlc release reaches new sessions (sdlc#55)
-      "FORCE_AUTOUPDATE_PLUGINS=1",
       "fill: capability[]=authtype",
       "fill: authtype=Basic",
       `fill: credential=${basic("fake-token-1")}`,
@@ -651,12 +647,11 @@ describe("claude-as-agent", () => {
   // one list keeps them from the Read tool and from Bash both. It holds the
   // logins a session could act as the asker with, and only those: the
   // sandbox is there to stop that, and nothing else (.dotfiles#101)
-  test("settings.json's deny list is the asker's logins: GitHub, SSH, the sdlc App, the agent's token file, Claude Code's sign-in", () => {
+  test("settings.json's deny list is the asker's logins: GitHub, SSH, the agent's token file, Claude Code's sign-in", () => {
     const { permissions } = JSON.parse(readFileSync(settingsFile, "utf8"));
     assert.deepEqual(permissions.deny, [
       "Read(~/.config/gh/**)",
       "Read(~/.ssh/**)",
-      "Read(~/.config/sdlc/**)",
       "Read(~/.config/claude-github/**)",
       "Read(~/.claude/.credentials.json)",
     ]);
@@ -676,15 +671,16 @@ describe("claude-as-agent", () => {
     assert.equal(sandbox.allowUnsandboxedCommands, false);
   });
 
-  // the sdlc plugin installs over HTTPS from its release branch: the repo
-  // is public, and the sandbox hides ~/.ssh (sdlc#55)
-  test("settings.json installs the enabled sdlc plugin over HTTPS from release, kept up to date", () => {
+  // pstack installs over HTTPS, as the sandbox hides ~/.ssh, and its
+  // marketplace is pinned to a reviewed commit's full SHA, which refreshes
+  // and auto-updates don't move (marketplace-reference, "Fields by type")
+  test("settings.json installs the enabled pstack plugin over HTTPS, pinned to a reviewed commit", () => {
     const { enabledPlugins, extraKnownMarketplaces } = JSON.parse(readFileSync(settingsFile, "utf8"));
-    assert.equal(enabledPlugins["sdlc@cristiancrane"], true);
-    assert.deepEqual(extraKnownMarketplaces.cristiancrane, {
-      source: { source: "git", url: "https://github.com/CristianCrane/sdlc.git", ref: "release" },
-      autoUpdate: true,
-    });
+    assert.equal(enabledPlugins["pstack@pstack-claude"], true);
+    const { source } = extraKnownMarketplaces["pstack-claude"];
+    assert.equal(source.source, "git");
+    assert.equal(source.url, "https://github.com/michael-denyer/pstack-claude.git");
+    assert.match(source.ref, /^[0-9a-f]{40}$/);
   });
 
   // prune-merged counts the agent's PRs as the user's by USER_LOGINS

@@ -17,8 +17,7 @@ in
     fzf         # fuzzy finder
     jq          # json on the command line
     gh          # GitHub CLI, so your own shell has it, not only Claude's sessions
-    gitleaks    # secret scanner the sdlc plugin's poster won't post without (sdlc#43)
-    bubblewrap  # Claude Code's sandbox on Linux (settings.json's sandbox; sdlc#65)
+    bubblewrap  # Claude Code's sandbox on Linux (settings.json's sandbox; .dotfiles#101)
     socat       # the sandbox's bridge to its network proxy, and host-port's
     # `host-port 5433 -- <cmd>`: a sandboxed command reaching a localhost port, such
     # as a test Postgres, through the sandbox's proxy (hooks/host-port.sh says how)
@@ -64,7 +63,7 @@ in
     settings.init.defaultBranch = "main";
     # a checkout's own Claude settings reach no commit or PR, nor do the
     # worktrees Claude Code makes inside it (claude -w), the way a sandboxed
-    # session makes one (sdlc#65)
+    # session makes one
     ignores = [ ".claude/settings.local.json" ".claude/worktrees/" ];
   };
   
@@ -104,7 +103,7 @@ in
       # nvim's claudecode, which runs claude with no shell.
       #
       # It starts Claude Code through hooks/claude-as-agent.sh, so a session
-      # acts on GitHub as cristiancrane-agent, never as you (sdlc#65).
+      # acts on GitHub as cristiancrane-agent, never as you.
       claude() {
         local f link file empty=() nul=() kept=() deleted=() unlinked=() restore=() cost
         for f in settings.json hooks/main-session.mjs; do

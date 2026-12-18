@@ -1,10 +1,8 @@
 {
-  "cleanupPeriodDays": 3650,
   "permissions": {
     "deny": [
       "Read(~/.config/gh/**)",
       "Read(~/.ssh/**)",
-      "Read(~/.config/sdlc/**)",
       "Read(~/.config/claude-github/**)",
       "Read(~/.claude/.credentials.json)"
     ]
@@ -45,16 +43,15 @@
     "frontend-design@claude-plugins-official": false,
     "lua-lsp@claude-plugins-official": true,
     "sentry@claude-plugins-official": false,
-    "sdlc@cristiancrane": true
+    "pstack@pstack-claude": true
   },
   "extraKnownMarketplaces": {
-    "cristiancrane": {
+    "pstack-claude": {
       "source": {
         "source": "git",
-        "url": "https://github.com/CristianCrane/sdlc.git",
-        "ref": "release"
-      },
-      "autoUpdate": true
+        "url": "https://github.com/michael-denyer/pstack-claude.git",
+        "ref": "0a79310ec96875cba43e870789e3709a64f81ce1"
+      }
     }
   },
   "sandbox": {
@@ -97,7 +94,7 @@
       "**Default / protected branches**: default branch main (origin/HEAD → origin/main); ruleset \"main: changes by pull request\" (27667922) on main: every change by pull request (0 approvals; PRs are opened by cristiancrane-agent, Claude's GitHub account, and the user merges), no deletion, no force push, no bypass actors",
       "**CI/CD deploy targets**: None configured",
       "**Network posture**: None configured",
-      "**Host containment**: Claude Code's sandbox (bubblewrap) runs every Bash command, with no way out (allowUnsandboxedCommands false), only to keep the asker's GitHub login, ~/.ssh, the sdlc App's key, the agent's token file and Claude Code's sign-in unreadable; it writes anywhere in home but Claude Code's built-in protected paths, and reaches the allowedDomains (GitHub, its Actions log storage, the npm registry, the local test Postgres) with other hosts left to the permission mode. Hooks, the Read/Edit/Write/WebFetch tools and `!` commands run outside it, on an ordinary developer machine",
+      "**Host containment**: Claude Code's sandbox (bubblewrap) runs every Bash command, with no way out (allowUnsandboxedCommands false), only to keep the asker's GitHub login, ~/.ssh, the agent's token file and Claude Code's sign-in unreadable; it writes anywhere in home but Claude Code's built-in protected paths, and reaches the allowedDomains (GitHub, its Actions log storage, the npm registry, the local test Postgres) with other hosts left to the permission mode. Hooks, the Read/Edit/Write/WebFetch tools and `!` commands run outside it, on an ordinary developer machine",
       "**Source control**: The user's own repos on github.com, every one under CristianCrane/* (CristianCrane/.dotfiles, CristianCrane/empire-cleaning and any other), and their origin remotes: commenting on their issues and PRs, opening issues and PRs there is routine. Sessions act on GitHub as cristiancrane-agent, Claude's own account (gh and git over HTTPS, with its token in GH_TOKEN); CristianCrane is the user, the human asker, whose own approvals and merges mean he said yes",
       "**Trusted internal domains**: None configured",
       "**Trusted cloud buckets**: None configured",

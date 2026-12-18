@@ -1,9 +1,9 @@
 return {
   "coder/claudecode.nvim",
   dependencies = { "folke/snacks.nvim" },
-  -- start Claude Code as cristiancrane-agent, as the shell's `claude` does
-  -- (sdlc#65); with no shell here, the damage check home.nix's claude() runs
-  -- first is skipped
+  -- start Claude Code as cristiancrane-agent, as the shell's `claude` does;
+  -- with no shell here, the damage check home.nix's claude() runs first is
+  -- skipped
   opts = { terminal_cmd = vim.fn.expand("~/.dotfiles/home/.claude/hooks/claude-as-agent.sh") },
   -- `cmd` lets lazy.nvim create command stubs that load the plugin on first use,
   -- so `:ClaudeCode` and friends work on a fresh start. Without it, a keys-only
